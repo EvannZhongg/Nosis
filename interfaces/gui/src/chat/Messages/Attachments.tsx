@@ -1,7 +1,8 @@
-import { createContext, useContext, useEffect, useState, type ComponentPropsWithoutRef } from "react";
-import type { FileMessagePartProps, ImageMessagePartProps } from "@assistant-ui/react";
-import { FileText, X } from "lucide-react";
+import { createContext, useContext, useEffect, useRef, useState, type ComponentPropsWithoutRef } from "react";
+import type { DataMessagePartProps, FileMessagePartProps } from "@assistant-ui/react";
+import { Download, FileText, X } from "lucide-react";
 import { createSignedImageUrl } from "../../api";
+import type { WorkspaceImageData } from "../../transcript";
 
 export const SessionIdContext = createContext<string | undefined>(undefined);
 
@@ -16,9 +17,10 @@ export function FileAttachmentPart({ data, filename, mimeType }: FileMessagePart
   </a>;
 }
 
-function WorkspaceImage({ path, sessionId, alt, className, ...props }: {
+function WorkspaceImage({ path, sessionId, alt, className, onPreview, ...props }: {
   path: string;
   sessionId?: string;
+  onPreview?: () => void;
 } & Omit<ComponentPropsWithoutRef<"img">, "src">) {
   const [url, setUrl] = useState<string | null>(null);
   const [failed, setFailed] = useState(false);
@@ -37,16 +39,56 @@ function WorkspaceImage({ path, sessionId, alt, className, ...props }: {
 
   if (failed) return <span className="message-image-status">图片无法加载</span>;
   if (!url) return <span className="message-image-status">图片加载中…</span>;
-  return <img {...props} className={["message-image", className].filter(Boolean).join(" ")} src={url} alt={alt || "图片"} onError={() => setFailed(true)} />;
+  const image = <img {...props} className={["message-image", className].filter(Boolean).join(" ")} src={url} alt={alt || "图片"} onError={() => setFailed(true)} />;
+  return onPreview
+    ? <button type="button" className="message-image-preview" onClick={onPreview} aria-label={`查看 ${alt || "图片"}`}>{image}</button>
+    : image;
 }
 
-export function SignedImage({ image, filename, providerMetadata }: ImageMessagePartProps) {
-  const metadata = providerMetadata?.nosis;
-  const sessionId = metadata && !Array.isArray(metadata)
-    && typeof metadata.session_id === "string"
-    ? metadata.session_id
-    : undefined;
-  return <WorkspaceImage path={image} sessionId={sessionId} alt={filename || "图片"} />;
+export function WorkspaceImagePart({ data, thumbnail }: DataMessagePartProps<WorkspaceImageData> & { thumbnail?: boolean }) {
+  const { path, filename, sessionId } = data;
+  const [downloading, setDownloading] = useState(false);
+  const [downloadFailed, setDownloadFailed] = useState(false);
+  const [previewing, setPreviewing] = useState(false);
+  const previewRef = useRef<HTMLDialogElement>(null);
+
+  useEffect(() => {
+    if (previewing) previewRef.current?.showModal();
+  }, [previewing]);
+
+  async function download() {
+    setDownloading(true);
+    setDownloadFailed(false);
+    try {
+      const url = await createSignedImageUrl(path, sessionId ?? undefined);
+      const link = document.createElement("a");
+      link.href = url;
+      link.download = filename;
+      document.body.append(link);
+      link.click();
+      link.remove();
+    } catch {
+      setDownloadFailed(true);
+    } finally {
+      setDownloading(false);
+    }
+  }
+
+  return <><span className="message-image-attachment">
+    <span className="message-image-frame">
+      <WorkspaceImage path={path} sessionId={sessionId ?? undefined} alt={filename || "图片"} onPreview={thumbnail ? () => setPreviewing(true) : undefined} />
+      <button type="button" className="message-image-download" aria-label={downloading ? "下载中…" : "下载图片"} title={downloading ? "下载中…" : "下载图片"} aria-busy={downloading} disabled={downloading} onClick={() => void download()}>
+        <Download size={14} aria-hidden="true" />
+      </button>
+    </span>
+    {thumbnail && <span className="message-image-filename" title={filename}>{filename}</span>}
+    {downloadFailed && <span className="message-image-status" role="alert">图片下载失败</span>}
+  </span>
+    {previewing && <dialog ref={previewRef} className="image-preview-dialog" aria-label={`图片预览：${filename}`} onCancel={() => setPreviewing(false)} onClose={() => setPreviewing(false)}>
+      <div className="image-preview-header"><span>{filename}</span><button type="button" aria-label="关闭图片预览" onClick={() => previewRef.current?.close()}><X size={20} /></button></div>
+      <WorkspaceImage path={path} sessionId={sessionId ?? undefined} alt={filename || "图片"} />
+    </dialog>}
+  </>;
 }
 
 export function MarkdownImage({ node: _node, src, alt, ...props }: ComponentPropsWithoutRef<"img"> & { node?: unknown }) {

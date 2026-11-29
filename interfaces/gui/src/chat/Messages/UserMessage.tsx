@@ -2,7 +2,7 @@ import { createContext, useContext, useState } from "react";
 import { Pencil } from "lucide-react";
 import { MessagePrimitive, useAuiState } from "@assistant-ui/react";
 import { CopyTextButton } from "../../CopyTextButton";
-import { FileAttachmentPart, SignedImage } from "./Attachments";
+import { FileAttachmentPart, WorkspaceImagePart } from "./Attachments";
 import { MessageTimestamp } from "./messagePrimitives";
 
 type UserMessageEditContextValue = {
@@ -56,7 +56,7 @@ export function UserMessage() {
         </div>
       </div>
       : <>
-        <div className="user-message"><MessagePrimitive.Parts components={{ File: FileAttachmentPart, Image: SignedImage }} /></div>
+        <div className="user-message"><MessagePrimitive.Parts components={{ File: FileAttachmentPart, data: { by_name: { "workspace-image": WorkspaceImagePart } } }} /></div>
         <div className="user-message-meta">
           <CopyTextButton className="user-message-action" label="复制消息" getText={() => text} />
           {anchorId && <button type="button" className="user-message-action" aria-label="编辑消息" title="编辑并创建分支" disabled={disabled} onClick={() => { setDraft(text); setEditing(true); }}><Pencil size={13} /></button>}

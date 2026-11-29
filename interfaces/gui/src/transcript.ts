@@ -6,6 +6,12 @@ import { PERMISSION_LABELS } from "./permissions";
 /** A transcript item, plus the streaming state the live turn needs. */
 export type TranscriptItem = SessionItem & { streaming?: boolean };
 
+export type WorkspaceImageData = {
+  path: string;
+  filename: string;
+  sessionId: string | null;
+};
+
 export type Feedback =
   | { kind: "toast"; level: "info"; text: string }
   | { kind: "alert"; id: string; level: "warning" | "error"; text: string };
@@ -340,20 +346,21 @@ function itemParts(
     for (const part of item.content) {
       if (part.type === "text") parts.push({ type: "text", text: part.text });
       else if (part.type === "image") parts.push({
-        type: "image",
-        image: part.path,
-        filename: part.filename,
-        providerMetadata: {
-          nosis: { session_id: sessionId ?? null },
-        },
-      } as unknown as Part);
+        type: "data",
+        name: "workspace-image",
+        data: {
+          path: part.path,
+          filename: part.filename,
+          sessionId: sessionId ?? null,
+        } satisfies WorkspaceImageData,
+      });
       else parts.push({
         type: "file",
         data: attachmentDownloadUrl(part.path, part.filename, sessionId),
         filename: part.filename,
         mimeType: part.mime_type,
         sourceType: "url",
-      } as unknown as Part);
+      });
     }
   }
   for (const call of item.tool_calls ?? []) {
@@ -396,35 +403,35 @@ export function toMessages(items: TranscriptItem[], sessionId?: string): ThreadM
   );
   const messages: ThreadMessageLike[] = [];
   let open: OpenMessage | null = null;
+  let deliveries: Part[] = [];
 
-  items.forEach((item, index) => {
-    if (item.role === "tool") return;
+  for (const [index, item] of items.entries()) {
+    if (item.role === "tool" || item.origin === "tool_media") continue;
     // The session id travels into the URL builder, so an image is
     // addressed against the session's own workspace from the start.
     const parts = itemParts(item, results, sessionId);
 
-    // Attachments a tool published arrive in a user-role item because that is the
-    // only message kind that can carry them. They belong to the reply the
-    // agent was composing, so they join it instead of opening a bubble
-    // that looks like the person spoke. The text beside them only tells
-    // the model where they came from, so it is left out here.
-    if (item.role === "user" && (item.origin === "tool_media" || item.origin === "tool_delivery")) {
-      if (open) open.content.push(...parts.filter((part) => ["image", "file"].includes((part as any).type)));
-      return;
+    // Explicit deliveries follow the whole reply, including any continuation.
+    if (item.role === "user" && item.origin === "tool_delivery") {
+      if (open) deliveries.push(...parts.filter((part) => part.type === "file"
+        || (part.type === "data" && part.name === "workspace-image")));
+      continue;
     }
     if (
       item.role === "user"
       && (item.origin === "job_result" || item.origin === "user_interaction" || item.origin === "hook_feedback")
-    ) return;
+    ) continue;
 
     if (item.role === "assistant" && open) {
       open.content.push(...parts);
       open.metadata.custom.itemIndexes.push(index);
       // The timestamp belongs to the finished turn, so the newest item wins.
       if (item.timestamp_utc) open.createdAt = new Date(item.timestamp_utc);
-      return;
+      continue;
     }
 
+    if (open) open.content.push(...deliveries);
+    deliveries = [];
     const message: OpenMessage = {
       id: String(index),
       role: item.role,
@@ -436,7 +443,8 @@ export function toMessages(items: TranscriptItem[], sessionId?: string): ThreadM
     };
     open = item.role === "assistant" ? message : null;
     messages.push(message);
-  });
+  }
 
+  if (open) open.content.push(...deliveries);
   return messages;
 }

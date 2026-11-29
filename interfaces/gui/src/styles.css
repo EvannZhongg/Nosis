@@ -131,6 +131,25 @@ svg { flex-shrink: 0; }
 .user-edit-submit:hover { border-color: #354563; background: #354563; }
 .message-image { display: block; max-width: min(100%, 640px); max-height: 640px; border-radius: 8px; object-fit: contain; }
 .message-image-status { color: #8d97a7; font-size: 12px; }
+.message-image-attachment { display: block; margin: 4px 0; }
+.message-image-frame { position: relative; display: block; width: fit-content; max-width: 100%; min-height: 28px; }
+.message-image-download { position: absolute; top: 6px; right: 6px; display: grid; place-items: center; width: 26px; height: 26px; border: 0; padding: 0; border-radius: 6px; background: #ffffffb3; color: #475569; backdrop-filter: blur(4px); cursor: pointer; }
+.message-image-download:hover { background: #fffffff0; color: #334155; }
+.message-image-download:focus-visible { outline: 2px solid #64748b; outline-offset: 2px; }
+.message-image-download:disabled { opacity: .5; cursor: default; }
+.turn-deliveries { display: grid; grid-template-columns: repeat(auto-fill, minmax(min(100%, 160px), 180px)); gap: 12px; margin-top: 14px; }
+.turn-deliveries .message-image-attachment { min-width: 0; margin: 0; padding: 8px; border: 1px solid #dfe4ed; border-radius: 9px; }
+.turn-deliveries .message-image-frame { width: 100%; min-height: 128px; }
+.message-image-preview { display: flex; align-items: center; justify-content: center; width: 100%; height: 128px; border: 0; padding: 0; border-radius: 6px; background: #f7f8fb; cursor: zoom-in; }
+.message-image-preview .message-image { width: 100%; height: 100%; max-height: 128px; border-radius: 6px; object-fit: contain; }
+.message-image-filename { display: block; overflow: hidden; margin-top: 6px; font-size: 12px; text-overflow: ellipsis; white-space: nowrap; }
+.turn-deliveries .message-file { align-self: start; margin: 0; }
+.image-preview-dialog { width: fit-content; max-width: 92vw; max-height: 92vh; border: 1px solid #dfe4ed; padding: 14px; border-radius: 12px; background: #fff; color: #343d4d; }
+.image-preview-dialog::backdrop { background: #111827b3; }
+.image-preview-header { display: flex; align-items: center; justify-content: space-between; gap: 20px; margin-bottom: 12px; font-size: 13px; }
+.image-preview-header > span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.image-preview-header button { display: grid; flex: none; place-items: center; border: 0; padding: 4px; border-radius: 5px; background: #f1f3f7; color: inherit; cursor: pointer; }
+.image-preview-dialog .message-image { width: auto; height: auto; max-width: 100%; max-height: calc(92vh - 80px); }
 .assistant-message { margin: 0 0 30px; }
 .assistant-label { display: flex; align-items: center; gap: 9px; font-size: 12px; font-weight: 600; margin-bottom: 13px; }
 .assistant-avatar { width: 24px; height: 24px; border-radius: 7px; display: grid; place-items: center; background: #eef1f7; color: #6e7d9c; }

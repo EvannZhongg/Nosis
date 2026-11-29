@@ -2,7 +2,7 @@ import { useCallback, useEffect, useMemo, useRef, useState, type PropsWithChildr
 import { ActionBarPrimitive, MessagePrimitive, useAuiState, type PartState, type ReasoningMessagePartProps } from "@assistant-ui/react";
 import { Check, ChevronRight, Copy } from "lucide-react";
 import { TURN_PROCESS_GROUP, turnProcessPartIndexes } from "../../transcript";
-import { FileAttachmentPart, SignedImage } from "./Attachments";
+import { FileAttachmentPart, WorkspaceImagePart } from "./Attachments";
 import { MarkdownText, MessageTimestamp } from "./messagePrimitives";
 import { ToolCard } from "./ToolCard";
 
@@ -32,26 +32,38 @@ function TurnPartGroup({ children, endIndex }: PropsWithChildren<{ endIndex: num
   </details>;
 }
 
+function TurnDeliveries({ children }: PropsWithChildren) {
+  const running = useAuiState((state) => state.thread.isRunning && state.message.isLast);
+  if (running) return null;
+  return <div className="turn-deliveries" role="group" aria-label="交付文件">{children}</div>;
+}
+
 function AssistantParts() {
   const parts = useAuiState((state) => state.message.parts);
   const processParts = useMemo(() => new Set(
     turnProcessPartIndexes(parts).map((index) => parts[index]),
   ), [parts]);
-  const groupBy = useCallback((part: PartState) => (
-    processParts.has(part) ? [TURN_PROCESS_GROUP] as const : []
-  ), [processParts]);
+  const groupBy = useCallback((part: PartState) => {
+    if (processParts.has(part)) return [TURN_PROCESS_GROUP] as const;
+    if (part.type === "file" || (part.type === "data" && part.name === "workspace-image")) {
+      return ["group-turn-deliveries"] as const;
+    }
+    return [];
+  }, [processParts]);
 
   return <MessagePrimitive.GroupedParts groupBy={groupBy} indicator="never">
     {({ part, children }) => {
       switch (part.type) {
         case TURN_PROCESS_GROUP:
           return <TurnPartGroup endIndex={part.indices[part.indices.length - 1]!}>{children}</TurnPartGroup>;
+        case "group-turn-deliveries":
+          return <TurnDeliveries>{children}</TurnDeliveries>;
         case "text":
           return <MarkdownText />;
         case "reasoning":
           return <ReasoningText {...part} />;
-        case "image":
-          return <SignedImage {...part} />;
+        case "data":
+          return part.name === "workspace-image" ? <WorkspaceImagePart {...part} thumbnail /> : null;
         case "file":
           return <FileAttachmentPart {...part} />;
         case "tool-call":

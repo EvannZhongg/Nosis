@@ -533,7 +533,7 @@ describe("applyMessage", () => {
     expect(JSON.parse(items[1].content as string)).toEqual({ ok: true });
   });
 
-  it("renders tool media immediately with the active assistant reply", () => {
+  it("keeps tool observations out of the assistant reply", () => {
     const { items } = fold([
       {
         type: "tool_batch_started",
@@ -570,15 +570,27 @@ describe("applyMessage", () => {
     expect(messages[0].role).toBe("assistant");
     expect(messages[0].content).toEqual([
       expect.objectContaining({ type: "tool-call", toolCallId: "image-call" }),
-      {
-        type: "image",
-        image: ".nosis/attachments/generated.png",
-        filename: "generated.png",
-        providerMetadata: {
-          nosis: { session_id: "session-1" },
-        },
-      },
     ]);
+  });
+
+  it("collects deliveries after the final text and keeps each reply's files separate", () => {
+    const image = { type: "image" as const, path: ".nosis/attachments/delivery.png", filename: "delivery.png", mime_type: "image/png", size_bytes: 32 };
+    const messages = toMessages([
+      { role: "user", content: "first prompt" },
+      { role: "assistant", content: "working" },
+      { role: "user", origin: "tool_delivery", content: [{ type: "text", text: "" }, image] },
+      { role: "assistant", content: "final answer" },
+      { role: "user", content: "second prompt" },
+      { role: "assistant", content: "second answer" },
+      { role: "user", origin: "tool_delivery", content: [image] },
+      { role: "assistant", content: "continuation" },
+    ], "session-1");
+    for (const [index, texts] of [[1, ["working", "final answer"]], [3, ["second answer", "continuation"]]] as const) {
+      expect(messages[index].content).toEqual([
+        ...texts.map((text) => ({ type: "text", text })),
+        { type: "data", name: "workspace-image", data: { path: image.path, filename: image.filename, sessionId: "session-1" } },
+      ]);
+    }
   });
 
   it("renders a delivered file with the assistant and preserves its session download URL", () => {
