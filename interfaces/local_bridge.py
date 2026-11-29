@@ -259,7 +259,7 @@ class LocalBridge:
                 try:
                     workspace = Workspace(Path(command["workspace"]))
                     runtime, created = await self._sessions.open_or_attach(
-                        channel_id, command, workspace, attach_only=False,
+                        channel_id, command, workspace.path, attach_only=False,
                     )
                     attachment = await self._sessions.subscribe(runtime, f"tui:{uuid4()}", created=created)
                     if attachment is None:

@@ -168,15 +168,15 @@ class ActiveSessionTest(unittest.IsolatedAsyncioTestCase):
                 registry = session_host.ActiveSessionRegistry(JsonlSessionStore(root / "sessions"), Workspace(root), root)
                 registry._bridge = process
                 opening = {"type": "open_session", "session_id": "one", "workspace": str(root)}
-                await registry.open_or_attach(opening["session_id"], opening, Workspace(root), attach_only=False)
+                await registry.open_or_attach(opening["session_id"], opening, root, attach_only=False)
                 closing = asyncio.create_task(registry.release_idle("one"))
                 await asyncio.wait_for(entered.wait(), 2)
                 closing.cancel()
                 with self.assertRaises(asyncio.CancelledError):
                     await closing
-                reopening = asyncio.create_task(registry.open_or_attach(opening["session_id"], opening, Workspace(root), attach_only=False))
+                reopening = asyncio.create_task(registry.open_or_attach(opening["session_id"], opening, root, attach_only=False))
                 other, created = await asyncio.wait_for(registry.open_or_attach(
-                    "two", {**opening, "session_id": "two"}, Workspace(root), attach_only=False,
+                    "two", {**opening, "session_id": "two"}, root, attach_only=False,
                 ), 2)
                 self.assertTrue(created)
                 self.assertEqual(other.session_id, "two")
@@ -786,6 +786,83 @@ class GuiTest(unittest.TestCase):
         self.assertEqual(message["error"]["type"], "ProtocolError")
         self.assertIn("attachment_id", message["error"]["message"])
         self.assertEqual(bridge.sent, [])
+
+    def test_deleted_bound_workspace_reports_open_failure_and_can_be_restored(self) -> None:
+        workspace = (self.root / "deleted-workspace").resolve()
+        workspace.mkdir()
+        session = Session("deleted-bound")
+        session.add_item("user", "stored history")
+        self.store.bind_workspace(session.session_id, workspace)
+        self.store.append_events(session.session_id, session.journal, workspace=workspace)
+        workspace.rmdir()
+        bridge = FakeBridge(replies={"open_session": [
+            {"type": "session_ready", "session_id": session.session_id},
+        ]})
+        opening = {
+            "type": "open_session", "session_id": session.session_id,
+            "attachment_id": "page", "workspace": str(self.root),
+        }
+
+        with self.client(bridge) as client:
+            with client.websocket_connect("/api/session") as socket:
+                socket.send_json(opening)
+                failure = socket.receive_json()
+                self.assertEqual(failure["type"], "session_open_failed")
+                self.assertEqual(failure["session_id"], session.session_id)
+                self.assertEqual(failure["error"]["type"], "ValueError")
+                self.assertIn(str(workspace), failure["error"]["message"])
+                self.assertNotIn("runtime", failure)
+                with self.assertRaises(WebSocketDisconnect):
+                    socket.receive_json()
+            self.assertEqual(bridge.sent, [])
+            self.assertEqual(client.get("/api/active-sessions").json(), [])
+            history = client.get(f"/api/sessions/{session.session_id}")
+            self.assertEqual(history.status_code, 200)
+            self.assertEqual(history.json()["items"][0]["content"], "stored history")
+            self.assertEqual(self.store.workspace_for(session.session_id), str(workspace))
+            self.assertFalse(workspace.exists())
+
+            workspace.mkdir()
+            with client.websocket_connect("/api/session") as socket:
+                socket.send_json(opening)
+                self.assertEqual(socket.receive_json()["type"], "session_ready")
+            self.assertEqual(len(bridge.sent), 1)
+            self.assertEqual(bridge.sent[0]["workspace"], str(workspace))
+
+    def test_new_session_rejects_invalid_workspaces_with_open_failure(self) -> None:
+        bridge = FakeBridge()
+        with self.client(bridge) as client:
+            for workspace in (self.root / "missing", self.root / "README.md"):
+                workspace = workspace.resolve()
+                with self.subTest(workspace=workspace):
+                    with client.websocket_connect("/api/session") as socket:
+                        socket.send_json({
+                            "type": "open_session", "session_id": "new-session",
+                            "attachment_id": "page", "workspace": str(workspace),
+                        })
+                        failure = socket.receive_json()
+                        self.assertEqual(failure["type"], "session_open_failed")
+                        self.assertEqual(failure["error"]["type"], "ValueError")
+                        self.assertIn(str(workspace), failure["error"]["message"])
+                        with self.assertRaises(WebSocketDisconnect):
+                            socket.receive_json()
+            self.assertEqual(bridge.sent, [])
+
+    def test_workspace_os_errors_report_open_failure(self) -> None:
+        bridge = FakeBridge()
+        with self.client(bridge) as client:
+            with patch("interfaces.session_host.Workspace", side_effect=PermissionError("access denied")):
+                with client.websocket_connect("/api/session") as socket:
+                    socket.send_json({
+                        "type": "open_session", "session_id": "denied",
+                        "attachment_id": "page",
+                    })
+                    failure = socket.receive_json()
+                    self.assertEqual(failure["type"], "session_open_failed")
+                    self.assertEqual(failure["error"]["type"], "PermissionError")
+                    with self.assertRaises(WebSocketDisconnect):
+                        socket.receive_json()
+            self.assertEqual(bridge.sent, [])
 
     def test_runs_multiple_turns_on_the_same_bridge(self) -> None:
         bridge = FakeBridge(
@@ -1956,6 +2033,54 @@ class GuiTest(unittest.TestCase):
         self.assertEqual(state["phase"], "inactive")
         self.assertEqual(bridge.sent, [])
 
+    def test_attach_only_with_a_deleted_workspace_returns_inactive(self) -> None:
+        workspace = (self.root / "deleted-workspace").resolve()
+        workspace.mkdir()
+        self.store.bind_workspace("deleted-bound", workspace)
+        workspace.rmdir()
+        bridge = FakeBridge()
+        with self.client(bridge) as client:
+            with client.websocket_connect("/api/session") as socket:
+                socket.send_json({
+                    "type": "open_session", "session_id": "deleted-bound",
+                    "attachment_id": "page", "attach_only": True,
+                })
+                state = socket.receive_json()
+                self.assertEqual(state["type"], "runtime_state")
+                self.assertEqual(state["phase"], "inactive")
+                with self.assertRaises(WebSocketDisconnect):
+                    socket.receive_json()
+        self.assertEqual(bridge.sent, [])
+        self.assertFalse(workspace.exists())
+
+    def test_attaches_to_existing_runtime_after_its_workspace_is_deleted(self) -> None:
+        for attach_only in (False, True):
+            with self.subTest(attach_only=attach_only):
+                workspace = (self.root / f"deleted-{attach_only}").resolve()
+                workspace.mkdir()
+                session_id = f"deleted-{attach_only}"
+                self.store.bind_workspace(session_id, workspace)
+                bridge = FakeBridge(replies={"open_session": [
+                    {"type": "session_ready", "session_id": session_id},
+                ]})
+                opening = {
+                    "type": "open_session", "session_id": session_id,
+                    "attachment_id": "page",
+                }
+                with self.client(bridge) as client:
+                    with client.websocket_connect("/api/session") as first:
+                        first.send_json(opening)
+                        self.assertEqual(first.receive_json()["type"], "session_ready")
+                        workspace.rmdir()
+                    with client.websocket_connect("/api/session") as second:
+                        second.send_json({**opening, "attach_only": attach_only})
+                        self.assertTrue(second.receive_json()["replayed"])
+                        snapshot = second.receive_json()
+                        self.assertEqual(snapshot["type"], "runtime_state")
+                        self.assertEqual(snapshot["workspace"], str(workspace))
+                        self.assertEqual(len(bridge.sent), 1)
+                        self.assertFalse(bridge.closed)
+
     def test_lists_models_without_requiring_keys(self) -> None:
         with self.client() as client:
             self.assertEqual(
@@ -2479,6 +2604,29 @@ class GuiTest(unittest.TestCase):
             {"name": "README.md", "type": "file"},
             listing["entries"],
         )
+
+    def test_http_file_endpoints_handle_a_deleted_bound_workspace(self) -> None:
+        workspace = (self.root / "deleted-workspace").resolve()
+        workspace.mkdir()
+        self.store.bind_workspace("deleted-bound", workspace)
+        workspace.rmdir()
+        with self.client() as client:
+            listing = client.get("/api/workspace", params={"workspace": str(workspace)})
+            upload = client.post(
+                "/api/attachments", params={"session_id": "deleted-bound"},
+                files={"files": ("note.txt", b"note", "text/plain")},
+            )
+            download = client.get(
+                "/api/attachments/note.txt", params={"session_id": "deleted-bound"},
+            )
+            for response in (listing, upload, download):
+                self.assertEqual(response.status_code, 400)
+                self.assertIn(str(workspace), response.json()["detail"])
+            image = client.post(
+                "/api/image-url", json={"path": "image.png", "session_id": "deleted-bound"},
+            )
+            self.assertEqual(image.status_code, 404)
+        self.assertFalse(workspace.exists())
 
     def test_opens_the_selected_workspace_in_the_native_file_manager(self) -> None:
         selected = self.root / "项目 files"

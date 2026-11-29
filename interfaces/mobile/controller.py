@@ -526,7 +526,7 @@ class MobileController:
                 "workspace": str(workspace.path),
                 "provider": None,
             },
-            workspace,
+            workspace.path,
             attach_only=False,
         )
         # Detach our old subscription before reattaching to the same Session.

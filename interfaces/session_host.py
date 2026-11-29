@@ -270,7 +270,7 @@ class ActiveSessionRegistry:
         self,
         session_id: str,
         opening_message: dict[str, object],
-        workspace: Workspace,
+        workspace: Path,
         *,
         attach_only: bool,
     ) -> tuple[ActiveSession | None, bool]:
@@ -283,7 +283,6 @@ class ActiveSessionRegistry:
                         return current, False
                     provider = opening_message.get("provider")
                     selected_provider = provider if isinstance(provider, str) else None
-                    selected_workspace = str(workspace.path)
                     if current is not None and not current.done:
                         # Opening a view attaches to its existing Runtime. Explicit
                         # provider/workspace messages change that Runtime's settings.
@@ -292,6 +291,8 @@ class ActiveSessionRegistry:
                         self._sessions.pop(session_id, None)
                     if attach_only:
                         return None, False
+                    # Attaching does not require the Runtime's directory to still exist.
+                    selected_workspace = str(Workspace(workspace).path)
                     await self.start()
                     assert self._bridge is not None
                     stored = self._store.load(session_id, recover=False)
@@ -309,7 +310,7 @@ class ActiveSessionRegistry:
                         else None
                     )
                     self._sessions[session_id] = runtime
-                    bridge.send(opening_message)
+                    bridge.send({**opening_message, "workspace": selected_workspace})
                     return runtime, True
             await asyncio.shield(closing)
 

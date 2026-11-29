@@ -28,19 +28,13 @@ class WorkspaceResolver:
         self.default_workspace = default_workspace
         self.store = store
 
-    def for_session(self, session_id: str | None) -> Workspace:
-        """Resolve a stored Session workspace, falling back for new Sessions."""
+    def path_for_session(self, session_id: str | None) -> Path:
+        """Select the stored Session path without requiring an available directory."""
         if session_id:
             bound = self.store.workspace_for(session_id)
             if bound:
-                try:
-                    return Workspace(Path(bound))
-                except (OSError, ValueError) as error:
-                    raise HTTPException(
-                        status_code=400,
-                        detail=str(error),
-                    ) from error
-        return self.default_workspace
+                return Path(bound)
+        return self.default_workspace.path
 
 
 def create_workspace_router(

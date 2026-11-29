@@ -9,7 +9,7 @@ from uuid import uuid4
 from fastapi import APIRouter, HTTPException, Query, Request, WebSocket, WebSocketDisconnect
 from fastapi.encoders import jsonable_encoder
 
-from agent_core import JsonlSessionStore, Workspace, message_to_dict, plan_snapshot_to_dict
+from agent_core import JsonlSessionStore, message_to_dict, plan_snapshot_to_dict
 from agent_core.usage import cache_usage_to_dict
 from agent_runtime.settings import SettingsStore
 from interfaces.bridge.managed_workspaces import (
@@ -19,6 +19,7 @@ from interfaces.bridge.managed_workspaces import (
 from interfaces.bridge.protocol import (
     attachment_replaced_message,
     inactive_runtime_state,
+    session_open_failed_message,
 )
 
 from interfaces.session_host import (
@@ -312,19 +313,15 @@ def create_sessions_router(
                 if opening_session_id
                 else None
             )
-            current_workspace = (
-                Workspace(Path(requested_workspace))
+            workspace_path = (
+                Path(requested_workspace)
                 if bound_workspace is None
                 and isinstance(requested_workspace, str)
                 and requested_workspace
-                else resolver.for_session(opening_session_id)
+                else resolver.path_for_session(opening_session_id)
             )
             _, models = settings.model_options()
-            opening_message = _open_session_message(
-                opening,
-                current_workspace,
-                models,
-            )
+            opening_message = _open_session_message(opening, models)
         except WebSocketDisconnect:
             return
         except (TypeError, ValueError) as error:
@@ -351,12 +348,17 @@ def create_sessions_router(
                 "'after_event' must be a non-negative integer",
             )
             return
-        runtime, created = await active_sessions.open_or_attach(
-            opening_message["session_id"],
-            opening_message,
-            current_workspace,
-            attach_only=attach_only,
-        )
+        try:
+            runtime, created = await active_sessions.open_or_attach(
+                opening_message["session_id"],
+                opening_message,
+                workspace_path,
+                attach_only=attach_only,
+            )
+        except (OSError, ValueError) as error:
+            await websocket.send_json(session_open_failed_message(opening_session_id, error))
+            await websocket.close()
+            return
         if runtime is None:
             stored_session = (
                 store.load(opening_session_id, recover=False)
@@ -408,7 +410,6 @@ async def _send_protocol_error(websocket: WebSocket, message: str) -> None:
 
 def _open_session_message(
     opening: object,
-    workspace: Workspace,
     models: dict[str, str],
 ) -> dict[str, object]:
     """Build the bridge's session-open command from the browser's choice."""
@@ -425,7 +426,6 @@ def _open_session_message(
 
     return {
         "type": "open_session",
-        "workspace": str(workspace.path),
         "session_id": session_id,
         "provider": provider,
     }

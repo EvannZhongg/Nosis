@@ -29,6 +29,12 @@ def create_media_router(
     router = APIRouter()
     image_url_secret = secrets.token_bytes(32)
 
+    def attachment_workspace(session_id: str | None) -> Workspace:
+        try:
+            return Workspace(resolver.path_for_session(session_id))
+        except (OSError, ValueError) as error:
+            raise HTTPException(status_code=400, detail=str(error)) from error
+
     async def signed_image_workspace(session_id: str | None) -> Workspace:
         if session_id is None:
             return resolver.default_workspace
@@ -152,7 +158,7 @@ def create_media_router(
         session_id: str | None = None,
     ) -> dict[str, object]:
         """Persist browser files as workspace-relative attachment paths."""
-        current_workspace = resolver.for_session(session_id)
+        current_workspace = attachment_workspace(session_id)
         attachments = []
         for upload in files:
             try:
@@ -201,9 +207,8 @@ def create_media_router(
         session_id: str | None = None,
         download_name: str | None = None,
     ) -> FileResponse:
-        attachment_root = (
-            resolver.for_session(session_id).path / ".nosis" / "attachments"
-        ).resolve()
+        current_workspace = attachment_workspace(session_id)
+        attachment_root = (current_workspace.path / ".nosis" / "attachments").resolve()
         path = (attachment_root / filename).resolve()
         try:
             path_for_comparison(path).relative_to(
