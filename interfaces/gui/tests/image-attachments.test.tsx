@@ -135,7 +135,7 @@ describe("workspace images through the assistant-ui runtime", () => {
     expect(gallery.querySelectorAll("button.message-image-preview")).toHaveLength(2);
   });
 
-  it("opens a full image with a fresh URL and closes with the close button or Escape", async () => {
+  it("opens a full image and closes with the close button, Escape or blank area", async () => {
     await render(deliveryItems());
     const preview = container.querySelector<HTMLButtonElement>(".message-image-preview")!;
     await act(async () => preview.click());
@@ -147,6 +147,12 @@ describe("workspace images through the assistant-ui runtime", () => {
     expect(container.querySelector(".image-preview-dialog")).toBeNull();
     await act(async () => preview.click());
     await act(async () => container.querySelector(".image-preview-dialog")!.dispatchEvent(new Event("cancel")));
+    expect(container.querySelector(".image-preview-dialog")).toBeNull();
+    await act(async () => preview.click());
+    const reopened = container.querySelector<HTMLDialogElement>(".image-preview-dialog")!;
+    await act(async () => reopened.querySelector<HTMLImageElement>(".message-image")!.click());
+    expect(reopened.open).toBe(true);
+    await act(async () => reopened.click());
     expect(container.querySelector(".image-preview-dialog")).toBeNull();
   });
 

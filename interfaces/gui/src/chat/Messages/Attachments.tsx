@@ -84,7 +84,9 @@ export function WorkspaceImagePart({ data, thumbnail }: DataMessagePartProps<Wor
     {thumbnail && <span className="message-image-filename" title={filename}>{filename}</span>}
     {downloadFailed && <span className="message-image-status" role="alert">图片下载失败</span>}
   </span>
-    {previewing && <dialog ref={previewRef} className="image-preview-dialog" aria-label={`图片预览：${filename}`} onCancel={() => setPreviewing(false)} onClose={() => setPreviewing(false)}>
+    {previewing && <dialog ref={previewRef} className="image-preview-dialog" aria-label={`图片预览：${filename}`} onCancel={() => setPreviewing(false)} onClose={() => setPreviewing(false)} onClick={(event) => {
+      if (event.target === event.currentTarget) event.currentTarget.close();
+    }}>
       <div className="image-preview-header"><span>{filename}</span><button type="button" aria-label="关闭图片预览" onClick={() => previewRef.current?.close()}><X size={20} /></button></div>
       <WorkspaceImage path={path} sessionId={sessionId ?? undefined} alt={filename || "图片"} />
     </dialog>}
