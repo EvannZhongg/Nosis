@@ -1,4 +1,3 @@
-import json
 from dataclasses import dataclass
 from datetime import datetime, timezone
 from typing import Callable, TypeAlias
@@ -220,20 +219,17 @@ class Agent:
                 input_source,
             )
         except (KeyboardInterrupt, AgentCancelled):
-            self._cancel_jobs(self._session.current_turn_id)
             self._session.finish_turn("cancelled")
             raise
         except Exception as error:
             if isinstance(error, CancellationIncompleteError) and self._execution_context.jobs is not None:
                 self._execution_context.jobs.invalidate(error)
-            self._cancel_jobs(self._session.current_turn_id)
             self._session.finish_turn(
                 "failed",
                 error=runtime_error_info(error),
             )
             raise
         except BaseException as error:
-            self._cancel_jobs(self._session.current_turn_id)
             self._session.finish_turn(
                 "interrupted",
                 error=runtime_error_info(error),
@@ -241,14 +237,6 @@ class Agent:
             raise
         self._session.finish_turn("completed")
         return result
-
-    def _cancel_jobs(self, turn_id: str | None) -> None:
-        if turn_id is not None and self._execution_context.jobs is not None:
-            try:
-                self._execution_context.jobs.cancel_and_discard(turn_id)
-            except Exception as error:
-                self._session.finish_turn("failed", error=runtime_error_info(error))
-                raise
 
     def _run(
         self,
@@ -274,11 +262,13 @@ class Agent:
                 raise HookRejectedError(hook.reason)
             return hook.feedback
 
+        jobs = self._execution_context.jobs
         repetition = ToolCallRepetitionGuard(self._config.max_same_tool_calls)
         continuation = TurnContinuationPolicy(
             turn_control, repetition,
-            apply_jobs=lambda: _apply_job_results(
-                self._session, self._execution_context, turn_id, self._now,
+            apply_jobs=lambda: (
+                jobs.drain_terminal_state(self._now().astimezone(timezone.utc))
+                if jobs is not None else False
             ),
             append_steers=lambda steers: _append_steering(
                 self._session, steers, self._now, on_event, check_input,
@@ -478,8 +468,6 @@ class Agent:
                 )
                 on_event(ContextWindowEvent(self.context_window(turn_control)))
                 on_event(UnitCompletedEvent(unit_start, len(self._session.items)))
-            jobs = self._execution_context.jobs
-
             def before_finish() -> bool:
                 nonlocal stop_continuations
                 hooks = self._execution_context.hooks
@@ -500,7 +488,6 @@ class Agent:
                 return False
 
             if continuation.after_response(
-                lambda: jobs.wait_for_update(turn_id) if jobs is not None else False,
                 before_finish=before_finish,
             ):
                 continue
@@ -532,51 +519,3 @@ def _append_steering(
                     timestamp_utc=timestamp_utc,
                 )
             )
-
-
-def _apply_job_results(
-    session: Session,
-    context: ToolExecutionContext,
-    turn_id: str,
-    now: Callable[[], datetime],
-) -> tuple[bool, bool]:
-    jobs = context.jobs
-    if jobs is None:
-        return False, False
-    jobs.ensure_available()
-    terminal, pending = jobs.drain_terminal_state(turn_id)
-    if not terminal:
-        return False, pending
-    blocks = []
-    for update in terminal:
-        if update.error is not None:
-            normalized = ToolResult(
-                tool_call_id=update.job_id,
-                name=update.kind,
-                error=update.error,
-            ).to_content()
-        elif update.status == "cancelled":
-            normalized = json.dumps(
-                {"ok": False, "error": {"type": "cancelled"}},
-                ensure_ascii=False,
-            )
-        else:
-            normalized = (
-                update.output
-                if isinstance(update.output, str)
-                else json.dumps(update.output, ensure_ascii=False)
-            )
-        blocks.append(
-            "[Background job result]\n"
-            f"job_id: {update.job_id}\n"
-            f"kind: {update.kind}\n"
-            f"status: {update.status}\n"
-            f"result: {normalized}"
-        )
-    session.add_item(
-        "user",
-        "\n\n".join(blocks),
-        timestamp_utc=now().astimezone(timezone.utc),
-        origin="job_result",
-    )
-    return True, pending

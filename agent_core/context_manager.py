@@ -1,4 +1,5 @@
 import hashlib
+import io
 import json
 import re
 from dataclasses import dataclass, replace
@@ -423,7 +424,7 @@ def _validated_archive_summary(response: LLMResponse) -> str:
     summary = response.content.strip() if response.content else ""
     if not summary:
         raise ValueError("checkpoint must not be empty")
-    lines = [line.strip() for line in summary.splitlines()]
+    lines = [line.strip() for line in io.StringIO(summary, newline=None)]
     lines = [line for line in lines if line]
     if _ARCHIVE_OPEN_FENCE.fullmatch(lines[0]):
         if lines[-1] != "```" or len(lines) < 3:

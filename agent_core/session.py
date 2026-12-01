@@ -2,7 +2,7 @@
 from dataclasses import asdict, dataclass, field
 from datetime import datetime, timezone
 from typing import TYPE_CHECKING, Callable, Literal
-from threading import Lock
+from threading import RLock
 from uuid import uuid4
 
 from .content import AttachmentPart, Content, FilePart, ImagePart, TextPart, content_parts
@@ -108,7 +108,7 @@ class ToolExecution:
 @dataclass
 class JobExecution:
     job_id: str
-    turn_id: str
+    origin_turn_id: str
     kind: str
     status: JobExecutionStatus
     submitted_at: datetime | None = None
@@ -119,6 +119,12 @@ class JobExecution:
     elapsed_seconds: float | None = 0.0
     progress: dict[str, JSONValue] | None = None
     result_summary: dict[str, JSONValue] | None = None
+    result_content: str | None = None
+    delivered_turn_id: str | None = None
+
+    @property
+    def delivered(self) -> bool:
+        return self.delivered_turn_id is not None
 
 
 @dataclass(frozen=True)
@@ -156,7 +162,7 @@ class Session:
     )
     _sink: JournalSink | None = field(default=None, repr=False, compare=False)
     _current_turn_id: str | None = field(default=None, repr=False, compare=False)
-    _journal_lock: Lock = field(default_factory=Lock, repr=False, compare=False)
+    _journal_lock: RLock = field(default_factory=RLock, repr=False, compare=False)
 
     def attach_journal_sink(self, sink: JournalSink | None) -> None:
         self._sink = sink
@@ -170,6 +176,9 @@ class Session:
             message = message_from_dict(payload["message"])
             item_index = len(self.items)
             self.items.append(message)
+            for job_id in payload.get("job_ids", ()):
+                self.jobs[job_id].delivered_turn_id = event.turn_id
+                self.jobs[job_id].result_content = None
             if event.turn_id is not None and message.is_user_authored:
                 source = payload.get("user_source", "user_input")
                 if source not in {
@@ -263,7 +272,7 @@ class Session:
             if isinstance(job_id, str) and event.turn_id is not None:
                 self.jobs[job_id] = JobExecution(
                     job_id=job_id,
-                    turn_id=event.turn_id,
+                    origin_turn_id=event.turn_id,
                     kind=str(payload.get("kind", "")),
                     status="submitted",
                     submitted_at=event.timestamp_utc,
@@ -310,6 +319,7 @@ class Session:
                 job.completed_at = event.timestamp_utc
                 job.elapsed_seconds = payload["elapsed_seconds"]
                 job.result_summary = payload["result_summary"]
+                job.result_content = payload.get("result_content")
                 job.progress = payload["progress"]
                 job.error = (
                     payload.get("error")
@@ -367,7 +377,7 @@ class Session:
                         seq=next_seq + len(recovered),
                         event_id=str(uuid4()),
                         event_type="job_interrupted",
-                        turn_id=job.turn_id,
+                        turn_id=job.origin_turn_id,
                         timestamp_utc=datetime.now(timezone.utc),
                         payload={
                             "job_id": job.job_id,
@@ -378,6 +388,7 @@ class Session:
                             "elapsed_seconds": None if job.started_at is not None else 0.0,
                             "result_summary": None,
                             "progress": None,
+                            "result_content": '{"ok": false, "error": {"type": "interrupted"}}',
                         },
                     )
                 )
@@ -526,6 +537,7 @@ class Session:
         elapsed_seconds: float,
         result_summary: dict[str, JSONValue] | None,
         progress: dict[str, JSONValue] | None,
+        result_content: str,
         error: str | None = None,
     ) -> None:
         payload: dict[str, object] = {
@@ -535,10 +547,37 @@ class Session:
             "elapsed_seconds": elapsed_seconds,
             "result_summary": result_summary,
             "progress": progress,
+            "result_content": result_content,
         }
         if error is not None:
             payload["error"] = error
         self._event(f"job_{status}", turn_id, payload)
+
+    def deliver_job_results(self, timestamp_utc: datetime) -> bool:
+        """Commit delivery and its provider-visible message in one journal event."""
+        with self._journal_lock:
+            if self._current_turn_id is None:
+                return False
+            ready = [
+                job for job in self.jobs.values()
+                if job.result_content is not None and not job.delivered
+            ]
+            if not ready:
+                return False
+            content = "\n\n".join(
+                "[Background job result]\n"
+                f"job_id: {job.job_id}\n"
+                f"origin_turn_id: {job.origin_turn_id}\n"
+                f"kind: {job.kind}\n"
+                f"status: {job.status}\n"
+                f"result: {job.result_content}"
+                for job in ready
+            )
+            self.add_item(
+                "user", content, timestamp_utc=timestamp_utc, origin="job_result",
+                job_ids=tuple(job.job_id for job in ready),
+            )
+            return True
 
     def set_archived_summary(
         self, summary: str, item_cursor: int
@@ -578,6 +617,7 @@ class Session:
         origin: MessageOrigin = "conversation",
         user_source: UserAnchorSource = "user_input",
         provider_data: dict[str, object] | None = None,
+        job_ids: tuple[str, ...] = (),
     ) -> None:
         if attachments:
             parts = list(content_parts(content))
@@ -598,6 +638,7 @@ class Session:
             self._current_turn_id,
             {
                 "message": message_to_dict(message),
+                **({"job_ids": list(job_ids)} if job_ids else {}),
                 **(
                     {"user_source": user_source}
                     if user_source != "user_input"

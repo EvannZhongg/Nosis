@@ -187,14 +187,16 @@ class PluginInteropTest(BridgeTestCase):
             with self.subTest(approved=approved):
                 self.child = MockProvider([calls(ToolCall("analyze", TOOL, {"text": "review"})), "done"])
                 bridge, stdout = self.open([json.dumps({
-                    "type": "approval_response", "request_id": "None:1", "approved": approved,
+                    "type": "approval_response", "request_id": "review:1", "approved": approved,
                 })])
+                bridge.host.sessions.session.begin_turn("review")
                 plane = bridge.host.planes.ensure(bridge.host.sessions)
                 result = plane.agent._tools.execute(ToolCall("review", "subagent", {"role": "review-kit:reviewer", "task": "Review"}))
                 self.assertIsNone(result.error)
                 approvals = [message for message in emitted(stdout) if message["type"] == "approval_request"]
                 self.assertEqual(len(approvals), 1)
                 self.assertEqual(approvals[0]["kind"], "mcp")
+                self.assertEqual(approvals[0]["turn_id"], "review")
                 self.assertEqual(approvals[0]["server"], "review-kit:analyzer")
                 self.assertEqual(approvals[0]["tool_name"], "echo")
                 result_messages = str(self.child.requests[-1].messages)

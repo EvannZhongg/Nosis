@@ -34,7 +34,7 @@ from agent_core import (
     PlanManager,
     PlanStep,
 )
-from agent_core.agent import ModelCompletedEvent, _apply_job_results
+from agent_core.agent import ModelCompletedEvent
 from agent_core.context_manager import ContextManager
 from agent_core.cancellation import CancellationIncompleteError
 from agent_runtime.callbacks import RuntimeCallbacks
@@ -133,9 +133,10 @@ class BackgroundJobTest(unittest.TestCase):
             self.assertNotIn("next", session.turns)
             self.assertEqual(len(provider.requests), 1)
         finally:
-            jobs.close()
+            with self.assertRaises(CancellationIncompleteError):
+                jobs.close()
 
-    def test_cancel_at_model_checkpoint_reaps_stuck_helper_and_allows_next_turn(self):
+    def test_cancel_turn_preserves_job_until_explicit_cancellation(self):
         real_popen = subprocess.Popen
         processes = []
         with tempfile.TemporaryDirectory() as directory:
@@ -192,7 +193,10 @@ class BackgroundJobTest(unittest.TestCase):
                 self.assertEqual(first.status, "cancelled")
                 self.assertFalse(runner.busy)
                 self.assertEqual(session.turns["first"].status, "cancelled")
-                self.assertEqual([job.status for job in session.jobs.values()], ["cancelled"])
+                self.assertEqual([job.status for job in session.jobs.values()], ["running"])
+                self.assertIsNone(processes[0].poll())
+                jobs.cancel(next(iter(session.jobs)))
+                jobs.wait_for_idle(timeout=3)
                 self.assertNotIn("never-run", session.tool_executions)
                 self.assertIsNotNone(processes[0].poll())
                 self.assertFalse(any(thread.name.startswith("sandbox-") for thread in threading.enumerate()))
@@ -232,7 +236,7 @@ class BackgroundJobTest(unittest.TestCase):
         def on_event(event, turn_id):
             if isinstance(event, ModelCompletedEvent) and event.model_call_index == 2:
                 self.assertTrue(entered.wait(2))
-                runner.cancel(turn_id)
+                jobs.cancel_all_and_wait()
 
         runner = TurnRunner(RuntimeCallbacks(on_event=on_event))
         try:
@@ -249,8 +253,9 @@ class BackgroundJobTest(unittest.TestCase):
             self.assertEqual(len(provider.requests), 2)
         finally:
             release.set()
-            jobs.wait_for_turn("first", timeout=2)
-            jobs.close()
+            jobs.wait_for_idle(timeout=2)
+            with self.assertRaises(CancellationIncompleteError):
+                jobs.close()
 
     def test_active_jobs_refresh_at_tail_beside_plan_without_entering_history(self):
         session = Session("dynamic-jobs")
@@ -313,7 +318,7 @@ class BackgroundJobTest(unittest.TestCase):
 
             first_release.set()
             self.assertTrue(second_entered.wait(2))
-            _apply_job_results(session, context, "turn", lambda: datetime.now(timezone.utc))
+            jobs.drain_terminal_state(datetime.now(timezone.utc))
             advanced = manager.build_request()
             active = advanced.messages[-1].content
             self.assertNotIn(researcher.job_id, active)
@@ -324,8 +329,8 @@ class BackgroundJobTest(unittest.TestCase):
                           pending.messages[-1].content)
 
             second_release.set()
-            jobs.wait_for_turn("turn")
-            _apply_job_results(session, context, "turn", lambda: datetime.now(timezone.utc))
+            jobs.wait_for_idle()
+            jobs.drain_terminal_state(datetime.now(timezone.utc))
             finished = manager.build_request()
             self.assertNotIn("[Active Jobs]", str(finished))
             self.assertEqual(finished.messages[-1], initial.messages[-1])
@@ -441,7 +446,9 @@ class BackgroundJobTest(unittest.TestCase):
         thread.start()
         self.assertTrue(executor.entered.wait(2))
         self.assertTrue(provider.second_request.wait(2))
-        self.assertTrue(thread.is_alive())
+        thread.join(2)
+        self.assertFalse(thread.is_alive())
+        self.assertTrue(jobs.busy)
 
         handle = next(
             item for item in session.items
@@ -450,6 +457,8 @@ class BackgroundJobTest(unittest.TestCase):
         self.assertIn('"status": "submitted"', str(handle.content))
 
         executor.release.set()
+        jobs.wait_for_idle(timeout=2)
+        agent.run("collect result", turn_id="turn-2")
         thread.join(5)
         jobs.close()
         self.assertFalse(thread.is_alive())
@@ -508,15 +517,14 @@ class BackgroundJobTest(unittest.TestCase):
             arguments,
             replace(context, execution=context.execution_router.resolve(call)),
         )
-        jobs.wait_for_turn("turn-1")
+        jobs.wait_for_idle()
 
         self.assertIn("background", tool.definition(context).parameters["properties"])
         self.assertEqual(result["kind"], "shell")
         self.assertEqual(result["status"], "submitted")
         self.assertTrue(str(result["job_id"]).startswith("job_"))
-        updates = jobs.drain_updates("turn-1")
-        self.assertEqual([update.status for update in updates], ["submitted", "running", "completed"])
-        self.assertTrue(all(update.details == {"command": "true"} for update in updates))
+        self.assertEqual(jobs.get(result["job_id"]).status, "completed")
+        self.assertEqual(jobs.get(result["job_id"]).details, {"command": "true"})
         jobs.close()
 
     def test_queued_job_handle_reports_submitted(self) -> None:
@@ -526,6 +534,8 @@ class BackgroundJobTest(unittest.TestCase):
         entered = threading.Event()
         release = threading.Event()
 
+        updates = []
+        jobs.set_update_callback(updates.append)
         first = jobs.submit(
             "shell",
             "turn-1",
@@ -539,7 +549,6 @@ class BackgroundJobTest(unittest.TestCase):
         self.assertEqual(first.status, "submitted")
         self.assertEqual(second.status, "submitted")
         self.assertEqual(session.jobs[second.job_id].status, "submitted")
-        updates = jobs.drain_updates("turn-1")
         self.assertEqual(
             [(update.job_id, update.details) for update in updates],
             [(first.job_id, {"command": "first"}),
@@ -547,86 +556,28 @@ class BackgroundJobTest(unittest.TestCase):
              (second.job_id, {"command": "second"})],
         )
         release.set()
-        jobs.wait_for_turn("turn-1")
+        jobs.wait_for_idle()
         jobs.close()
 
     def test_unormalized_dict_result_is_injected_as_json(self) -> None:
-        from agent_core.agent import _apply_job_results
 
         session = Session("session-1")
         session.begin_turn("turn-1")
         jobs = JobManager(session, max_workers=1)
         jobs.submit("test", "turn-1", lambda cancellation: {"a": 1}, details={})
-        jobs.wait_for_turn("turn-1")
+        jobs.wait_for_idle()
         context = ToolExecutionContext(
             workspace=Workspace(Path(__file__).parent),
             session=session,
             jobs=jobs,
         )
 
-        applied, pending = _apply_job_results(
-            session,
-            context,
-            "turn-1",
-            lambda: datetime.now(timezone.utc),
-        )
+        applied = jobs.drain_terminal_state(datetime.now(timezone.utc))
 
         self.assertTrue(applied)
-        self.assertFalse(pending)
         self.assertIn('result: {"a": 1}', str(session.items[-1].content))
         jobs.close()
 
-    def test_cancelled_turn_cancels_background_shell(self) -> None:
-        call = ToolCall(
-            "call-1",
-            "shell",
-            {"command": "slow", "background": True},
-        )
-        provider = SequencedProvider(
-            (
-                LLMResponse(content=None, tool_calls=(call,)),
-                LLMResponse(content="waiting"),
-            )
-        )
-        session = Session("session-1")
-        jobs = JobManager(session, max_workers=1)
-        executor = BlockingExecutor()
-        context = ToolExecutionContext(
-            workspace=Workspace(Path(__file__).parent),
-            session=session,
-            execution_router=ExecutionRouter(executor, executor),
-            jobs=jobs,
-        )
-        agent = Agent(
-            provider,
-            session,
-            "system",
-            CONSOLIDATOR_PROMPT,
-            CONFIG,
-            ToolCatalog((ShellTool(),)).select(("shell",), context),
-            context,
-        )
-        control = TurnControl()
-        errors = []
-
-        def run() -> None:
-            try:
-                agent.run("start it", turn_id="turn-1", turn_control=control)
-            except BaseException as error:
-                errors.append(error)
-
-        thread = threading.Thread(target=run)
-        thread.start()
-        self.assertTrue(provider.second_request.wait(2))
-        control.cancel()
-        thread.join(5)
-        jobs.close()
-
-        self.assertFalse(thread.is_alive())
-        self.assertEqual(type(errors[0]).__name__, "AgentCancelled")
-        self.assertEqual(
-            [job.status for job in session.jobs.values()], ["cancelled"]
-        )
 
 
 if __name__ == "__main__":

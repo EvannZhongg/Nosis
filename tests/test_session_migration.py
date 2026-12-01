@@ -41,6 +41,40 @@ def run_migration(root: Path, *, check: bool = True) -> subprocess.CompletedProc
 
 
 class SessionMigrationTest(unittest.TestCase):
+    def test_unicode_separators_are_preserved_inside_json_records(self) -> None:
+        for separator in ("\u2028", "\u2029", "\x85"):
+            for migrate_usage in (False, True):
+                with self.subTest(separator=repr(separator), migrate_usage=migrate_usage), tempfile.TemporaryDirectory() as directory:
+                    root = Path(directory)
+                    path = root / "s" / "s.jsonl"
+                    content = f"first{separator}second"
+                    records = [
+                        event(1, "turn_started", {"status": "running"}),
+                        event(2, "message_appended", {"message": {"role": "user", "content": "hello"}}),
+                        event(3, "message_appended", {"message": {"role": "assistant", "content": content}}),
+                    ]
+                    if migrate_usage:
+                        records.append(event(4, "model_completed", {
+                            "usage": {"input_tokens": 100, "output_tokens": 10, "total_tokens": 110},
+                        }))
+                    records.append(event(len(records) + 1, "turn_completed", {"status": "completed"}))
+                    original = write_journal(path, records)
+                    result = run_migration(root)
+                    migrated = [json.loads(line) for line in path.read_bytes().split(b"\n") if line.strip()]
+                    self.assertEqual(len(migrated), len(records))
+                    self.assertEqual(migrated[2], records[2])
+                    self.assertEqual(path.read_bytes().split(b"\n")[2], original.split(b"\n")[2])
+                    restored = JsonlSessionStore(root, group_by_workspace=False).load("s", recover=False)
+                    self.assertEqual(restored.items[-1].content, content)
+                    self.assertEqual(json.loads(path.with_name("session.json").read_text(encoding="utf-8"))["title"], "hello")
+                    if migrate_usage:
+                        self.assertIn("Migrated 1 Session journal(s)", result.stdout)
+                        self.assertEqual(path.with_name(path.name + ".bak").read_bytes(), original)
+                        self.assertIsNone(migrated[3]["payload"]["usage"]["cache_read_tokens"])
+                    else:
+                        self.assertEqual(path.read_bytes(), original)
+                        self.assertFalse(path.with_name(path.name + ".bak").exists())
+
     def test_metadata_migration_preserves_journal_and_existing_fields(self) -> None:
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
@@ -134,44 +168,6 @@ class SessionMigrationTest(unittest.TestCase):
             self.assertEqual(path.read_bytes(), original)
             self.assertFalse(path.with_name(path.name + ".bak").exists())
 
-    def test_v1_job_journal_migrates_and_replays(self) -> None:
-        with tempfile.TemporaryDirectory() as directory:
-            root = Path(directory) / "sessions"
-            workspace = Path(directory) / "workspace"
-            path = session_log_path(root, workspace, "session-1")
-            path.parent.mkdir(parents=True)
-            records = [
-                event(1, "turn_started", {"status": "running"}),
-                event(2, "message_appended", {"message": {"role": "user", "content": "旧对话"}}),
-                event(3, "job_submitted", {"job_id": "job-1", "kind": "shell", "status": "submitted"}),
-                event(4, "job_started", {"job_id": "job-1", "kind": "shell", "status": "running"}),
-                event(5, "job_completed", {"job_id": "job-1", "kind": "shell", "status": "completed"}),
-                event(6, "turn_completed", {"status": "completed"}),
-            ]
-            original = write_journal(path, records)
-            unrelated = root / "artifact.jsonl"
-            unrelated.write_text("not a Session Journal\n", encoding="utf-8")
-
-            first = run_migration(root)
-            self.assertIn("Migrated 1 Session journal(s), skipped 0", first.stdout)
-            self.assertEqual(path.with_name(path.name + ".bak").read_bytes(), original)
-            self.assertEqual(unrelated.read_text(encoding="utf-8"), "not a Session Journal\n")
-
-            migrated = [json.loads(line) for line in path.read_text(encoding="utf-8").splitlines()]
-            self.assertEqual(migrated[2]["payload"]["details"], {})
-            self.assertIsNone(migrated[4]["payload"]["elapsed_seconds"])
-            self.assertIsNone(migrated[4]["payload"]["result_summary"])
-            self.assertIsNone(migrated[4]["payload"]["progress"])
-            self.assertEqual(migrated[1], records[1])
-            restored = JsonlSessionStore(root).load("session-1", recover=False)
-            self.assertEqual(restored.items[0].content, "旧对话")
-            self.assertEqual(restored.jobs["job-1"].status, "completed")
-
-            after_first = path.read_bytes()
-            second = run_migration(root)
-            self.assertIn("Migrated 0 Session journal(s), skipped 1", second.stdout)
-            self.assertEqual(path.read_bytes(), after_first)
-
     def test_up_to_date_journal_is_skipped_without_a_backup(self) -> None:
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
@@ -183,7 +179,7 @@ class SessionMigrationTest(unittest.TestCase):
                 }),
                 event(2, "job_completed", {
                     "job_id": "job-1", "kind": "shell", "status": "completed",
-                    "elapsed_seconds": 1.0, "result_summary": "hi", "progress": None,
+                    "elapsed_seconds": 1.0, "result_summary": {"exit_code": 0}, "progress": None, "result_content": "hi",
                 }),
             ])
 
@@ -197,17 +193,9 @@ class SessionMigrationTest(unittest.TestCase):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
             path = root / "session-1" / "session-1.jsonl"
-            # A journal written by an older revision of the script can still
-            # miss a field this revision knows about, even when its backup
-            # already exists.
             body = write_journal(path, [
-                event(1, "job_submitted", {
-                    "job_id": "job-1", "kind": "shell", "status": "submitted",
-                    "details": {},
-                }),
-                event(2, "job_completed", {
-                    "job_id": "job-1", "kind": "shell", "status": "completed",
-                    "elapsed_seconds": None, "result_summary": None,
+                event(1, "model_completed", {
+                    "usage": {"input_tokens": 100, "output_tokens": 10, "total_tokens": 110},
                 }),
             ])
             backup = path.with_name(path.name + ".bak")
@@ -218,7 +206,7 @@ class SessionMigrationTest(unittest.TestCase):
             self.assertIn("Migrated 1 Session journal(s), skipped 0", first.stdout)
             self.assertEqual(backup.read_bytes(), body)
             migrated = [json.loads(line) for line in path.read_text(encoding="utf-8").splitlines()]
-            self.assertIsNone(migrated[1]["payload"]["progress"])
+            self.assertIsNone(migrated[0]["payload"]["usage"]["cache_read_tokens"])
 
             after_first = path.read_bytes()
             second = run_migration(root)

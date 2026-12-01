@@ -17,7 +17,7 @@ from interfaces.mobile.controller import MobileController
 from interfaces.mobile.feishu import render_card
 from interfaces.mobile.service import MobileService
 from interfaces.mobile.views import Button, Card
-from interfaces.session_host import ActiveSessionRegistry
+from interfaces.session_host import ActiveSessionRegistry, SessionRunningError
 
 
 class Transport:
@@ -401,11 +401,33 @@ class MobileTest(unittest.IsolatedAsyncioTestCase):
         await self.question(c, channel)
         self.assertFalse(c.reader.done())
         self.assertTrue(c.interactions)
+        channel.emit(dict(channel.state, phase="idle", turn_id=None, approval=None, question=None))
         channel.emit({"type": "turn_completed", "turn_id": "turn"})
         await self.settle()
         self.assertFalse(c.reader.done())
         self.assertFalse(c.interactions)
         self.assertEqual(next(reversed(self.transport.messages.values()))[1].title, "请求已结束")
+
+    async def test_background_question_survives_turn_completion(self):
+        c, channel = await self.open()
+        request = {
+            "type": "user_question", "turn_id": "first", "job_id": "job-first",
+            "session_id": c.session_id, "request_id": "job-first:1", "question": "Continue?",
+            "options": [{"id": "yes", "label": "Yes"}], "allow_free_text": True,
+        }
+        job = {"job_id": "job-first", "kind": "subagent", "status": "running", "details": {}}
+        channel.emit(dict(channel.state, phase="idle", turn_id=None, question=request, jobs=[job]))
+        channel.emit(request)
+        channel.emit({"type": "turn_completed", "turn_id": "first"})
+        await self.settle()
+        self.assertIn(request["request_id"], c.interactions)
+        self.assertFalse(c.runtime.running)
+        self.assertTrue(c.runtime.busy)
+        with self.assertRaises(SessionRunningError):
+            await self.host.release_idle(c.session_id)
+        channel.emit(dict(channel.state, phase="idle", question=None, jobs=[]))
+        await self.settle()
+        self.assertNotIn(request["request_id"], c.interactions)
 
     async def test_snapshot_restores_an_interaction_after_failed_delivery(self):
         c, channel = await self.open()

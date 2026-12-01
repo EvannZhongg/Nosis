@@ -1,4 +1,6 @@
 """Tool for delegating a task to a sub-agent role."""
+from dataclasses import replace
+
 from ..base import JSONValue, Tool, ToolDefinition
 from ..context import ToolExecutionContext
 
@@ -45,7 +47,7 @@ class SubagentTool(Tool):
                 "description": (
                     "Run without blocking this tool batch. The call returns "
                     "a job handle and the final report is delivered "
-                    "automatically later in the same turn."
+                    "automatically at the next safe point, including a later turn."
                 ),
                 "default": False,
             }
@@ -81,6 +83,9 @@ class SubagentTool(Tool):
             raise ValueError("subagent accepts only 'role', 'task' and 'background'")
         if context.subagents is None:
             raise ValueError("this runtime has no sub-agent roles")
+        from ...subagent import _latest_attachments
+
+        attachments = _latest_attachments(context.session)
         if background:
             jobs = context.jobs
             turn_id = context.session.current_turn_id
@@ -90,12 +95,14 @@ class SubagentTool(Tool):
                 "subagent",
                 turn_id,
                 lambda job: context.subagents.run(
-                    role.strip(), task.strip(), context, job.cancellation,
-                    on_progress=job.report_progress,
+                    role.strip(), task.strip(),
+                    replace(context, job_id=job.job_id, origin_turn_id=job.origin_turn_id, cancellation=job.cancellation,
+                            allow_interaction=context.interactive),
+                    job.cancellation, on_progress=job.report_progress, attachments=attachments,
                 ),
                 details={"role": role.strip(), "task": task.strip()},
             )
             return handle.to_dict()
         return context.subagents.run(
-            role.strip(), task.strip(), context, cancellation=context.cancellation,
+            role.strip(), task.strip(), context, cancellation=context.cancellation, attachments=attachments,
         )

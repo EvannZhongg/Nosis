@@ -355,10 +355,10 @@ class ShellArtifactTest(unittest.TestCase):
         self.assertIsNone(result.error)
         if jobs is None:
             return result
-        jobs.wait_for_turn(turn)
-        update = jobs.drain_updates(turn)[-1]
-        self.assertEqual(update.status, "completed", update.error)
-        return update.output
+        jobs.wait_for_idle()
+        record = next(iter(session.jobs.values()))
+        self.assertEqual(record.status, "completed", record.error)
+        return record.result_content
 
     def _assert_summary(self, content, *, max_chars=MAX_TOOL_RESULT_CHARS):
         self.assertLessEqual(len(content), max_chars)

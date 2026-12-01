@@ -12,7 +12,7 @@ from types import SimpleNamespace
 from unittest.mock import Mock, patch
 
 from tests.provider_fixtures import capabilities_stub, TEXT_MODEL, VISION_MODEL
-from tests.bridge_fixtures import BridgeTestCase, emitted, open_session_message, run_scheduled
+from tests.bridge_fixtures import BridgeTestCase, interaction_context, emitted, open_session_message, run_scheduled
 
 from agent_core import (
     AgentRunResult,
@@ -429,7 +429,7 @@ class ProtocolTest(unittest.TestCase):
             ),
             {
                 "type": "session_ready",
-                "protocol_version": 5,
+                "protocol_version": 6,
                 "session_id": "s1",
                 "workspace": "/tmp/work",
                 "provider": "test",
@@ -552,6 +552,7 @@ class PermissionProtocolTest(BridgeTestCase):
                         "main_agent": {"tools": {name: True}},
                     }))
                     bridge.host.turns.turn_id = "t1"
+                    bridge.host.sessions.session.begin_turn("t1")
                     plane = bridge.host.planes.ensure(bridge.host.sessions)
 
                     result = plane.agent._tools.execute(write_call(name))
@@ -760,7 +761,7 @@ class PermissionProtocolTest(BridgeTestCase):
             )
 
         self.assertIsNone(bridge.host.planes.current)
-        close_jobs.assert_called_once_with()
+        close_jobs.assert_not_called()
         close_mcp.assert_called_once_with()
         close_execution_router.assert_called_once_with()
 
@@ -864,7 +865,7 @@ class BridgeApprovalTest(BridgeTestCase):
         )
         bridge.host.turns.turn_id = "t1"
 
-        self.assertTrue(bridge.request_permission("ls"))
+        self.assertTrue(bridge.request_permission("ls", context=interaction_context(bridge)))
 
         states = [
             message for message in emitted(stdout)
@@ -881,7 +882,7 @@ class BridgeApprovalTest(BridgeTestCase):
             ['{"type": "approval_response", "request_id": "None:1",'
              ' "approved": true}']
         )
-        self.assertTrue(bridge.request_permission("ls"))
+        self.assertTrue(bridge.request_permission("ls", context=interaction_context(bridge)))
         self.assertEqual(
             next(message for message in emitted(stdout) if message["type"] == "approval_request")["command"],
             "ls",
@@ -892,7 +893,7 @@ class BridgeApprovalTest(BridgeTestCase):
             ['{"type": "approval_response", "request_id": "None:1",'
              ' "approved": false}']
         )
-        self.assertFalse(bridge.request_permission("rm -rf /"))
+        self.assertFalse(bridge.request_permission("rm -rf /", context=interaction_context(bridge)))
 
     def test_buffers_interleaved_messages_and_replays_them(self) -> None:
         """A typed-ahead turn must not be consumed as the answer."""
@@ -903,7 +904,7 @@ class BridgeApprovalTest(BridgeTestCase):
                 ' "approved": true}',
             ]
         )
-        self.assertTrue(bridge.request_permission("ls"))
+        self.assertTrue(bridge.request_permission("ls", context=interaction_context(bridge)))
 
         executed = Mock()
         bridge._session_opened = True
@@ -920,17 +921,17 @@ class BridgeApprovalTest(BridgeTestCase):
                 ' "approved": false}',
             ]
         )
-        self.assertFalse(bridge.request_permission("ls"))
+        self.assertFalse(bridge.request_permission("ls", context=interaction_context(bridge)))
 
     def test_cancels_when_input_ends(self) -> None:
         bridge, _ = self.make_bridge([])
         with self.assertRaises(Cancelled):
-            bridge.request_permission("ls")
+            bridge.request_permission("ls", context=interaction_context(bridge))
 
     def test_cancels_on_shutdown(self) -> None:
         bridge, _ = self.make_bridge(['{"type": "shutdown"}'])
         with self.assertRaises(Cancelled):
-            bridge.request_permission("ls")
+            bridge.request_permission("ls", context=interaction_context(bridge))
 
     def test_serializes_approvals_from_parallel_tool_calls(self) -> None:
         """Concurrent sub-agents share one protocol channel.
@@ -952,7 +953,7 @@ class BridgeApprovalTest(BridgeTestCase):
 
         def approve(index: int) -> None:
             barrier.wait()
-            approved = bridge.request_permission(f"command {index}")
+            approved = bridge.request_permission(f"command {index}", context=interaction_context(bridge))
             with lock:
                 results.append(approved)
 
@@ -990,7 +991,7 @@ class BridgeApprovalTest(BridgeTestCase):
         bridge.host.turns.turn_id = "t1"
         bridge.host.turns.control = control
 
-        self.assertTrue(bridge.request_permission("ls"))
+        self.assertTrue(bridge.request_permission("ls", context=interaction_context(bridge)))
         self.assertEqual(control.drain_steering()[0].text, "check tests")
         self.assertIn(
             "user_steer_received",
@@ -1010,7 +1011,7 @@ class BridgeApprovalTest(BridgeTestCase):
         self.assertFalse(bridge._reader.is_alive())
 
         with self.assertRaises(Cancelled):
-            bridge.request_permission("ls")
+            bridge.request_permission("ls", context=interaction_context(bridge))
 
     def test_routes_cancel_for_a_turn_queued_before_run_turn(self) -> None:
         bridge, stdout = self.make_bridge(
@@ -1047,9 +1048,9 @@ class BridgeCancellationTest(BridgeTestCase):
                     class WaitingAgent:
                         def run(self, *args, **kwargs):
                             if interaction == "approval":
-                                bridge.request_permission("command")
+                                bridge.request_permission("command", context=interaction_context(bridge))
                             else:
-                                bridge.request_user_choice("Question?", [], True)
+                                bridge.request_user_choice("Question?", [], True, context=interaction_context(bridge))
                             raise AssertionError("cancelled interaction returned an answer")
 
                     def run():
@@ -1079,32 +1080,26 @@ class BridgeCancellationTest(BridgeTestCase):
     def test_cancel_is_scoped_to_its_turn_and_bridge(self) -> None:
         first, _ = self.make_bridge([])
         second, _ = self.make_bridge([])
-        try:
-            for bridge in (first, second):
-                bridge.host.turns.turn_id = "t1"
-                bridge.host.turns.control = TurnControl()
-            with patch.object(first, "_start_reader"), patch.object(second, "_start_reader"):
-                current = first._register_interaction("t1:1", "t1")
-                unrelated = first._register_interaction("other:1", "other")
-                other_session = second._register_interaction("t1:1", "t1")
+        for bridge in (first, second):
+            bridge.host.turns.turn_id = "t1"
+            bridge.host.turns.control = TurnControl()
+        with patch.object(first, "_start_reader"), patch.object(second, "_start_reader"):
+            first_context = interaction_context(first)
+            with first._interaction(first_context) as (_, current), second._interaction(interaction_context(second)) as (owner, other_session):
                 first.host.turns.enqueue("queued")
                 first.submit({"type": "cancel", "turn_id": "queued"})
                 first.submit({"type": "cancel", "turn_id": "stale"})
                 self.assertTrue(current.empty())
                 first.submit({"type": "cancel", "turn_id": "t1"})
                 self.assertIsInstance(current.get_nowait(), Cancelled)
-                self.assertTrue(unrelated.empty())
                 self.assertTrue(other_session.empty())
                 self.assertFalse(second.host.turns.control.cancelled)
-                late = first._register_interaction("t1:2", "t1")
-                self.assertIsInstance(late.get_nowait(), Cancelled)
                 second.submit({
-                    "type": "approval_response", "request_id": "t1:1", "approved": True,
+                    "type": "approval_response", "request_id": owner["request_id"], "approved": True,
                 })
                 self.assertTrue(second._wait_for_interaction(other_session)["approved"])
-        finally:
-            first.close()
-            second.close()
+            with self.assertRaises(Cancelled), first._interaction(first_context):
+                pass
 
 
 class BridgeUserQuestionTest(BridgeTestCase):
@@ -1125,7 +1120,7 @@ class BridgeUserQuestionTest(BridgeTestCase):
         )
         bridge.host.turns.turn_id = "t1"
 
-        bridge.request_user_choice("Cache?", self.OPTIONS, False)
+        bridge.request_user_choice("Cache?", self.OPTIONS, False, context=interaction_context(bridge))
 
         states = [
             message for message in emitted(stdout)
@@ -1144,7 +1139,7 @@ class BridgeUserQuestionTest(BridgeTestCase):
         )
 
         self.assertEqual(
-            bridge.request_user_choice("Cache?", self.OPTIONS, False),
+            bridge.request_user_choice("Cache?", self.OPTIONS, False, context=interaction_context(bridge)),
             {"type": "option", "id": "sqlite", "label": "SQLite"},
         )
         self.assertEqual(
@@ -1159,7 +1154,7 @@ class BridgeUserQuestionTest(BridgeTestCase):
         )
 
         self.assertEqual(
-            bridge.request_user_choice("Cache?", self.OPTIONS, True),
+            bridge.request_user_choice("Cache?", self.OPTIONS, True, context=interaction_context(bridge)),
             {"type": "text", "text": "Redis"},
         )
 
@@ -1174,7 +1169,7 @@ class BridgeUserQuestionTest(BridgeTestCase):
         )
 
         self.assertEqual(
-            bridge.request_user_choice("Cache?", self.OPTIONS, False)["id"],
+            bridge.request_user_choice("Cache?", self.OPTIONS, False, context=interaction_context(bridge))["id"],
             "memory",
         )
 
@@ -2695,7 +2690,7 @@ class BridgeSessionOpenTest(BridgeTestCase):
                 ]}), usage=TokenUsage(1000, 10, 1010, 0, None)),
             ),
         ):
-            answer = subagents.run("researcher", "inspect", context)
+            answer = subagents.run("researcher", "inspect", context, attachments=())
 
         self.assertEqual(answer, "Finished inspection.")
         parent_session = bridge.host.sessions.session
@@ -3419,7 +3414,7 @@ class BridgeSessionOpenTest(BridgeTestCase):
 
         self.assertIsNot(second_plane, first_plane)
         self.assertEqual(second_plane.agent_config.max_same_tool_calls, 6)
-        close_jobs.assert_called_once_with()
+        close_jobs.assert_not_called()
         close_mcp.assert_called_once_with()
 
     def test_rebuilds_the_execution_plane_when_provider_config_changes(self) -> None:
@@ -3526,7 +3521,7 @@ class BridgeSessionOpenTest(BridgeTestCase):
                 side_effect=RuntimeError("assembly failed"),
             ),
             patch(
-                "agent_runtime.plane_manager.JobManager.close",
+                "agent_core.jobs.JobManager.cancel_all_and_wait",
                 autospec=True,
             ) as close_jobs,
             patch(

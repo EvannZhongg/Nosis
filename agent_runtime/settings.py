@@ -69,7 +69,10 @@ def environment_reference(value: object) -> str | None:
 
 
 def _update_dotenv(path: Path, name: str, value: str | None) -> None:
-    lines = path.read_text(encoding="utf-8").splitlines() if path.is_file() else []
+    lines = []
+    if path.is_file():
+        with path.open(encoding="utf-8") as file:
+            lines = [line.removesuffix("\n") for line in file]
     pattern = re.compile(rf"^\s*(?:export\s+)?{re.escape(name)}\s*=")
     replacement = None if value is None else f"{name}={value}"
     output = []

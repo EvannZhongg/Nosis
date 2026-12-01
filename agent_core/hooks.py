@@ -67,6 +67,7 @@ class HookCompletedEvent:
     reason: str | None
     duration_ms: int
     tool_call_id: str | None
+    job_id: str | None = None
 
 
 class HookCommandTool(Tool):
@@ -214,8 +215,8 @@ class HookRunner:
             if context.on_hook_event is not None:
                 context.on_hook_event(HookCompletedEvent(
                     context.session.session_id, invocation_id, definition.name,
-                    definition.event, status, decision, reason, duration_ms, tool_call_id,
-                ))
+                    definition.event, status, decision, reason, duration_ms, tool_call_id, context.job_id,
+                ), context)
 
 
 def _parse_result(data: object, event: HookEvent) -> HookResult:
@@ -258,6 +259,7 @@ def turn_execution_summary(session: "Session") -> dict[str, object]:
         "jobs": [
             {"id": job.job_id, "kind": job.kind, "status": job.status,
              "details": job.details, "result_summary": job.result_summary}
-            for job in session.jobs.values() if job.turn_id == session.current_turn_id
+            for job in session.jobs.values()
+            if session.current_turn_id in {job.origin_turn_id, job.delivered_turn_id}
         ],
     }

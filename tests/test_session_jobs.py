@@ -1,0 +1,350 @@
+import tempfile
+import threading
+import unittest
+from dataclasses import replace
+from datetime import datetime, timezone
+from pathlib import Path
+from unittest.mock import patch
+
+from agent_core import (
+    Agent, AgentCancelled, JobControlTool, JobManager, JsonlSessionStore,
+    LLMResponse, Session, ToolCatalog, ToolExecutionContext, TurnControl, Workspace,
+)
+from tests.test_jobs import CONFIG, CONSOLIDATOR_PROMPT, SequencedProvider
+from tests.bridge_fixtures import BridgeTestCase, emitted, open_session_message
+from agent_runtime.turn_runner import TurnResult
+
+
+class SessionJobsTest(unittest.TestCase):
+    def setUp(self):
+        self.session = Session("session")
+        self.jobs = JobManager(self.session, max_workers=1)
+        self.release = threading.Event()
+        self.entered = threading.Event()
+        self.context = ToolExecutionContext(
+            workspace=Workspace(Path(__file__).parent), session=self.session, jobs=self.jobs,
+        )
+        self.addCleanup(self.jobs.close)
+        self.addCleanup(self.release.set)
+
+    def submit(self, turn="first"):
+        def run(job):
+            self.entered.set()
+            self.release.wait(5)
+            job.cancellation.raise_if_cancelled()
+            return "report from " + turn
+
+        handle = self.jobs.submit("test", turn, run, details={})
+        self.assertTrue(self.entered.wait(2))
+        return handle
+
+    def drain(self):
+        return self.jobs.drain_terminal_state(datetime.now(timezone.utc))
+
+    def replay(self):
+        restored = Session(self.session.session_id)
+        restored.journal = list(self.session.journal)
+        for event in restored.journal:
+            restored.apply_event(event)
+        return restored
+
+    def test_job_runs_across_turns_and_cancelled_turn_does_not_cancel_it(self):
+        self.session.begin_turn("first")
+        handle = self.submit()
+        self.session.finish_turn("completed")
+        control = TurnControl()
+        provider = SequencedProvider((LLMResponse("cancelled reply"), LLMResponse("collected")))
+        agent = Agent(
+            provider, self.session, "system", CONSOLIDATOR_PROMPT, CONFIG,
+            ToolCatalog(()).select((), self.context), self.context,
+        )
+        with self.assertRaises(AgentCancelled):
+            agent.run("another request", turn_id="second", turn_control=control,
+                      on_event=lambda event: control.cancel())
+        self.assertEqual(self.session.turns["second"].status, "cancelled")
+        self.assertEqual(self.jobs.get(handle.job_id).status, "running")
+        self.release.set()
+        self.jobs.wait_for_idle(timeout=2)
+        agent.run("collect", turn_id="third")
+        messages = [item for item in self.session.items if item.origin == "job_result"]
+        self.assertEqual(len(messages), 1)
+        self.assertIn("origin_turn_id: first", messages[0].content)
+        self.assertIn("report from first", str(provider.requests[-1]))
+        self.assertTrue(self.session.jobs[handle.job_id].delivered)
+
+    def test_model_failure_preserves_background_execution(self):
+        self.session.begin_turn("first")
+        handle = self.submit()
+        self.session.finish_turn("completed")
+        provider = SequencedProvider(())
+        agent = Agent(
+            provider, self.session, "system", CONSOLIDATOR_PROMPT, CONFIG,
+            ToolCatalog(()).select((), self.context), self.context,
+        )
+        with patch.object(provider, "stream", side_effect=RuntimeError("provider failed")):
+            with self.assertRaises(Exception):
+                agent.run("next", turn_id="second")
+        self.assertEqual(self.session.turns["second"].status, "failed")
+        self.assertEqual(self.jobs.get(handle.job_id).status, "running")
+
+    def test_completed_result_survives_restart_and_is_delivered_once(self):
+        self.session.begin_turn("first")
+        handle = self.submit()
+        self.session.finish_turn("completed")
+        self.release.set()
+        self.jobs.wait_for_idle(timeout=2)
+        self.assertFalse(any(item.origin == "job_result" for item in self.session.items))
+        with tempfile.TemporaryDirectory() as directory:
+            store = JsonlSessionStore(Path(directory), group_by_workspace=False)
+            store.append_events(self.session.session_id, self.session.journal)
+            restored = store.load(self.session.session_id)
+            jobs = JobManager(restored)
+            try:
+                restored.begin_turn("second")
+                self.assertTrue(jobs.drain_terminal_state(datetime.now(timezone.utc)))
+                self.assertFalse(jobs.drain_terminal_state(datetime.now(timezone.utc)))
+                delivery = restored.journal[-1]
+                self.assertEqual(delivery.event_type, "message_appended")
+                self.assertEqual(delivery.turn_id, "second")
+                self.assertEqual(delivery.payload["job_ids"], [handle.job_id])
+                self.assertFalse(restored.items[-1].is_user_authored)
+                self.assertTrue(restored.jobs[handle.job_id].delivered)
+                self.assertIsNone(restored.jobs[handle.job_id].result_content)
+                store.append_events(restored.session_id, restored.journal[len(self.session.journal):])
+            finally:
+                jobs.close()
+            replayed = store.load(self.session.session_id)
+            self.assertTrue(replayed.jobs[handle.job_id].delivered)
+            replayed.begin_turn("third")
+            self.assertFalse(replayed.deliver_job_results(datetime.now(timezone.utc)))
+            self.assertEqual(len([item for item in replayed.items if item.origin == "job_result"]), 1)
+
+    def test_failed_delivery_leaves_result_pending_for_retry(self):
+        self.session.begin_turn("first")
+        handle = self.submit()
+        self.release.set()
+        self.jobs.wait_for_idle(timeout=2)
+        with patch.object(self.session, "_sink", side_effect=OSError("journal unavailable")):
+            with self.assertRaises(OSError):
+                self.drain()
+        self.assertFalse(self.session.jobs[handle.job_id].delivered)
+        self.assertFalse(any(item.origin == "job_result" for item in self.session.items))
+        self.assertTrue(self.drain())
+        self.assertFalse(self.drain())
+
+    def test_result_finishing_after_last_safe_point_waits_for_next_turn(self):
+        self.session.begin_turn("first")
+        handle = self.submit()
+        self.assertFalse(self.drain())
+        self.session.finish_turn("completed")
+        self.release.set()
+        self.jobs.wait_for_idle(timeout=2)
+        self.session.begin_turn("second")
+        self.assertTrue(self.drain())
+        self.assertTrue(self.session.jobs[handle.job_id].delivered)
+
+    def test_worker_journal_failure_is_surfaced_before_another_turn(self):
+        self.session.begin_turn("first")
+        self.submit()
+
+        def write(events):
+            if any(event.event_type == "job_completed" for event in events):
+                raise OSError("terminal state could not be saved")
+
+        self.session.attach_journal_sink(write)
+        self.release.set()
+        self.jobs.wait_for_idle(timeout=2)
+        with self.assertRaisesRegex(OSError, "terminal state"):
+            self.jobs.ensure_available()
+        with self.assertRaises(OSError):
+            self.jobs.close()
+        self.session.attach_journal_sink(None)
+
+    def test_drain_without_an_active_turn_does_not_change_history(self):
+        self.session.begin_turn("first")
+        handle = self.submit()
+        self.session.finish_turn("completed")
+        self.release.set()
+        self.jobs.wait_for_idle(timeout=2)
+        self.assertFalse(self.drain())
+        self.assertFalse(self.session.jobs[handle.job_id].delivered)
+        self.assertFalse(any(item.origin == "job_result" for item in self.session.items))
+
+    def test_interrupted_job_is_delivered_once_after_recovery(self):
+        self.session.begin_turn("first")
+        self.session.job_submitted("lost", "shell", "first", details={})
+        restored = self.replay()
+        restored.recover()
+        restored.begin_turn("second")
+        self.assertTrue(restored.deliver_job_results(datetime.now(timezone.utc)))
+        self.assertIn("status: interrupted", restored.items[-1].content)
+        self.assertFalse(restored.deliver_job_results(datetime.now(timezone.utc)))
+
+    def test_cancelling_explicit_wait_leaves_job_running(self):
+        self.session.begin_turn("first")
+        handle = self.submit()
+        control = TurnControl()
+        control.cancel()
+        with self.assertRaises(AgentCancelled):
+            JobControlTool().execute(
+                {"action": "wait", "job_id": handle.job_id},
+                replace(self.context, cancellation=control),
+            )
+        self.assertEqual(self.jobs.get(handle.job_id).status, "running")
+
+    def test_explicit_wait_returns_snapshot_and_result_remains_for_safe_point(self):
+        self.session.begin_turn("first")
+        handle = self.submit()
+        self.release.set()
+        result = JobControlTool().execute({"action": "wait", "job_id": handle.job_id}, self.context)
+        self.assertEqual(result["job"]["status"], "completed")
+        self.assertNotIn("report from", str(result))
+        self.assertTrue(self.drain())
+        self.assertIn("report from first", self.session.items[-1].content)
+
+
+class SessionJobRuntimeTest(BridgeTestCase):
+    def setUp(self):
+        root = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        self.bridge, self.output = self.make_bridge([], root)
+        self.enterContext(patch.object(self.bridge, "_start_reader"))
+        self.bridge.open_session(open_session_message(root, session_id="session"))
+        self.plane = self.bridge.host.planes.ensure(self.bridge.host.sessions)
+        self.session = self.bridge.host.sessions.session
+        self.jobs = self.bridge.host.sessions.jobs
+        self.context = self.plane.agent._execution_context
+        self.requested = threading.Event()
+        send = self.bridge._send
+
+        def observe(message):
+            send(message)
+            if message["type"] in {"approval_request", "user_question"}:
+                self.requested.set()
+
+        self.bridge._send = observe
+
+    def submit_interaction(self, kind="approval"):
+        turn_id = self.session.begin_turn("first")
+
+        def run(job):
+            context = replace(self.context, job_id=job.job_id,
+                              origin_turn_id=job.origin_turn_id, cancellation=job.cancellation)
+            if kind == "approval":
+                return self.bridge.request_permission("background command", context=context)
+            return self.bridge.request_user_choice("Continue?", [], True, context=context)
+
+        handle = self.jobs.submit("subagent", turn_id, run, details={})
+        self.assertTrue(self.requested.wait(2))
+        self.session.finish_turn("completed")
+        return handle
+
+    def test_background_approval_survives_origin_turn_finish_and_next_turn_cancel(self):
+        handle = self.submit_interaction()
+        self.bridge._on_turn_finish("first", TurnResult("completed"))
+        request = self.bridge._approval
+        self.assertIsNotNone(request)
+        self.assertEqual(request["turn_id"], "first")
+        self.assertEqual(request["job_id"], handle.job_id)
+        self.assertEqual(request["session_id"], self.session.session_id)
+        self.assertIsNone(self.bridge.host.turns.turn_id)
+        self.assertTrue(self.bridge.host.busy)
+        self.assertEqual(emitted(self.output)[-1]["runtime"]["jobs"][0]["job_id"], handle.job_id)
+        control = TurnControl()
+        self.bridge.host.turns.turn_id = "second"
+        self.bridge.host.turns.control = control
+        self.bridge.submit({"type": "cancel", "turn_id": "second"})
+        self.assertTrue(control.cancelled)
+        self.assertEqual(self.jobs.get(handle.job_id).status, "running")
+        self.bridge.submit({"type": "approval_response", "request_id": request["request_id"], "approved": True})
+        self.jobs.wait_for_idle(timeout=2)
+        self.assertEqual(self.jobs.get(handle.job_id).status, "completed")
+        self.assertIsNone(self.bridge._approval)
+        self.bridge.host.turns.turn_id = None
+        self.bridge.host.turns.control = None
+        self.assertFalse(self.bridge.host.busy)
+
+    def test_background_interaction_preserves_runtime_phase(self):
+        for phase in ("starting", "failed"):
+            with self.subTest(phase=phase):
+                self.bridge._phase = phase
+                self.requested.clear()
+                handle = self.submit_interaction()
+                self.assertEqual(self.bridge._phase, phase)
+                self.jobs.cancel(handle.job_id)
+                self.jobs.wait_for_idle(timeout=2)
+                self.assertEqual(self.bridge._phase, phase)
+
+    def test_job_cancellation_releases_its_approval_or_question(self):
+        for kind in ("approval", "question"):
+            with self.subTest(kind=kind):
+                self.requested.clear()
+                handle = self.submit_interaction(kind)
+                self.jobs.cancel(handle.job_id)
+                self.jobs.wait_for_idle(timeout=2)
+                self.assertEqual(self.jobs.get(handle.job_id).status, "cancelled")
+                self.assertIsNone(self.bridge._approval)
+                self.assertIsNone(self.bridge._question)
+                self.assertEqual(self.bridge._waiters, {})
+
+    def test_cancelled_queued_interaction_does_not_wait_for_another_jobs_approval(self):
+        first = self.submit_interaction()
+
+        def run(job):
+            return self.bridge.request_permission(
+                "queued command", context=replace(self.context, job_id=job.job_id,
+                origin_turn_id=job.origin_turn_id, cancellation=job.cancellation),
+            )
+
+        queued = self.jobs.submit("subagent", "first", run, details={})
+        self.jobs.cancel(queued.job_id)
+        self.assertEqual(self.jobs.wait(queued.job_id).status, "cancelled")
+        self.assertEqual(self.jobs.get(first.job_id).status, "running")
+        self.assertEqual(self.bridge._approval["job_id"], first.job_id)
+        self.assertEqual(len([event for event in emitted(self.output) if event["type"] == "approval_request"]), 1)
+
+    def test_plane_rebuild_stops_old_jobs_and_retains_session_delivery(self):
+        self.session.begin_turn("first")
+        entered = threading.Event()
+        release = threading.Event()
+
+        def run(job):
+            job.cancellation.subscribe(release.set)
+            entered.set()
+            release.wait(5)
+            job.cancellation.raise_if_cancelled()
+            return "unused"
+
+        handle = self.jobs.submit("test", "first", run, details={})
+        self.assertTrue(entered.wait(2))
+        self.session.finish_turn("completed")
+        new_plane = self.bridge.host.planes.ensure(self.bridge.host.sessions, force=True)
+        self.assertIsNot(new_plane, self.plane)
+        self.assertIs(new_plane.jobs, self.jobs)
+        self.assertEqual(self.jobs.get(handle.job_id).status, "cancelled")
+        self.assertFalse(self.bridge.host.busy)
+        self.session.begin_turn("second")
+        self.assertTrue(self.jobs.drain_terminal_state(datetime.now(timezone.utc)))
+        self.assertIn(handle.job_id, self.session.items[-1].content)
+
+    def test_shutdown_persists_cancellation_for_delivery_after_restart(self):
+        self.session.begin_turn("first")
+        entered = threading.Event()
+        released = threading.Event()
+
+        def run(job):
+            job.cancellation.subscribe(released.set)
+            entered.set()
+            released.wait(5)
+            job.cancellation.raise_if_cancelled()
+
+        handle = self.jobs.submit("test", "first", run, details={})
+        self.assertTrue(entered.wait(2))
+        self.session.finish_turn("completed")
+        store = self.bridge.host.sessions.store
+        self.bridge.close()
+        restored = store.load(self.session.session_id)
+        self.assertEqual(restored.jobs[handle.job_id].status, "cancelled")
+        self.assertFalse(restored.jobs[handle.job_id].delivered)
+        restored.begin_turn("second")
+        self.assertTrue(restored.deliver_job_results(datetime.now(timezone.utc)))
+        self.assertIn(handle.job_id, restored.items[-1].content)

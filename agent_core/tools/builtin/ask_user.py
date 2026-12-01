@@ -129,7 +129,7 @@ class AskUserTool(Tool):
         if not context.interactive or context.ask_user is None:
             raise RuntimeError("user interaction is unavailable")
         question = question.strip()
-        result = context.ask_user(question, options, allow_free_text)
+        result = context.ask_user(question, options, allow_free_text, context=context)
         if isinstance(result, dict) and result.get("type") == "option":
             option_id = result.get("id")
             label = result.get("label")

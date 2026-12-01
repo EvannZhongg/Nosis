@@ -19,7 +19,7 @@ from agent_core import (
     JsonlSessionStore, LLMResponse, PermissionController, PermissionPreset, Session,
     ShellApprovalPolicy, ToolCall, ToolCatalog, ToolExecutionContext, TurnControl, Workspace,
     WORKSPACE_ONLY_AUTHORITY, ExecutionScope, SandboxedCommandExecutor, WindowsSandboxBackend,
-    JobManager,
+    JobManager, JobControlTool,
 )
 from agent_core.hooks import HookExecutionError, HookRejectedError, HookRunner
 from agent_core.projection import project_context_units
@@ -55,11 +55,11 @@ class HookTest(unittest.TestCase):
         self.events = []
         self.context = ToolExecutionContext(
             Workspace(self.workspace), self.session, sessions_directory=self.root / "sessions",
-            hooks=self.hooks, execution_router=self.router, on_hook_event=self.events.append,
+            hooks=self.hooks, execution_router=self.router, on_hook_event=lambda event, context: self.events.append(event),
         )
         self.catalog = ToolCatalog((ReadFileTool(), WriteFileTool(), ShellTool()))
 
-    def approve(self, command):
+    def approve(self, command, **kwargs):
         self.approvals.append(command)
         return True
 
@@ -160,8 +160,12 @@ class HookTest(unittest.TestCase):
         self.addCleanup(jobs.close)
         context = replace(self.context, jobs=jobs)
         call = ToolCall("tests", "shell", {"command": "python -m unittest", "background": True})
-        agent, _ = self.agent([LLMResponse(content=None, tool_calls=(call,)), "candidate", "done"], context)
-        agent.run("test")
+        self.catalog = self.catalog.extend((JobControlTool(),))
+        wait = ToolCall("wait", "job_control", {"action": "wait", "job_id": "job_test"})
+        agent, _ = self.agent([LLMResponse(content=None, tool_calls=(call,)),
+                               LLMResponse(content=None, tool_calls=(wait,)), "done"], context)
+        with patch("agent_core.jobs.uuid4", return_value=Mock(hex="test")):
+            agent.run("test")
         self.assertTrue(all(job.status == "completed" and job.result_summary["exit_code"] == 0 for job in self.session.jobs.values()))
         self.assertTrue(all(event.decision == "pass" for event in self.events if event.event == "Stop"))
 
@@ -198,7 +202,7 @@ class HookTest(unittest.TestCase):
     def test_stop_correction_is_bounded_and_control_remains_open(self):
         self.rule("Stop", conditions=[{"field": "response", "operator": "equals", "value": "bad"}])
         control = TurnControl()
-        def notify(event):
+        def notify(event, context):
             self.events.append(event)
             if event.event == "Stop" and event.decision == "continue":
                 self.assertTrue(control.steer("extra", "please fix"))
@@ -218,7 +222,7 @@ class HookTest(unittest.TestCase):
 
     def test_cancel_during_stop_wins_over_completion(self):
         control = TurnControl()
-        context = replace(self.context, on_hook_event=lambda event: control.cancel() if event.event == "Stop" else None)
+        context = replace(self.context, on_hook_event=lambda event, context: control.cancel() if event.event == "Stop" else None)
         agent, _ = self.agent(["done"], context)
         with self.assertRaises(AgentCancelled):
             agent.run("work", turn_control=control)
@@ -227,7 +231,7 @@ class HookTest(unittest.TestCase):
     def test_steering_arriving_during_passing_stop_is_consumed(self):
         control = TurnControl()
         seen = []
-        def notify(event):
+        def notify(event, context):
             if event.event == "Stop" and not seen:
                 seen.append(event)
                 self.assertTrue(control.steer("extra", "more work"))
@@ -250,7 +254,7 @@ class HookTest(unittest.TestCase):
     def test_cancel_during_hook_approval_prevents_process_launch(self):
         self.session.set_permission_preset(PermissionPreset.ASK_FOR_APPROVAL)
         control = TurnControl()
-        policy = PermissionController(self.session, ShellApprovalPolicy(lambda _: control.cancel() or True))
+        policy = PermissionController(self.session, ShellApprovalPolicy(lambda _, **kwargs: control.cancel() or True))
         tools = self.catalog.select(("write_file",), self.context, policy=policy)
         with patch("agent_core.execution.process.subprocess.Popen") as launch:
             with self.assertRaises(AgentCancelled):

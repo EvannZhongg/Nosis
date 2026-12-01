@@ -3,7 +3,7 @@
 from contextlib import ExitStack, contextmanager
 from pathlib import Path
 from typing import Iterator
-from agent_core import JsonlSessionStore, Session, Workspace, PlanManager, PermissionController, CompositeToolPolicy
+from agent_core import JsonlSessionStore, Session, Workspace, PlanManager, PermissionController, CompositeToolPolicy, JobManager
 from agent_core.session_paths import workspace_directory
 from agent_core.workspace_metadata import touch_workspace_metadata
 from .config import load_default_permission_preset, load_model_options
@@ -25,10 +25,14 @@ class SessionRuntimeController:
         self.provider_name: str | None = None
         self.permissions: PermissionController | None = None
         self.plan: PlanManager | None = None
+        self.jobs: JobManager | None = None
         self.sessions_directory = config_directory / "sessions"
         self._journal = ExitStack()
 
     def close(self) -> None:
+        if self.jobs is not None:
+            self.jobs.close()
+            self.jobs = None
         if self.session is not None:
             self.session.attach_journal_sink(None)
         self._journal.close()
@@ -92,6 +96,8 @@ class SessionRuntimeController:
                 self.close()
                 self._journal = journal.pop_all()
             self.session = session
+            if self.jobs is None:
+                self.jobs = JobManager(session)
             self.store = store
             self.workspace = workspace
             self.sessions_directory = sessions_directory
@@ -150,4 +156,5 @@ class SessionRuntimeController:
                     self.store.open_journal(self.session.session_id)
                 )
             )
+        self.jobs = JobManager(self.session)
         self.record_activity()

@@ -1,5 +1,6 @@
 """One session channel's protocol adapter for the shared application runtime."""
 
+from contextlib import contextmanager
 from functools import partial
 from itertools import count
 from pathlib import Path
@@ -7,7 +8,7 @@ from queue import Queue
 from threading import Lock, RLock
 from typing import Callable, TYPE_CHECKING
 
-from agent_core import AgentCancelled as Cancelled, AgentEvent, PermissionPreset, SessionInUseError, message_to_dict, runtime_error_info
+from agent_core import AgentCancelled as Cancelled, AgentEvent, PermissionPreset, ToolExecutionContext, SessionInUseError, message_to_dict, runtime_error_info
 from agent_core.usage import cache_usage_to_dict, usage_to_dict
 if TYPE_CHECKING:
     from agent_core.mcp.manager import McpServerStatus
@@ -47,9 +48,7 @@ class Bridge:
         self._bound_session_id = session_id
         self._event_lock = RLock()
         self._router_lock = Lock()
-        self._waiters: dict[
-            str, tuple[str | None, Queue[dict[str, object] | BaseException]]
-        ] = {}
+        self._waiters: dict[str, Queue[dict[str, object] | BaseException]] = {}
         self._input_closed = False
         self._shutdown_requested = False
         self._session_opened = False
@@ -154,7 +153,7 @@ class Bridge:
             with self._router_lock:
                 waiter = self._waiters.get(request_id)
                 if waiter is not None:
-                    waiter[1].put(message)
+                    waiter.put(message)
             return
         if message_type == "permission_set":
             if self._session_opened:
@@ -199,15 +198,8 @@ class Bridge:
 
     def _route_cancel(self, message: dict[str, object]) -> None:
         turn_id = message.get("turn_id")
-        cancelled = isinstance(turn_id, str) and self.host.turns.cancel(turn_id)
-        with self._router_lock:
-            waiters = tuple(
-                waiter
-                for waiter_turn_id, waiter in self._waiters.values()
-                if cancelled and waiter_turn_id == turn_id
-            )
-        for waiter in waiters:
-            waiter.put(Cancelled())
+        if isinstance(turn_id, str):
+            self.host.turns.cancel(turn_id)
 
 
     def _route_shutdown(self) -> None:
@@ -215,79 +207,91 @@ class Bridge:
             self._input_closed = True
             self._shutdown_requested = True
             self.host.stop()
-            waiters = tuple(waiter for _, waiter in self._waiters.values())
+            waiters = tuple(self._waiters.values())
         for waiter in waiters:
             waiter.put(Cancelled())
 
 
-    def _register_interaction(
-        self, request_id: str, turn_id: str | None
-    ) -> Queue[dict[str, object] | BaseException]:
-        waiter: Queue[dict[str, object] | BaseException] = Queue()
-        with self._router_lock:
-            self._waiters[request_id] = (turn_id, waiter)
-            if (
-                self._input_closed
-                or (
-                    self.host.turns.control is not None
-                    and self.host.turns.turn_id == turn_id
-                    and self.host.turns.control.cancelled
-                )
-            ):
-                waiter.put(Cancelled())
-        return waiter
-
-
-    def _unregister_interaction(self, request_id: str) -> None:
-        with self._router_lock:
-            self._waiters.pop(request_id, None)
-
+    @contextmanager
+    def _interaction(self, context: ToolExecutionContext):
+        cancellation = context.cancellation
+        while not self._interaction_lock.acquire(timeout=0.1):
+            if cancellation is not None and cancellation.cancelled:
+                raise Cancelled()
+        request_id = None
+        unsubscribe = None
+        try:
+            if cancellation is not None and cancellation.cancelled:
+                raise Cancelled()
+            turn_id = context.origin_turn_id or context.session.current_turn_id
+            request_id = f"{context.job_id or turn_id}:{next(self._interaction_ids)}"
+            waiter: Queue[dict[str, object] | BaseException] = Queue()
+            with self._router_lock:
+                self._waiters[request_id] = waiter
+                if self._input_closed:
+                    waiter.put(Cancelled())
+            if cancellation is not None:
+                unsubscribe = cancellation.subscribe(lambda: waiter.put(Cancelled()))
+            yield {
+                "request_id": request_id,
+                "turn_id": turn_id,
+                "job_id": context.job_id,
+                "session_id": context.parent_session_id or context.session.session_id,
+            }, waiter
+        finally:
+            if unsubscribe is not None:
+                unsubscribe()
+            if request_id is not None:
+                with self._router_lock:
+                    self._waiters.pop(request_id, None)
+            self._interaction_lock.release()
 
     @staticmethod
-    def _wait_for_interaction(
-        waiter: Queue[dict[str, object] | BaseException],
-    ) -> dict[str, object]:
+    def _wait_for_interaction(waiter: Queue[dict[str, object] | BaseException]) -> dict[str, object]:
         response = waiter.get()
         if isinstance(response, BaseException):
             raise response
         return response
 
+    def _interaction_phase(self, context: ToolExecutionContext, waiting: str | None = None) -> None:
+        if self.host.sessions.session is not None:
+            if context.job_id is not None:
+                phase = self._phase
+            else:
+                phase = waiting or ("running" if self.host.turns.turn_id is not None else "idle")
+            self._emit_runtime_state(phase)
 
     def request_permission(
         self,
         command: str,
         *,
+        context: ToolExecutionContext,
         kind: str = "shell",
         server: str | None = None,
         tool_name: str | None = None,
     ) -> bool:
         # Serialized so concurrent tool calls queue their prompts instead of
         # racing for each other's answers; the user still answers one at a time.
-        with self._interaction_lock:
-            turn_id = self.host.turns.turn_id
-            request_id = f"{turn_id}:{next(self._interaction_ids)}"
-            waiter = self._register_interaction(request_id, turn_id)
-            self._approval = {
-                "type": "approval_request",
-                "turn_id": turn_id,
-                "request_id": request_id,
-                "command": command,
-                "kind": kind,
-                "server": server,
-                "tool_name": tool_name,
-            }
-            self._question = None
-            if self.host.sessions.session is not None:
-                self._emit_runtime_state("waiting_approval")
-            self.emit(**self._approval)
+        with self._interaction(context) as (owner, waiter):
+            with self._event_lock:
+                self._approval = {
+                    "type": "approval_request",
+                    **owner,
+                    "command": command,
+                    "kind": kind,
+                    "server": server,
+                    "tool_name": tool_name,
+                }
+                self._question = None
+                self._interaction_phase(context, "waiting_approval")
+                self.emit(**self._approval)
             try:
                 message = self._wait_for_interaction(waiter)
                 return bool(message.get("approved"))
             finally:
-                self._unregister_interaction(request_id)
-                self._approval = None
-                if self.host.sessions.session is not None:
-                    self._emit_runtime_state("running")
+                with self._event_lock:
+                    self._approval = None
+                    self._interaction_phase(context)
 
 
     def request_user_choice(
@@ -295,23 +299,20 @@ class Bridge:
         question: str,
         options: list[dict[str, object]],
         allow_free_text: bool,
+        *, context: ToolExecutionContext,
     ) -> object:
-        with self._interaction_lock:
-            turn_id = self.host.turns.turn_id
-            request_id = f"{turn_id}:{next(self._interaction_ids)}"
-            waiter = self._register_interaction(request_id, turn_id)
-            self._approval = None
-            self._question = {
-                "type": "user_question",
-                "turn_id": turn_id,
-                "request_id": request_id,
-                "question": question,
-                "options": options,
-                "allow_free_text": allow_free_text,
-            }
-            if self.host.sessions.session is not None:
-                self._emit_runtime_state("waiting_user")
-            self.emit(**self._question)
+        with self._interaction(context) as (owner, waiter):
+            with self._event_lock:
+                self._approval = None
+                self._question = {
+                    "type": "user_question",
+                    **owner,
+                    "question": question,
+                    "options": options,
+                    "allow_free_text": allow_free_text,
+                }
+                self._interaction_phase(context, "waiting_user")
+                self.emit(**self._question)
             option_by_id = {
                 str(option["id"]): option for option in options
             }
@@ -330,10 +331,9 @@ class Bridge:
                     if allow_free_text and isinstance(text, str) and text.strip():
                         return {"type": "text", "text": text.strip()}
             finally:
-                self._unregister_interaction(request_id)
-                self._question = None
-                if self.host.sessions.session is not None:
-                    self._emit_runtime_state("running")
+                with self._event_lock:
+                    self._question = None
+                    self._interaction_phase(context)
 
 
     def _emit_runtime_state(
@@ -603,18 +603,21 @@ class Bridge:
             self.emit(**scheduled_turn_started_message(turn_id, text))
 
     def _on_turn_finish(self, turn_id: str, result: TurnResult) -> None:
-        self._approval = self._question = None
-        self._jobs.clear()
-        self._emit_runtime_state(
-            "failed" if result.startup_failed else "idle",
-            runtime_warnings=result.runtime_warnings,
-        )
-        if result.status == "failed":
-            self.emit("turn_failed", turn_id=turn_id, error=runtime_failure_to_dict(result.error))
-        elif result.status == "cancelled":
-            self.emit("turn_cancelled", turn_id=turn_id)
-        elif not self._shutdown_requested:
-            self.emit("turn_completed", turn_id=turn_id, usage=usage_to_dict(result.usage))
+        with self._event_lock:
+            if self._approval is not None and self._approval.get("job_id") is None:
+                self._approval = None
+            if self._question is not None and self._question.get("job_id") is None:
+                self._question = None
+            self._emit_runtime_state(
+                "failed" if result.startup_failed else "idle",
+                runtime_warnings=result.runtime_warnings,
+            )
+            if result.status == "failed":
+                self.emit("turn_failed", turn_id=turn_id, error=runtime_failure_to_dict(result.error))
+            elif result.status == "cancelled":
+                self.emit("turn_cancelled", turn_id=turn_id)
+            elif not self._shutdown_requested:
+                self.emit("turn_completed", turn_id=turn_id, usage=usage_to_dict(result.usage))
 
     def close(self) -> None:
         self.stop()

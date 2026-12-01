@@ -30,7 +30,7 @@ from agent_core import (
 from agent_core.usage import cache_usage_to_dict, usage_to_dict
 
 
-PROTOCOL_VERSION = 5
+PROTOCOL_VERSION = 6
 
 
 class ProtocolError(ValueError):
@@ -325,6 +325,7 @@ def event_to_message(
             "status": event.status, "decision": event.decision,
             "reason": event.reason, "duration_ms": event.duration_ms,
             "tool_call_id": event.tool_call_id,
+            "job_id": event.job_id,
         }
     if isinstance(event, AssistantMessageDeltaEvent):
         return {

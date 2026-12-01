@@ -1,6 +1,6 @@
-// Public stdio Bridge protocol, major 5. Keep Python senders and the reference in sync.
+// Public stdio Bridge protocol, major 6. Keep Python senders and the reference in sync.
 
-export const PROTOCOL_VERSION = 5;
+export const PROTOCOL_VERSION = 6;
 
 export type JSONValue =
   | string
@@ -149,6 +149,8 @@ export type UserQuestionOption = {
 
 export type UserQuestion = {
   type: 'user_question';
+  job_id?: string | null;
+  session_id?: string;
   turn_id: string | null;
   request_id: string;
   question: string;
@@ -181,6 +183,8 @@ export type RuntimeState = {
   jobs: BackgroundJob[];
   approval: {
     type: 'approval_request';
+    job_id?: string | null;
+    session_id?: string;
     turn_id: string | null;
     request_id: string;
     command: string;
@@ -220,7 +224,7 @@ export type Incoming = (
   | RuntimeState
   | {
       type: 'session_ready';
-      protocol_version: 5;
+      protocol_version: 6;
       session_id: string;
       workspace: string;
       provider: string;
@@ -233,7 +237,7 @@ export type Incoming = (
   | { type: 'reasoning_delta'; turn_id: string; text: string; model_call_index: number }
   | { type: 'model_completed'; turn_id: string; model_call_index: number; usage: Usage | null; cache_usage: CacheUsage | null }
   | { type: 'compression_completed'; turn_id: string; cache_usage: CacheUsage | null }
-  | { type: 'hook_completed'; turn_id: string; session_id: string; invocation_id: string; hook_id: string; event: 'InputSubmitted' | 'PreToolUse' | 'PostToolUse' | 'Stop'; status: 'completed' | 'failed' | 'cancelled'; decision: 'pass' | 'deny' | 'continue' | null; reason: string | null; duration_ms: number; tool_call_id: string | null }
+  | { type: 'hook_completed'; turn_id: string; job_id?: string | null; session_id: string; invocation_id: string; hook_id: string; event: 'InputSubmitted' | 'PreToolUse' | 'PostToolUse' | 'Stop'; status: 'completed' | 'failed' | 'cancelled'; decision: 'pass' | 'deny' | 'continue' | null; reason: string | null; duration_ms: number; tool_call_id: string | null }
   | ({ type: 'context_window'; turn_id: string | null } & ContextWindow)
   | {
       type: 'assistant_message';
@@ -288,6 +292,8 @@ export type Incoming = (
     }
   | {
       type: 'approval_request';
+      job_id?: string | null;
+      session_id?: string;
       turn_id: string | null;
       request_id: string;
       command: string;

@@ -220,7 +220,6 @@ describe("isTurnActivity", () => {
     { type: "tool_batch_started", turn_id: "t1", model_call_index: 1, tool_calls: [] },
     { type: "tool_media", turn_id: "t1", attachments: [], present_to_user: false },
     { type: "assistant_message", turn_id: "t1", content: "hi", timestamp_utc: "2026-09-16T00:00:00Z", model_call_index: 1 },
-    { type: "job_status", turn_id: "t1", job_id: "job-1", kind: "shell", status: "running", details: { command: "ls" } },
   ] satisfies Incoming[])("recognizes $type", (message) => {
     expect(isTurnActivity(message)).toBe(true);
   });
@@ -231,6 +230,10 @@ describe("isTurnActivity", () => {
       turn_id: "t1",
       usage: null,
     })).toBe(false);
+  });
+
+  it("does not treat an earlier job notification as current turn activity", () => {
+    expect(isTurnActivity({ type: "job_status", turn_id: "earlier", job_id: "job", kind: "shell", status: "completed", details: {} })).toBe(false);
   });
 
   it("keeps background job status out of global feedback", () => {
@@ -358,7 +361,7 @@ describe("applyMessage", () => {
 
   it("reports permission state from session readiness and later changes", () => {
     const ready = applyMessage([], {
-      type: "session_ready", protocol_version: 5,
+      type: "session_ready", protocol_version: 6,
       session_id: "s1",
       workspace: "/tmp/work",
       provider: "test",
@@ -670,7 +673,7 @@ describe("applyMessage", () => {
     });
   });
 
-  it("raises and then clears an approval request", () => {
+  it("leaves approval cleanup to the runtime snapshot at turn completion", () => {
     const requested = fold([
       {
         type: "approval_request",
@@ -690,11 +693,11 @@ describe("applyMessage", () => {
       turn_id: "t1",
       usage: null,
     });
-    expect(completed.approval).toBeNull();
+    expect(completed.approval).toBeUndefined();
     expect(completed.finished).toBe(true);
   });
 
-  it("raises and then clears a user question", () => {
+  it("leaves question cleanup to the runtime snapshot at turn completion", () => {
     const question = {
       type: "user_question" as const,
       turn_id: "t1",
@@ -712,7 +715,7 @@ describe("applyMessage", () => {
       turn_id: "t1",
       usage: null,
     });
-    expect(completed.question).toBeNull();
+    expect(completed.question).toBeUndefined();
   });
 
   it("accumulates reasoning deltas and keeps them before the answer", () => {
@@ -798,7 +801,7 @@ describe("applyMessage", () => {
     for (const message of [
       {
         type: "session_ready" as const,
-        protocol_version: 5 as const,
+        protocol_version: 6 as const,
         session_id: "s1",
         workspace: "/tmp",
         provider: "test",

@@ -143,6 +143,10 @@ class ActiveSession:
         )
 
     @property
+    def busy(self) -> bool:
+        return self.running or (not self.done and bool(self.state["jobs"]))
+
+    @property
     def turn_id(self) -> str | None:
         return self._pending_turn or self.state.get("turn_id")
 
@@ -360,7 +364,7 @@ class ActiveSessionRegistry:
                 and not runtime.owns_attachment(attachment_id)
             ):
                 return False
-            if runtime.running:
+            if runtime.busy:
                 raise SessionRunningError("session is running")
             closing = self._closing.get(session_id)
             if closing is None:

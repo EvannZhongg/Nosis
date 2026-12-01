@@ -23,7 +23,7 @@ it('shares protocol defaults while keeping initial UI state separate', () => {
 
 const READY = {
   type: 'session_ready' as const,
-  protocol_version: 5 as const,
+  protocol_version: 6 as const,
   session_id: 'abc12345-0000',
   workspace: '/tmp/work',
   provider: 'deepseek',
@@ -356,7 +356,7 @@ describe('reducer', () => {
   });
 
   it('tracks an approval request and clears it once answered', () => {
-    let state = ready();
+    let state = { ...ready(), turnId: 't1' };
     state = reducer(state, {
       type: 'message',
       message: {
@@ -397,7 +397,7 @@ describe('reducer', () => {
   });
 
   it('tracks a user question and selects the recommended option', () => {
-    let state = ready();
+    let state = { ...ready(), turnId: 't1' };
     state = reducer(state, {
       type: 'message',
       message: {
@@ -819,4 +819,30 @@ describe('sessions', () => {
     expect(state.status).toBe('idle');
     expect(state.sessionId).toBe(original.sessionId);
   });
+});
+
+
+it('preserves a background approval through turn cancellation and completion', () => {
+  let state = reducer(initialState, { type: 'message', message: {
+    ...initialRuntimeState(), phase: 'running', turn_id: 'second',
+    approval: { type: 'approval_request', turn_id: 'first', job_id: 'job-first', session_id: 'session', request_id: 'job-first:1', command: 'background command' },
+  } });
+  state = reducer(state, { type: 'cancelling' });
+  expect(state.approval?.requestId).toBe('job-first:1');
+  state = reducer(state, { type: 'message', message: { type: 'turn_cancelled', turn_id: 'second' } });
+  expect(state.approval?.requestId).toBe('job-first:1');
+  state = reducer(state, { type: 'message', message: { type: 'turn_completed', turn_id: 'first', usage: null } });
+  expect(state.approval?.requestId).toBe('job-first:1');
+  state = reducer(state, { type: 'message', message: { ...initialRuntimeState(), phase: 'idle' } });
+  expect(state.approval).toBeNull();
+});
+
+it('does not enter turn execution when a background job requests approval', () => {
+  let state = reducer(initialState, { type: 'message', message: { ...initialRuntimeState(), phase: 'idle' } });
+  state = reducer(state, { type: 'message', message: {
+    type: 'approval_request', turn_id: 'first', job_id: 'job-first', session_id: 'session', request_id: 'job-first:1', command: 'background command',
+  } });
+  expect(state.status).toBe('idle');
+  state = reducer(state, { type: 'approval_resolved' });
+  expect(state.status).toBe('idle');
 });

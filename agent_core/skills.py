@@ -168,7 +168,7 @@ def _load_skill(location: SkillLocation) -> tuple[Skill, bool]:
 
 
 def _front_matter(text: str, path: Path) -> dict[str, object]:
-    lines = text.splitlines()
+    lines = text.split("\n")
     if not lines or lines[0].strip() != "---":
         raise ValueError(f"skill file is missing YAML front matter: {path}")
     end = next(

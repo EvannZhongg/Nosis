@@ -79,27 +79,28 @@ class ExecutionPlane:
         )
 
     def unbind_session(self) -> None:
+        if self.jobs is not None:
+            self.jobs.cancel_all_and_wait()
         if self.computer is not None:
             self.computer.clear_observation()
         title_task = self.title_task
         self.title_task = None
         if title_task is not None:
             title_task.close()
-        jobs = self.jobs
         self.jobs = None
         self.agent = None
         self.memory = None
         self.context_window = None
-        if jobs is not None:
-            jobs.close()
 
     def close(self) -> None:
+        # A job that refuses to stop is reported to the caller, but it must not
+        # keep the MCP servers or the execution router alive as well.
         try:
-            if self.computer is not None:
-                self.computer.close()
+            self.unbind_session()
         finally:
             try:
-                self.unbind_session()
+                if self.computer is not None:
+                    self.computer.close()
             finally:
                 try:
                     self.mcp.close()

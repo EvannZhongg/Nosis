@@ -80,6 +80,34 @@ class SkillRegistryTest(unittest.TestCase):
         self.assertFalse(registry)
         self.assertEqual(registry.names, ())
 
+    def test_front_matter_preserves_yaml_unicode_separator_semantics(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            path = root / "demo" / "SKILL.md"
+            path.parent.mkdir()
+            for separator in ("\u2028", "\u2029", "\x85"):
+                description = f"first{separator}  ---{separator}second"
+                expected = "first --- second" if separator == "\x85" else f"first{separator}---{separator}second"
+                for newline in ("\n", "\r\n", "\r"):
+                    with self.subTest(separator=repr(separator), newline=repr(newline)):
+                        text = f'---\nname: demo\ndescription: "{description}"\n---\nBody.\n'
+                        original = text.replace("\n", newline).encode("utf-8")
+                        path.write_bytes(original)
+                        registry = load_skills(root)
+                        self.assertEqual(registry.warnings, ())
+                        self.assertEqual(registry.get("demo").description, expected)
+                        self.assertEqual(path.read_bytes(), original)
+
+    def test_unicode_separators_do_not_create_front_matter_delimiters(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            path = root / "demo" / "SKILL.md"
+            path.parent.mkdir()
+            path.write_text('---\u2028name: demo\ndescription: Test.\n---\n', encoding="utf-8")
+            registry = load_skills(root)
+            self.assertEqual(registry.names, ())
+            self.assertIn("missing YAML front matter", registry.warnings[0])
+
     def test_missing_directory_produces_an_empty_registry(self) -> None:
         with tempfile.TemporaryDirectory() as directory:
             registry = load_skills(Path(directory) / "missing")

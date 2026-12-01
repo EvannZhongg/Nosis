@@ -47,8 +47,7 @@ export function isTurnActivity(message: Incoming): boolean {
     || message.type === "tool_media"
     || message.type === "assistant_message"
     || message.type === "model_completed"
-    || message.type === "compression_completed"
-    || message.type === "job_status";
+    || message.type === "compression_completed";
 }
 
 /**
@@ -246,13 +245,11 @@ export function applyMessage(
       return { items, cacheUsage: message.cache_usage };
 
     case "turn_completed":
-      return { items, approval: null, question: null, finished: true };
+      return { items, finished: true };
 
     case "turn_cancelled":
       return {
         items: settle(items),
-        approval: null,
-        question: null,
         finished: true,
         feedback: {
           kind: "toast",
@@ -265,8 +262,7 @@ export function applyMessage(
     case "fatal":
       return {
         items: settle(items),
-        approval: null,
-        question: null,
+        ...(message.type === "fatal" ? { approval: null, question: null } : {}),
         finished: true,
         feedback: {
           kind: "alert",

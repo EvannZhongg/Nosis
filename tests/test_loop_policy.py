@@ -14,7 +14,7 @@ class LoopPolicyTest(unittest.TestCase):
         self.guard = ToolCallRepetitionGuard(1)
         self.call = ToolCall("one", "echo", {"text": "same"})
         self.append = Mock()
-        self.jobs = Mock(return_value=(False, False))
+        self.jobs = Mock(return_value=False)
         self.policy = TurnContinuationPolicy(
             self.control, self.guard, self.jobs, self.append,
         )
@@ -26,41 +26,27 @@ class LoopPolicyTest(unittest.TestCase):
 
     def test_job_result_resets_repetition_and_keeps_turn_open(self) -> None:
         self.guard.check((self.call,))
-        self.jobs.return_value = (True, False)
-        self.assertTrue(self.policy.after_response(Mock()))
+        self.jobs.return_value = True
+        self.assertTrue(self.policy.after_response())
         self.guard.check((self.call,))
         self.assertTrue(self.control.steer("next", "continue"))
 
-    def test_job_notifications_without_results_do_not_trigger_model_calls(self) -> None:
-        self.jobs.side_effect = [(False, True), (False, True), (True, False)]
-        wait = Mock(return_value=True)
-        self.assertTrue(self.policy.after_response(wait))
-        self.assertEqual(wait.call_count, 2)
+    def test_pending_jobs_do_not_hold_turn_open(self) -> None:
+        self.assertFalse(self.policy.after_response())
+        self.assertFalse(self.control.steer("late", "too late"))
 
-    def test_steering_interrupts_job_wait_and_resets_repetition(self) -> None:
-        self.guard.check((self.call,))
-        self.jobs.return_value = (False, True)
-
-        def wait():
-            self.control.steer("steer", "new direction")
-            return False
-
-        self.assertTrue(self.policy.after_response(wait))
-        self.assertEqual(self.append.call_args.args[0][0].text, "new direction")
-        self.guard.check((self.call,))
-
-    def test_cancel_during_job_wait_prevents_completion(self) -> None:
-        self.jobs.return_value = (False, True)
+    def test_cancel_before_completion_prevents_completion(self) -> None:
+        self.control.cancel()
         with self.assertRaises(AgentCancelled):
-            self.policy.after_response(self.control.cancel)
+            self.policy.after_response()
         self.append.assert_not_called()
 
     def test_steering_at_completion_is_consumed_before_closing(self) -> None:
         self.guard.check((self.call,))
         self.control.steer("steer", "one more thing")
-        self.assertTrue(self.policy.after_response(Mock()))
+        self.assertTrue(self.policy.after_response())
         self.guard.check((self.call,))
-        self.assertFalse(self.policy.after_response(Mock()))
+        self.assertFalse(self.policy.after_response())
         self.assertFalse(self.control.steer("late", "too late"))
 
     def test_external_cancel_at_finish_does_not_return_success(self) -> None:
@@ -75,4 +61,4 @@ class LoopPolicyTest(unittest.TestCase):
         control.finish = finish
         policy = TurnContinuationPolicy(control, self.guard, self.jobs, self.append)
         with self.assertRaises(AgentCancelled):
-            policy.after_response(Mock())
+            policy.after_response()

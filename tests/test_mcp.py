@@ -366,7 +366,7 @@ class McpToolTest(unittest.TestCase):
             workspace=Workspace(Path.cwd()), session=Session()
         )
         policy = McpApprovalPolicy(
-            lambda call: prompts.append(call.name) or False,
+            lambda call, context: prompts.append(call.name) or False,
             lambda name: name == "mcp__demo__echo",
         )
         with self.assertRaises(PermissionError):

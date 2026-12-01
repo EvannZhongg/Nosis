@@ -1,4 +1,4 @@
-"""Inspect and cancel background work belonging to the parent Session."""
+"""Inspect, wait for and cancel background work belonging to the Session."""
 
 from ..base import JSONValue, Tool, ToolDefinition
 from ..context import ToolExecutionContext
@@ -19,6 +19,8 @@ class JobControlTool(Tool):
                 "[Active Jobs] context. get returns one execution "
                 "snapshot, including terminal jobs; cancel requests cancellation "
                 "and returns the current snapshot (running work may still be stopping). "
+                "wait blocks until this job is terminal when its result is needed "
+                "before answering. Ending or cancelling a turn leaves background jobs running. "
                 "Snapshots include original details, elapsed_seconds excluding queue "
                 "time, bounded progress, error and result_summary, never full output "
                 "or the subagent's final report. completed means execution returned, "
@@ -30,10 +32,10 @@ class JobControlTool(Tool):
             parameters={
                 "type": "object",
                 "properties": {
-                    "action": {"type": "string", "enum": ["get", "cancel"]},
+                    "action": {"type": "string", "enum": ["get", "wait", "cancel"]},
                     "job_id": {
                         "type": "string",
-                        "description": "The job to inspect or cancel.",
+                        "description": "The job to inspect, wait for or cancel.",
                     },
                 },
                 "required": ["action", "job_id"],
@@ -50,10 +52,13 @@ class JobControlTool(Tool):
         if not set(arguments) <= {"action", "job_id"}:
             raise ValueError("job_control accepts only 'action' and 'job_id'")
         action = arguments.get("action")
-        if action not in ("get", "cancel"):
-            raise ValueError("job_control action must be get or cancel")
+        if action not in ("get", "wait", "cancel"):
+            raise ValueError("job_control action must be get, wait or cancel")
         job_id = arguments.get("job_id")
         if not isinstance(job_id, str) or not job_id.strip():
-            raise ValueError("job_control get/cancel requires a non-empty 'job_id'")
-        snapshot = jobs.get(job_id) if action == "get" else jobs.cancel(job_id)
+            raise ValueError("job_control requires a non-empty 'job_id'")
+        if action == "wait":
+            snapshot = jobs.wait(job_id, context.cancellation)
+        else:
+            snapshot = jobs.get(job_id) if action == "get" else jobs.cancel(job_id)
         return {"job": snapshot.to_dict()}

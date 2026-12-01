@@ -331,6 +331,25 @@ class SettingsStoreTest(unittest.TestCase):
         self.assertIn("OTHER=value", content)
         self.assertIn("FIRST_KEY=new", content)
 
+    def test_dotenv_updates_preserve_unicode_separators_in_unrelated_values(self) -> None:
+        path = self.root / ".env"
+        for separator in ("\u2028", "\u2029", "\x85"):
+            for newline in ("\n", "\r\n", "\r"):
+                for action in ("set", "clear"):
+                    with self.subTest(separator=repr(separator), newline=repr(newline), action=action), patch.dict(os.environ, {}, clear=True):
+                        value = f"first{separator}second"
+                        prefix = f"# local{separator}values\nOTHER='{value}'\n"
+                        path.write_bytes((prefix + "FIRST_KEY=old\n").replace("\n", newline).encode("utf-8"))
+                        self.store.provider_path.write_text(json.dumps(PROVIDERS), encoding="utf-8")
+                        store = SettingsStore(self.root)
+                        api_key = {"action": action}
+                        if action == "set":
+                            api_key["value"] = "new"
+                        store.save_provider("first", {"model": "openai/first", "api_key": api_key})
+                        expected = prefix + ("FIRST_KEY=new\n" if action == "set" else "")
+                        self.assertEqual(path.read_bytes(), expected.encode("utf-8"))
+                        self.assertEqual(os.environ["OTHER"], value)
+
     def test_updates_provider_routing(self) -> None:
         snapshot = self.store.snapshot()
         updated = self.store.save_routing({

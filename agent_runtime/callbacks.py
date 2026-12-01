@@ -21,4 +21,4 @@ class RuntimeCallbacks:
     on_turn_start: Callable[[str, str, str], None] = lambda turn_id, text, source: None
     on_turn_finish: Callable[[str, "TurnResult"], None] = lambda turn_id, result: None
     request_permission: Callable[..., bool] = lambda command, **kwargs: False
-    ask_user: Callable[[str, list[dict[str, object]], bool], object] | None = None
+    ask_user: Callable[..., object] | None = None

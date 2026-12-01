@@ -48,7 +48,7 @@ class ShellApprovalPolicyTest(unittest.TestCase):
     def test_requests_approval_for_shell_command(self) -> None:
         requested_commands = []
         policy = ShellApprovalPolicy(
-            lambda command: requested_commands.append(command) or True
+            lambda command, **kwargs: requested_commands.append(command) or True
         )
 
         policy.authorize(ToolCall("call-1", "shell", {"command": "pwd"}), context())
@@ -56,7 +56,7 @@ class ShellApprovalPolicyTest(unittest.TestCase):
         self.assertEqual(requested_commands, ["pwd"])
 
     def test_rejects_shell_command_without_approval(self) -> None:
-        policy = ShellApprovalPolicy(lambda command: False)
+        policy = ShellApprovalPolicy(lambda command, **kwargs: False)
 
         with self.assertRaisesRegex(PermissionError, "not approved"):
             policy.authorize(
@@ -66,7 +66,7 @@ class ShellApprovalPolicyTest(unittest.TestCase):
     def test_ignores_other_tools(self) -> None:
         requested_commands = []
         policy = ShellApprovalPolicy(
-            lambda command: requested_commands.append(command) or False
+            lambda command, **kwargs: requested_commands.append(command) or False
         )
 
         policy.authorize(
@@ -197,7 +197,7 @@ class PermissionControllerTest(unittest.TestCase):
         controller = PermissionController(
             Session("s"),
             ShellApprovalPolicy(
-                lambda command: requested_commands.append(command) or True
+                lambda command, **kwargs: requested_commands.append(command) or True
             ),
         )
 
@@ -212,7 +212,7 @@ class PermissionControllerTest(unittest.TestCase):
         controller = PermissionController(
             session,
             ShellApprovalPolicy(
-                lambda command: requested_commands.append(command) or True
+                lambda command, **kwargs: requested_commands.append(command) or True
             ),
         )
         controller.set_preset(PermissionPreset.WORKSPACE_ACCESS)
@@ -233,7 +233,7 @@ class PermissionControllerTest(unittest.TestCase):
         controller = PermissionController(
             session,
             ShellApprovalPolicy(
-                lambda command: requested_commands.append(command) or True
+                lambda command, **kwargs: requested_commands.append(command) or True
             ),
         )
         controller.set_preset(PermissionPreset.FULL_ACCESS)

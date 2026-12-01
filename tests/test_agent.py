@@ -122,7 +122,7 @@ class AgentTest(unittest.TestCase):
         provider = ToolCountingProvider(["done"])
         session = Session()
         context = ToolExecutionContext(
-            workspace=TEST_WORKSPACE, session=session, ask_user=lambda *args: "yes",
+            workspace=TEST_WORKSPACE, session=session, ask_user=lambda *args, **kwargs: "yes",
         )
         tools = ToolCatalog((AskUserTool(),)).select(("ask_user",), context)
         agent = Agent(provider, session, "system", CONSOLIDATOR_PROMPT, AGENT_CONFIG, tools, context)
@@ -883,6 +883,37 @@ class AgentTest(unittest.TestCase):
             _validated_archive_summary(LLMResponse(
                 content="Summary:\n- [durable] Keep the project decision.",
             ))
+
+    def test_archive_validation_preserves_unicode_separators_inside_facts(self) -> None:
+        for separator in ("\u2028", "\u2029", "\x85"):
+            expected = f"- [durable] first{separator}second\n- [correction] Prefer the new choice."
+            for newline in ("\n", "\r\n", "\r"):
+                with self.subTest(separator=repr(separator), newline=repr(newline)):
+                    content = expected.replace("\n", newline)
+                    self.assertEqual(_validated_archive_summary(LLMResponse(content)), expected)
+                    self.assertEqual(_validated_archive_summary(LLMResponse(
+                        f"```markdown{newline}{content}{newline}```",
+                    )), expected)
+                    with self.assertRaisesRegex(ValueError, "checkpoint lines"):
+                        _validated_archive_summary(LLMResponse(f"- [durable] first{newline}unmarked"))
+
+    def test_archive_persists_unicode_separators_without_repair_calls(self) -> None:
+        summary = "- [durable] first\u2028second\u2029third\x85last"
+        session = Session("unicode-summary", items=[
+            Message("user", "old"), Message("assistant", "answer"), Message("user", "current"),
+        ])
+        provider = MockProvider([summary])
+        context = ContextManager(
+            provider, session, "System", CONSOLIDATOR_PROMPT,
+            replace(AGENT_CONFIG, context=ContextCompressionConfig(keep_recent_units=1)),
+        )
+        context.archive(context.build_request())
+        self.assertEqual(session.archived_summary, summary)
+        self.assertEqual(len(provider.requests), 1)
+        self.assertTrue(any(
+            isinstance(message.content, str) and summary in message.content
+            for message in context.build_request().messages
+        ))
 
     def test_archive_accepts_nothing_checkpoint(self) -> None:
         session = Session(

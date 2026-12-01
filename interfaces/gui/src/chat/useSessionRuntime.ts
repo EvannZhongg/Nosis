@@ -87,6 +87,7 @@ export function useSessionRuntime({
   const itemsRef = useRef(items);
   const pendingUserItemRef = useRef(pendingUserItem);
   const runtimePhaseRef = useRef<RuntimePhase>(runtimePhase);
+  const jobsRef = useRef(jobs);
   const attachmentReplacedRef = useRef(false);
   const attachmentSubmitRef = useRef(false);
   const awaitingSessionActivityRef = useRef(false);
@@ -130,6 +131,11 @@ export function useSessionRuntime({
   const showItems = useCallback((next: TranscriptItem[]) => {
     itemsRef.current = next;
     setItems(next);
+  }, []);
+
+  const showJobs = useCallback((next: Record<string, BackgroundJob>) => {
+    jobsRef.current = next;
+    setJobs(next);
   }, []);
 
   const showPendingUserItem = useCallback((next: TranscriptItem | null) => {
@@ -223,11 +229,7 @@ export function useSessionRuntime({
     activeTurnIdRef.current = null;
     awaitingSessionActivityRef.current = false;
     setPendingSteers(0);
-    setJobs({});
     setReconnecting(false);
-    setApproval(null);
-    setQuestion(null);
-    setQuestionDraft("");
     onTurnEnd();
   }, [onTurnEnd]);
 
@@ -236,6 +238,10 @@ export function useSessionRuntime({
     setPendingProvider(null);
     setPendingWorkspace(null);
     setRefreshing(false);
+  }
+
+  function hasActiveExecution(): boolean {
+    return runtimeIsActive(runtimePhaseRef.current) || Object.keys(jobsRef.current).length > 0;
   }
 
   function connect({ attachOnly = false, takeover = false }: { attachOnly?: boolean; takeover?: boolean } = {}): SessionSocket {
@@ -274,7 +280,7 @@ export function useSessionRuntime({
           clearPendingSettings();
           setAttaching(false);
           setReconnecting(false);
-          setJobs({});
+          showJobs({});
           setApproval(null);
           setQuestion(null);
           applyRuntimePhase("inactive");
@@ -294,7 +300,7 @@ export function useSessionRuntime({
             toastTimeoutRef.current = null;
           }
           setToast(null);
-          setJobs({});
+          showJobs({});
           setReconnecting(false);
           socketRef.current = null;
           socketModelRef.current = "";
@@ -344,7 +350,7 @@ export function useSessionRuntime({
             toolName: message.approval.tool_name ?? undefined,
           } : null);
           setQuestion(message.question);
-          setJobs(Object.fromEntries(message.jobs.map((job) => [job.job_id, job])));
+          showJobs(Object.fromEntries(message.jobs.map((job) => [job.job_id, job])));
           setPermissionPreset(message.permission_preset);
           setPlan(message.plan ?? null);
           onContextWindowChange(message.context_window);
@@ -375,7 +381,7 @@ export function useSessionRuntime({
           setPendingSteers((count) => Math.max(0, count - 1));
         }
         if (message.type === "job_status") {
-          setJobs((current) => updateBackgroundJobs(current, message));
+          showJobs(updateBackgroundJobs(jobsRef.current, message));
           if (message.status === "failed") {
             showAlert({ kind: "alert", id: `job:${message.job_id}`, level: "error", text: `${jobKindLabel(message.kind)}任务失败。` });
           }
@@ -436,11 +442,11 @@ export function useSessionRuntime({
         socketModelRef.current = "";
         setAttaching(false);
         clearPendingSettings();
-        if (runtimeIsActive(runtimePhaseRef.current) && !attachmentReplacedRef.current) {
+        if (hasActiveExecution() && !attachmentReplacedRef.current) {
           setReconnecting(true);
           reconnectTimeoutRef.current = setTimeout(() => {
             reconnectTimeoutRef.current = null;
-            if (mountedRef.current && runtimeIsActive(runtimePhaseRef.current) && socketRef.current === null && !attachmentReplacedRef.current) {
+            if (mountedRef.current && hasActiveExecution() && socketRef.current === null && !attachmentReplacedRef.current) {
               connect({ attachOnly: true });
             }
           }, 1000);
@@ -511,7 +517,6 @@ export function useSessionRuntime({
     if (toastTimeoutRef.current) clearTimeout(toastTimeoutRef.current);
     setToast(null);
     setAlerts({});
-    setJobs({});
     setReconnecting(false);
     activeTurnIdRef.current = crypto.randomUUID();
     const socket = socketRef.current ?? connect();

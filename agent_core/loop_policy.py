@@ -48,7 +48,7 @@ class TurnContinuationPolicy:
         self,
         control: TurnControl | None,
         repetition: ToolCallRepetitionGuard,
-        apply_jobs: Callable[[], tuple[bool, bool]],
+        apply_jobs: Callable[[], bool],
         append_steers: Callable[[tuple[UserSteer, ...]], None],
     ) -> None:
         self.control = control
@@ -60,11 +60,11 @@ class TurnContinuationPolicy:
         if self.control is not None:
             self.control.raise_if_cancelled()
 
-    def apply_jobs(self) -> tuple[bool, bool]:
-        applied, pending = self._apply_jobs()
+    def apply_jobs(self) -> bool:
+        applied = self._apply_jobs()
         if applied:
             self.repetition.reset()
-        return applied, pending
+        return applied
 
     def apply_steering(self, *, finishing: bool = False) -> bool:
         if self.control is None:
@@ -78,23 +78,14 @@ class TurnContinuationPolicy:
         return True
 
     def after_response(
-        self, wait_for_job: Callable[[], bool],
+        self,
+        *,
         before_finish: Callable[[], bool] | None = None,
     ) -> bool:
         """Return whether another model call is needed after a final answer."""
         self.raise_if_cancelled()
-        applied, pending = self.apply_jobs()
-        if applied:
+        if self.apply_jobs():
             return True
-        while pending:
-            self.raise_if_cancelled()
-            if self.apply_steering():
-                return True
-            wait_for_job()
-            self.raise_if_cancelled()
-            applied, pending = self.apply_jobs()
-            if applied:
-                return True
         if before_finish is not None:
             if self.apply_steering():
                 return True

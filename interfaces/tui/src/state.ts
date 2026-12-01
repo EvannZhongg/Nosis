@@ -394,7 +394,7 @@ function reduceAction(state: State, action: Action): State {
 
     case 'approval_resolved':
       // The runtime resumes the turn once the answer is sent.
-      return { ...state, status: 'running', approval: null };
+      return { ...state, status: state.turnId === null ? 'idle' : 'running', approval: null };
 
     case 'question_choice':
       return state.question === null
@@ -405,7 +405,7 @@ function reduceAction(state: State, action: Action): State {
           };
 
     case 'question_resolved':
-      return { ...state, status: 'running', question: null };
+      return { ...state, status: state.turnId === null ? 'idle' : 'running', question: null };
 
     case 'picker_opened':
       return { ...state, picker: { kind: action.kind, list: null, selectedIndex: 0 } };
@@ -433,7 +433,7 @@ function reduceAction(state: State, action: Action): State {
     case 'cancelling':
       return state.status === 'idle' || state.status === 'fatal'
         ? state
-        : { ...state, status: 'cancelling', approval: null, question: null };
+        : { ...state, status: 'cancelling' };
 
     case 'exited':
       return {
@@ -684,7 +684,7 @@ function applyMessage(state: State, message: TerminalEvent): State {
     case 'approval_request':
       return {
         ...state,
-        status: 'awaiting_approval',
+        status: message.job_id ? state.status : 'awaiting_approval',
         approval: approvalState(message),
       };
 
@@ -756,7 +756,7 @@ function applyMessage(state: State, message: TerminalEvent): State {
     case 'user_question': {
       return {
         ...state,
-        status: 'awaiting_user',
+        status: message.job_id ? state.status : 'awaiting_user',
         question: questionState(message),
       };
     }
@@ -768,14 +768,12 @@ function applyMessage(state: State, message: TerminalEvent): State {
       return { ...state, cacheUsage: message.cache_usage };
 
     case 'turn_completed':
-      return { ...state, turnId: null, approval: null, question: null, pendingSteers: 0, usage: message.usage };
+      return { ...state, turnId: null, pendingSteers: 0, usage: message.usage };
 
     case 'turn_cancelled':
       return {
         ...state,
         turnId: null,
-        approval: null,
-        question: null,
         pendingSteers: 0,
         entries: [
           ...state.entries,
@@ -792,8 +790,6 @@ function applyMessage(state: State, message: TerminalEvent): State {
       return {
         ...state,
         turnId: null,
-        approval: null,
-        question: null,
         pendingSteers: 0,
         entries: [
           ...state.entries,

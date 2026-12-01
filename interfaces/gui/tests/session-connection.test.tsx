@@ -95,6 +95,51 @@ describe("session connection recovery", () => {
     await act(async () => (event === "visibilitychange" ? document : window).dispatchEvent(new Event(event)));
   }
 
+  it("keeps Session jobs and their approval across turn completion and a new submission", async () => {
+    const job = { job_id: "job-first", kind: "subagent", status: "running" as const, details: {} };
+    const approval = {
+      type: "approval_request" as const, turn_id: "first", job_id: job.job_id,
+      session_id: session.session_id, request_id: "job-first:1", command: "background command",
+    };
+    await synchronize({ ...snapshot, jobs: [job], approval });
+    await act(async () => latest().receive({ type: "turn_completed", turn_id: "first", usage: null }));
+    expect(runtime.running).toBe(false);
+    expect(runtime.jobs).toEqual([job]);
+    expect(runtime.approval?.requestId).toBe(approval.request_id);
+    await act(async () => latest().receive({ ...snapshot, jobs: [job], event_sequence: 13 }));
+    let delivery!: Promise<void>;
+    await act(async () => { delivery = runtime.submitMessage("next request"); });
+    expect(runtime.jobs).toEqual([job]);
+    const turn = latest().sent.find((message) => message.type === "user_turn")!;
+    await act(async () => {
+      latest().receive({ type: "user_turn_received", turn_id: (turn as Extract<Outgoing, { type: "user_turn" }>).turn_id });
+      await delivery;
+    });
+  });
+
+  it("reconnects while a Session job runs without an active turn", async () => {
+    await synchronize({ ...snapshot, jobs: [{ job_id: "job", kind: "shell", status: "running", details: {} }] });
+    await act(async () => latest().fail());
+    expect(runtime.reconnecting).toBe(true);
+    await act(async () => vi.advanceTimersByTime(1000));
+    expect(FakeWebSocket.all).toHaveLength(2);
+    await synchronize({ ...snapshot, jobs: [], event_sequence: 13 });
+    expect(runtime.jobs).toEqual([]);
+    expect(runtime.reconnecting).toBe(false);
+  });
+
+  it("keeps a background question draft when another turn ends", async () => {
+    const question = {
+      type: "user_question" as const, turn_id: "first", job_id: "job-first", request_id: "job-first:1",
+      question: "Continue?", options: [{ id: "yes", label: "Yes" }], allow_free_text: true,
+    };
+    await synchronize({ ...snapshot, question });
+    await act(async () => runtime.setQuestionDraft("my answer"));
+    await act(async () => latest().receive({ type: "turn_completed", turn_id: "second", usage: null }));
+    expect(runtime.question?.request_id).toBe(question.request_id);
+    expect(runtime.questionDraft).toBe("my answer");
+  });
+
   it("silently drops an expired idle connection and reconnects on the next message", async () => {
     await synchronize();
     await act(async () => latest().fail());

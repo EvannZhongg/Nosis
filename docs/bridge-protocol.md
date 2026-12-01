@@ -1,4 +1,4 @@
-# Public Bridge protocol, major 5
+# Public Bridge protocol, major 6
 
 This is the local client API for third-party frontends. Install `nosis-agent`,
 start **`nosis-bridge`** as a child process, and exchange UTF-8 newline-delimited
@@ -15,19 +15,19 @@ There is no fixed small line limit: checkpoints can contain the full transcript.
 
 ## Stability and scope
 
-Every `session_ready` advertises `protocol_version: 5`. Clients must check this
+Every `session_ready` advertises `protocol_version: 6`. Clients must check this
 before using the session. A breaking change to documented public fields or
 semantics increments this major and is recorded in this document. Additive fields
 and event kinds may appear within a major; ignore unknown fields/events. This is
 version identification, without version negotiation or a compatibility layer.
-In major 5 the channel ID is the Session ID. Use a new ID, preferably a UUID,
+The channel ID is the Session ID. Use a new ID, preferably a UUID,
 for a new Session. Use the stored Session ID to resume one.
 
 ## Process transport
 
 The process initializes configuration and warms the default provider SDK, tokenizer
 and TLS trust context once, without resolving credentials or calling a model. It
-then emits `{"type":"bridge_ready","protocol_version":5}`. With a resident
+then emits `{"type":"bridge_ready","protocol_version":6}`. With a resident
 `nosis-server` for the same configuration directory, stdio relays protocol
 messages to that host over its authenticated local endpoint.
 
@@ -273,6 +273,35 @@ ordinary continuing connection each processed turn produces one terminal outcome
 structured `error`. During shutdown/EOF or process failure a terminal event is not
 guaranteed; observe process exit and resume stored history if needed.
 
+## Session jobs and turn boundaries
+
+Major 6 changes completion and cancellation semantics: background jobs belong to
+Session Runtime and can outlive their originating turn. `turn_completed` does not
+imply that `runtime.jobs` is empty. `cancel` stops only the addressed turn and its
+foreground work. Background jobs are cancelled through the existing
+`job_control` Tool or by closing the Session Runtime. Its `wait` action explicitly
+waits for one job when that result is required before answering.
+
+Job completion persists the normalized result without changing conversation
+history from a worker thread. The next Agent safe point, including in a later
+turn, appends a `job_result` message and records delivery in one Journal event.
+Completed undelivered results survive restart; unfinished jobs recover as
+`interrupted`. Completion while no turn runs does not start another turn.
+
+For `job_status`, `turn_id` identifies the originating turn even after that turn
+has ended. Background approvals and questions carry `job_id` and `session_id`;
+their `turn_id` also identifies the originating turn. They survive turn completion
+and cancellation of unrelated turns. Cancel their owning job or answer their
+`request_id` to release them. A background interaction does not change the current
+turn's phase. Keep interactions and jobs synchronized from `runtime_state` rather
+than clearing them on terminal turn events.
+
+`idle` means no active turn; jobs can remain active. Idle-only channel release is
+rejected while jobs run. Rebuilding an ExecutionPlane first cancels and joins its
+jobs before releasing execution resources; their terminal results remain in the
+Session for subsequent delivery. Provider and Workspace changes use this same
+resource boundary.
+
 ## Events, order and transcript checkpoints
 
 All Bridge events have a positive `event_sequence`, strictly increasing in stdout
@@ -349,9 +378,9 @@ Forced termination cannot guarantee completed persistence.
 
 ```text
 spawn nosis-bridge (pipes)
-receive bridge_ready; check protocol_version == 5
+receive bridge_ready; check protocol_version == 6
 send channel_command(chat-1, open_session)
-receive channel_event(chat-1, session_ready); check protocol_version == 5; apply checkpoint
+receive channel_event(chat-1, session_ready); check protocol_version == 6; apply checkpoint
 receive channel_event(chat-1, runtime_state); apply snapshot
 send channel_command(chat-1, user_turn) with a fresh turn_id
 receive/render events; answer interactions by request_id

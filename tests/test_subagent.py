@@ -26,6 +26,7 @@ from agent_core import (
     SubagentTool,
     Tool,
     ToolCall,
+    ToolCatalog,
     ToolConfig,
     ToolDefinition,
     ToolExecutionContext,
@@ -234,9 +235,8 @@ class SubagentToolTest(unittest.TestCase):
                 self.assertNotIn("SECRET", json.dumps(snapshot.to_dict()))
                 self.assertNotIn("private reasoning", json.dumps(snapshot.to_dict()))
                 final_release.set()
-                jobs.wait_for_turn("turn")
-                updates = jobs.drain_updates("turn")
-                self.assertEqual(updates[-1].output, "FINAL REPORT SECRET")
+                jobs.wait_for_idle()
+                self.assertEqual(session.jobs[handle["job_id"]].result_content, "FINAL REPORT SECRET")
                 terminal = jobs.get(handle["job_id"])
                 self.assertEqual(terminal.progress, snapshot.progress)
                 self.assertNotIn("SECRET", json.dumps(terminal.to_dict()))
@@ -270,7 +270,7 @@ class SubagentToolTest(unittest.TestCase):
                 )
                 self.assertTrue(entered.wait(2))
                 jobs.cancel(handle["job_id"])
-                jobs.wait_for_turn("turn")
+                jobs.wait_for_idle()
                 self.assertEqual(jobs.get(handle["job_id"]).status, "cancelled")
                 self.assertIsNone(jobs.get(handle["job_id"]).error)
             finally:
@@ -411,16 +411,13 @@ class SubagentToolTest(unittest.TestCase):
                 },
                 tool_context,
             )
-            jobs.wait_for_turn("turn-1")
+            jobs.wait_for_idle()
 
             self.assertEqual(result["kind"], "subagent")
             self.assertEqual(result["status"], "submitted")
-            updates = jobs.drain_updates("turn-1")
-            self.assertEqual([update.status for update in updates], ["submitted", "running", "completed"])
-            self.assertTrue(all(
-                update.details == {"role": "researcher", "task": "look around"}
-                for update in updates
-            ))
+            self.assertEqual(jobs.get(result["job_id"]).status, "completed")
+            self.assertEqual(jobs.get(result["job_id"]).details,
+                             {"role": "researcher", "task": "look around"})
             self.assertIn(
                 "background",
                 SubagentTool().definition(tool_context).parameters["properties"],
@@ -429,6 +426,42 @@ class SubagentToolTest(unittest.TestCase):
 
 
 class SubagentRuntimeTest(unittest.TestCase):
+    def test_background_child_preserves_unattended_interaction_mode(self) -> None:
+        modes = []
+
+        class InspectMode(Tool):
+            name = "inspect_mode"
+
+            def definition(self, context):
+                return ToolDefinition(self.name, "Inspect interaction mode", {"type": "object"})
+
+            def execute(self, arguments, context):
+                modes.append(context.interactive)
+                return {}
+
+        with tempfile.TemporaryDirectory() as directory:
+            parent = Session()
+            parent.begin_turn("scheduled")
+            provider = MockProvider([
+                LLMResponse(None, tool_calls=(ToolCall("mode", "inspect_mode", {}),)), "done",
+            ])
+            worker = role("researcher", "Inspect", ("inspect_mode",), provider=provider)
+            base = ToolExecutionContext(
+                Workspace(Path(directory)), parent, sessions_directory=Path(directory) / "sessions",
+                subagents=runtime(ToolCatalog((InspectMode(),)), (worker,)),
+                cancellation=TurnControl(interactive=False),
+            )
+            jobs = JobManager(parent)
+            try:
+                handle = SubagentTool().execute(
+                    {"role": worker.name, "task": "inspect", "background": True}, replace(base, jobs=jobs),
+                )
+                jobs.wait_for_idle(timeout=3)
+                self.assertEqual(jobs.get(handle["job_id"]).status, "completed")
+                self.assertEqual(modes, [False])
+            finally:
+                jobs.close()
+
     def test_child_inherits_only_the_latest_human_attachments(self) -> None:
         image = ImagePart(path="typed.png", filename="typed.png", size_bytes=123)
         newer = ImagePart(path="new.png", filename="new.png", size_bytes=456)
@@ -469,6 +502,33 @@ class SubagentRuntimeTest(unittest.TestCase):
                     self.assertEqual(human[0].parts, (TextPart("inspect attachments"), *expected))
                     self.assertEqual(parent.items, original_items)
 
+    def test_queued_background_child_keeps_submission_attachments(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            parent = Session()
+            parent.begin_turn("first")
+            original = ImagePart(path="original.png", filename="original.png", size_bytes=1)
+            parent.add_item("user", "first input", attachments=(original,))
+            provider = MockProvider(["report"], capabilities=ProviderCapabilities(frozenset({"text", "image"})))
+            base = context(Path(directory), (role("researcher", "Inspect", provider=provider),), session=parent)
+            jobs = JobManager(parent, max_workers=1)
+            release = threading.Event()
+            try:
+                jobs.submit("test", "first", lambda job: release.wait(5), details={})
+                handle = SubagentTool().execute(
+                    {"role": "researcher", "task": "inspect", "background": True}, replace(base, jobs=jobs),
+                )
+                parent.finish_turn("completed")
+                parent.begin_turn("second")
+                parent.add_item("user", "new input", attachments=(ImagePart(path="new.png", filename="new.png", size_bytes=1),))
+                release.set()
+                jobs.wait_for_idle(timeout=3)
+                self.assertEqual(jobs.get(handle["job_id"]).status, "completed")
+                human = next(message for message in provider.requests[0].messages if message.role == "user")
+                self.assertEqual(human.parts, (TextPart("inspect"), original))
+            finally:
+                release.set()
+                jobs.close()
+
     def test_inherits_tool_settings_from_parent(self) -> None:
         with tempfile.TemporaryDirectory() as directory:
             provider = StaticProvider()
@@ -482,7 +542,7 @@ class SubagentRuntimeTest(unittest.TestCase):
                 )),
                 tool_settings=settings,
             )
-            parent.subagents.run("researcher", "search", parent)
+            parent.subagents.run("researcher", "search", parent, attachments=())
             definition, fetch = provider.requests[0].tools
             self.assertEqual(definition.name, "web_search")
             self.assertIn("include_domains", definition.parameters["properties"])
@@ -793,9 +853,10 @@ class SubagentRuntimeTest(unittest.TestCase):
                 task: str,
                 parent: ToolExecutionContext,
                 cancellation: CancellationSignal | None = None,
+                **kwargs,
             ) -> str:
                 barrier.wait()
-                return original_run(role_name, task, parent, cancellation)
+                return original_run(role_name, task, parent, cancellation, **kwargs)
 
             subagents.run = synchronized_run
 

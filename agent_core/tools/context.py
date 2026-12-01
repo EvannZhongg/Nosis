@@ -79,17 +79,20 @@ class ToolExecutionContext:
     subagents: "SubagentRuntime | None" = None
     jobs: "JobManager | None" = None
     cancellation: "CancellationSignal | None" = None
+    origin_turn_id: str | None = None
+    job_id: str | None = None
+    allow_interaction: bool = True
     skills: "SkillRegistry | None" = None
     plan: "PlanManager | None" = None
     ask_user: (
-        Callable[[str, list[dict[str, JSONValue]], bool], JSONValue] | None
+        Callable[..., JSONValue] | None
     ) = None
     scheduler: object | None = None
     session_permissions: Callable[[str], "AbstractContextManager[PermissionController]"] | None = None
     memory: "MemoryManager | None" = None
     hooks: "HookRunner | None" = None
     hook_invocation: "HookInvocation | None" = None
-    on_hook_event: "Callable[[HookCompletedEvent], None] | None" = None
+    on_hook_event: "Callable[[HookCompletedEvent, ToolExecutionContext], None] | None" = None
     agent_role: str = "main"
     parent_session_id: str | None = None
     artifact_directory: Path | None = None
@@ -102,7 +105,7 @@ class ToolExecutionContext:
 
     @property
     def interactive(self) -> bool:
-        return not isinstance(self.cancellation, TurnControl) or self.cancellation.interactive
+        return self.allow_interaction and (not isinstance(self.cancellation, TurnControl) or self.cancellation.interactive)
 
     def __post_init__(self) -> None:
         object.__setattr__(

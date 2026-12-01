@@ -368,6 +368,41 @@ class MemoryTest(unittest.TestCase):
             ("Use SQLite.",),
         )
 
+    def test_unicode_separators_remain_inside_memory_entries_after_rewrite(self) -> None:
+        for separator in ("\u2028", "\u2029", "\x85"):
+            for newline in (b"\n", b"\r\n", b"\r"):
+                with self.subTest(separator=repr(separator), newline=newline):
+                    global_memory = MemoryDocument(
+                        preferences=(f"global preference{separator}- continuation",),
+                        facts=(f"global fact{separator}- continuation",),
+                        decisions=(f"global decision{separator}- continuation",),
+                    )
+                    workspace_memory = MemoryDocument(
+                        preferences=(f"workspace preference{separator}- continuation",),
+                        facts=(f"workspace fact{separator}- continuation",),
+                        decisions=(f"workspace decision{separator}- continuation",),
+                    )
+                    self.store.write_updates(
+                        self.workspace, global_memory=global_memory, workspace_memory=workspace_memory,
+                    )
+                    paths = (self.store.global_path, self.store.workspace_path(self.workspace))
+                    canonical = [path.read_bytes() for path in paths]
+                    for path, content in zip(paths, canonical):
+                        path.write_bytes(content.replace(b"\n", newline))
+
+                    context = self.store.load(self.workspace)
+                    self.assertEqual(context.global_memory, global_memory)
+                    self.assertEqual(context.workspace_memory, workspace_memory)
+                    all_global, workspaces = self.store.load_all()
+                    self.assertEqual(all_global, global_memory)
+                    self.assertEqual(workspaces[str(self.workspace.resolve())], workspace_memory)
+
+                    self.store.write_updates(
+                        self.workspace, global_memory=context.global_memory,
+                        workspace_memory=context.workspace_memory, expected=context,
+                    )
+                    self.assertEqual([path.read_bytes() for path in paths], canonical)
+
     def test_each_workspace_uses_its_own_memory_file(self) -> None:
         other = self.root / "other"
         self.store.write_updates(

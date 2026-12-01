@@ -1,3 +1,5 @@
+from contextlib import suppress
+from datetime import datetime, timezone
 import json
 import tempfile
 import threading
@@ -26,7 +28,10 @@ class JobControlTest(unittest.TestCase):
             jobs=self.jobs,
         )
         self.tool = JobControlTool()
-        self.addCleanup(self.jobs.close)
+        def close_jobs():
+            with suppress(CancellationIncompleteError):
+                self.jobs.close()
+        self.addCleanup(close_jobs)
 
     def call(self, action, job_id=None):
         arguments = {"action": action}
@@ -59,7 +64,7 @@ class JobControlTest(unittest.TestCase):
             self.assertEqual(observed, [True])
         finally:
             release.set()
-            self.jobs.wait_for_turn("turn", timeout=2)
+            self.jobs.wait_for_idle(timeout=2)
             for reader in readers:
                 reader.join(2)
         self.assertEqual(self.jobs.get(handle.job_id).status, "cancelled")
@@ -79,7 +84,7 @@ class JobControlTest(unittest.TestCase):
             with patch("agent_core.jobs._JOB_CANCEL_TIMEOUT_SECONDS", 0.05):
                 started = time.monotonic()
                 with self.assertRaises(JobCancellationTimeout):
-                    self.jobs.cancel_and_discard("turn")
+                    self.jobs.cancel_all_and_wait()
                 self.assertLess(time.monotonic() - started, 1)
                 self.assertEqual(self.jobs.get(handle.job_id).status, "running")
                 with self.assertRaises(JobCancellationTimeout):
@@ -90,10 +95,8 @@ class JobControlTest(unittest.TestCase):
                     self.jobs.close()
         finally:
             release.set()
-            self.jobs.wait_for_turn("turn", timeout=2)
-        updates = self.jobs.drain_updates("turn")
-        self.assertEqual([update.status for update in updates], ["submitted", "running", "cancelled"])
-        self.assertIsNone(updates[-1].output)
+            self.jobs.wait_for_idle(timeout=2)
+        self.assertNotIn("late output", self.session.jobs[handle.job_id].result_content)
         self.assertEqual(self.jobs.get(handle.job_id).status, "cancelled")
 
     def test_failed_process_reaping_is_not_reported_as_successful_cancellation(self):
@@ -111,12 +114,12 @@ class JobControlTest(unittest.TestCase):
             self.jobs.cancel(handle.job_id)
         finally:
             release.set()
-            self.jobs.wait_for_turn("turn", timeout=2)
+            self.jobs.wait_for_idle(timeout=2)
         snapshot = self.jobs.get(handle.job_id)
         self.assertEqual(snapshot.status, "failed")
         self.assertEqual(snapshot.error, "process tree is still alive")
         with self.assertRaises(CancellationIncompleteError):
-            self.jobs.cancel_and_discard("turn")
+            self.jobs.cancel_all_and_wait()
         with self.assertRaises(CancellationIncompleteError):
             self.jobs.ensure_available()
 
@@ -142,8 +145,8 @@ class JobControlTest(unittest.TestCase):
         self.assertEqual(cancelling["status"], "running")
         self.assertTrue(cancelling["cancel_requested"])
         release.set()
-        self.jobs.wait_for_turn("turn")
-        self.jobs.drain_terminal_state("turn")
+        self.jobs.wait_for_idle()
+        self.jobs.drain_terminal_state(datetime.now(timezone.utc))
         self.assertEqual(self.jobs.list(), ())
         for job in (running, queued):
             snapshot = self.call("get", job.job_id)["job"]
@@ -187,7 +190,7 @@ class JobControlTest(unittest.TestCase):
                 finally:
                     release.set()
                 self.assertTrue(finished.wait(2), "directory listing ignored cancellation")
-                self.jobs.wait_for_turn("turn")
+                self.jobs.wait_for_idle()
                 self.assertEqual(self.call("get", handle.job_id)["job"]["status"], "cancelled")
 
     def test_elapsed_excludes_queue_time_and_freezes_on_completion(self):
@@ -217,10 +220,10 @@ class JobControlTest(unittest.TestCase):
             now.return_value = 105
             self.assertEqual(self.jobs.get(handle.job_id).elapsed_seconds, 5)
             second_release.set()
-            self.jobs.wait_for_turn("turn")
+            self.jobs.wait_for_idle()
             now.return_value = 200
             self.assertEqual(self.jobs.get(handle.job_id).elapsed_seconds, 5)
-        self.jobs.drain_updates("turn")
+        self.jobs.drain_terminal_state(datetime.now(timezone.utc))
         self.assertEqual(self.jobs.get(handle.job_id).elapsed_seconds, 5)
 
     def test_failure_and_terminal_snapshot_survive_consumption_and_replay(self):
@@ -232,9 +235,9 @@ class JobControlTest(unittest.TestCase):
             "shell", "turn", lambda job: JobResult("full output", {"exit_code": 7}),
             details={"command": "exit 7"},
         )
-        self.jobs.wait_for_turn("turn")
+        self.jobs.wait_for_idle()
         before = self.jobs.get(completed.job_id)
-        self.jobs.drain_terminal_state("turn")
+        self.jobs.drain_terminal_state(datetime.now(timezone.utc))
         self.assertEqual(self.jobs.get(completed.job_id), before)
         self.assertEqual(self.jobs.get(failed.job_id).error, "execution failed")
         self.assertEqual(self.jobs.get(failed.job_id).status, "failed")
@@ -271,7 +274,7 @@ class JobControlTest(unittest.TestCase):
                 "shell", "turn", lambda job: JobResult("output", {"exit_code": 7}),
                 details={"command": "exit 7"},
             )
-            self.jobs.wait_for_turn("turn")
+            self.jobs.wait_for_idle()
         snapshot = self.jobs.get(handle.job_id)
         self.assertEqual(snapshot.status, "failed")
         self.assertEqual(snapshot.error, "artifact failed")
@@ -297,7 +300,7 @@ class JobControlTest(unittest.TestCase):
                     call = ToolCall("shell-call", "shell", arguments)
                     context = replace(self.context, execution=router.resolve(call))
                     handle = ShellTool().execute(arguments, context)
-                    self.jobs.wait_for_turn("turn")
+                    self.jobs.wait_for_idle()
                     snapshot = self.call("get", handle["job_id"])["job"]
                     self.assertEqual(snapshot["status"], "completed")
                     self.assertIsNone(snapshot["error"])
@@ -306,7 +309,7 @@ class JobControlTest(unittest.TestCase):
                         "exit_code": exit_code, "timed_out": timed_out, "timeout_seconds": 1,
                     })
                     self.assertNotIn("secret", json.dumps(snapshot))
-                    self.jobs.drain_updates("turn")
+                    self.jobs.drain_terminal_state(datetime.now(timezone.utc))
                     self.assertEqual(self.call("get", handle["job_id"])["job"], snapshot)
 
     def test_foreground_shell_creates_no_job(self):
@@ -332,7 +335,7 @@ class JobControlTest(unittest.TestCase):
 
         handle = self.jobs.submit("subagent", "turn", run, details=details)
         details["task"] = "changed"
-        self.jobs.wait_for_turn("turn")
+        self.jobs.wait_for_idle()
         snapshot = self.jobs.get(handle.job_id)
         snapshot.progress["recent_tools"].clear()
         snapshot.details["task"] = "changed again"
@@ -369,11 +372,11 @@ class JobControlTest(unittest.TestCase):
         self.assertIsNone(self.session.jobs[handle.job_id].progress)
 
         release.set()
-        self.jobs.wait_for_turn("turn")
-        self.jobs.drain_terminal_state("turn")
+        self.jobs.wait_for_idle()
+        self.jobs.drain_terminal_state(datetime.now(timezone.utc))
         self.assertEqual([event.event_type for event in writes],
-                         ["job_submitted", "job_started", "job_completed"])
-        self.assertEqual(writes[-1].payload["progress"], latest.progress)
+                         ["job_submitted", "job_started", "job_completed", "message_appended"])
+        self.assertEqual(writes[-2].payload["progress"], latest.progress)
         terminal = self.jobs.get(handle.job_id)
         with tempfile.TemporaryDirectory() as directory:
             store = JsonlSessionStore(Path(directory), group_by_workspace=False)
@@ -395,8 +398,8 @@ class JobControlTest(unittest.TestCase):
                     raise RuntimeError("failed")
 
                 handle = self.jobs.submit("subagent", "turn", run, details={})
-                self.jobs.wait_for_turn("turn")
-                self.jobs.drain_updates("turn")
+                self.jobs.wait_for_idle()
+                self.jobs.drain_terminal_state(datetime.now(timezone.utc))
                 snapshot = self.jobs.get(handle.job_id)
                 self.assertEqual(snapshot.status, status)
                 self.assertEqual(snapshot.progress, {"text": "latest progress"})
@@ -407,7 +410,7 @@ class JobControlTest(unittest.TestCase):
             return JobResult("output", {"exit_code": 0})
 
         handle = self.jobs.submit("shell", "turn", run, details={"command": "pwd"})
-        self.jobs.wait_for_turn("turn")
+        self.jobs.wait_for_idle()
         snapshot = self.jobs.get(handle.job_id)
         data = snapshot.to_dict()
         self.assertEqual(set(data), {
@@ -435,7 +438,7 @@ class JobControlTest(unittest.TestCase):
                 self.call(action, "missing")
         catalog = builtin_catalog()
         schema = self.tool.definition(self.context).parameters
-        self.assertEqual(schema["properties"]["action"]["enum"], ["get", "cancel"])
+        self.assertEqual(schema["properties"]["action"]["enum"], ["get", "wait", "cancel"])
         self.assertEqual(schema["required"], ["action", "job_id"])
         self.assertEqual(len(catalog.select(("job_control",), self.context).definitions), 1)
         child = replace(self.context, jobs=None)

@@ -89,8 +89,15 @@ class ToolSet:
     def definitions(self) -> tuple[ToolDefinition, ...]:
         return self.definitions_for()
 
+    def _context_for(self, turn_control: TurnControl | None) -> ToolExecutionContext:
+        return replace(
+            self._context,
+            cancellation=turn_control or self._context.cancellation,
+            origin_turn_id=self._context.origin_turn_id or self._context.session.current_turn_id,
+        )
+
     def definitions_for(self, turn_control: TurnControl | None = None) -> tuple[ToolDefinition, ...]:
-        context = self._context if turn_control is None else replace(self._context, cancellation=turn_control)
+        context = self._context_for(turn_control)
         return tuple(
             tool.definition(context) for tool in self._tools.values()
             if tool.available(context)
@@ -106,11 +113,9 @@ class ToolSet:
     ) -> "HookResult":
         from ..hooks import HookResult
 
-        context = self._context
+        context = self._context_for(turn_control)
         if not context.hooks:
             return HookResult()
-        if turn_control is not None:
-            context = replace(context, cancellation=turn_control)
         return context.hooks.run(event, payload, context, self._policy)
 
     def execute(
@@ -147,9 +152,7 @@ class ToolSet:
                               hook_feedback=hook.feedback)
         executed = False
         try:
-            context = self._context
-            if turn_control is not None:
-                context = replace(context, cancellation=turn_control)
+            context = self._context_for(turn_control)
             if context.execution_router is not None:
                 context = replace(
                     context,

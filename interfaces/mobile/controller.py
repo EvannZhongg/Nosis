@@ -720,8 +720,9 @@ class MobileController:
                 await stream.finish()
             c.streams.clear()
             await self._clear_receipt(c)
-            for request_id in list(c.interactions):
-                await self._resolve(c, request_id, "请求已结束。")
+            if kind in {"fatal", "session_open_failed"}:
+                for request_id in list(c.interactions):
+                    await self._resolve(c, request_id, "请求已结束。")
             if kind != "turn_completed":
                 title = "已停止" if kind == "turn_cancelled" else "执行失败"
                 text = event["error"]["message"] if event.get("error") else self._status(c)

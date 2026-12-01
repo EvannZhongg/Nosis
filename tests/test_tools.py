@@ -885,7 +885,7 @@ class AskUserToolTest(unittest.TestCase):
             AskUserTool(),
             _TMP_WORKSPACE,
             session=session,
-            ask_user=lambda question, options, allow_free_text: (
+            ask_user=lambda question, options, allow_free_text, **kwargs: (
                 requests.append((question, options, allow_free_text))
                 or {"type": "option", "id": "sqlite", "label": "SQLite"}
             ),
@@ -923,7 +923,7 @@ class AskUserToolTest(unittest.TestCase):
         tool = _Bound(
             AskUserTool(),
             _TMP_WORKSPACE,
-            ask_user=lambda *_args: None,
+            ask_user=lambda *_args, **kwargs: None,
         )
 
         with self.assertRaisesRegex(ValueError, "duplicate option id"):
@@ -944,7 +944,7 @@ class AskUserToolTest(unittest.TestCase):
             AskUserTool(),
             _TMP_WORKSPACE,
             session=session,
-            ask_user=lambda *_args: {"type": "text", "text": "Redis"},
+            ask_user=lambda *_args, **kwargs: {"type": "text", "text": "Redis"},
         )
 
         tool.execute(

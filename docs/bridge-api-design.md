@@ -18,9 +18,9 @@ queue, and the Bridge projects Runtime callbacks onto attached channels.
 | `open_session`, `session_ready`, `session_open_failed` | Channel Bridge + SessionRuntimeController | Open a lightweight control plane, acquire the journal writer, restore workspace/provider/permissions, publish ready then the initial runtime snapshot. Writer conflicts come back as recoverable `SessionInUseError`. Public. |
 | `session_snapshot` | Channel Bridge | Re-publish an already open channel's ready/snapshot pair without rebinding the Session, rebuilding the Agent or disconnecting MCP. Public. |
 | `runtime_state`, embedded `runtime` | Channel Bridge projection of Runtime callbacks | Authoritative state; the initial standalone snapshot is the synchronization barrier. Public. |
-| `user_turn`, `user_turn_received`, `scheduled_turn_started`, model/tool/context/plan/job events, terminal events | Channel Bridge + TurnRunner/Core | Each Session queue serializes accepted interactive and scheduled turns in arrival order. Public. |
+| `user_turn`, `user_turn_received`, `scheduled_turn_started`, model/tool/context/plan/job events, terminal events | Channel Bridge + TurnRunner/Core | Each Session queue serializes accepted interactive and scheduled turns in arrival order. Session-owned jobs continue across turn boundaries; job events retain their originating turn ID. Public. |
 | `session_channel` | Managed Bridge and Session Host | Register a Session opened by Scheduler. Internal. |
-| `idle_only`, `channel_busy` | BridgeServer and resident Session Host | Atomically reject an idle-only release while work is pending. Public. |
+| `idle_only`, `channel_busy` | BridgeServer and resident Session Host | Atomically reject an idle-only release while turns or Session jobs are pending. Public. |
 | `user_steer`, `cancel`, interaction responses, `permission_set` | Channel Bridge routing → existing Runtime controls | Routed while a turn runs; IDs address turns or outstanding interactions and are unique only within their channel. Public. |
 | `provider_set`, `workspace_set`, session listing/history | Channel serve loop → Runtime | Serialized with turns. Public. |
 | `settings_*` | Channel Bridge → Runtime SettingsStore | First-party configuration editor schema. Internal; not a stable configuration API. |

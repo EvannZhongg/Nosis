@@ -1,5 +1,6 @@
 """Bridge protocol inputs with per-test configuration and scheduler storage."""
 
+from contextlib import contextmanager
 import io
 import json
 import tempfile
@@ -8,7 +9,7 @@ from pathlib import Path
 from typing import TextIO
 from unittest.mock import patch
 
-from agent_core import SchedulerService
+from agent_core import SchedulerService, Session, Workspace, ToolExecutionContext
 from agent_core.tools.config import TOOL_NAMES
 from threading import Lock, Thread
 from interfaces.bridge.bridge import Bridge as SessionBridge
@@ -36,10 +37,11 @@ class Bridge(SessionBridge):
         self._start_reader()
         return super().serve()
 
-    def _register_interaction(self, request_id, turn_id):
-        waiter = super()._register_interaction(request_id, turn_id)
-        self._start_reader()
-        return waiter
+    @contextmanager
+    def _interaction(self, context):
+        with super()._interaction(context) as interaction:
+            self._start_reader()
+            yield interaction
 
     def close(self):
         try:
@@ -101,6 +103,15 @@ class BridgeTestCase(unittest.TestCase):
             bridge = Bridge(stdin, stdout)
         self.addCleanup(bridge.close)
         return bridge, stdout
+
+
+def interaction_context(bridge):
+    return ToolExecutionContext(
+        workspace=bridge.host.sessions.workspace or Workspace(Path.cwd()),
+        session=bridge.host.sessions.session or Session("interaction"),
+        cancellation=bridge.host.turns.control,
+        origin_turn_id=bridge.host.turns.turn_id,
+    )
 
 
 def emitted(stdout: io.StringIO) -> list[dict]:

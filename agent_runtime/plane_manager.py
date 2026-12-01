@@ -6,7 +6,6 @@ from pathlib import Path
 from typing import Callable
 from agent_core import (
     Agent,
-    JobManager,
     JobStatusEvent,
     MemoryManager,
     MemoryReconciler,
@@ -77,8 +76,8 @@ class ExecutionPlaneManager:
         self, session: SessionRuntimeController, *, force: bool = False,
         cancellation: TurnControl | None = None,
     ) -> ExecutionPlane:
-        if self.current is not None and self.current.jobs is not None:
-            self.current.jobs.ensure_available()
+        if session.jobs is not None:
+            session.jobs.ensure_available()
         if (
             session.session is None
             or session.store is None
@@ -362,7 +361,8 @@ class ExecutionPlaneManager:
             if memory_context is not None:
                 memory = create_memory(session.session)
 
-            jobs = JobManager(session.session)
+            jobs = session.jobs
+            assert jobs is not None
             plane.jobs = jobs
             jobs.set_update_callback(
                 lambda update: self.callbacks.on_event(
@@ -372,7 +372,7 @@ class ExecutionPlaneManager:
                         status=update.status,
                         details=update.details,
                     ),
-                    update.turn_id,
+                    update.origin_turn_id,
                 )
             )
             subagents = self._subagent_runtime(
@@ -411,7 +411,9 @@ class ExecutionPlaneManager:
                 session_permissions=self.session_permissions,
                 memory=memory,
                 hooks=plane.hooks,
-                on_hook_event=lambda event: self.callbacks.on_event(event, session.session.current_turn_id),
+                on_hook_event=lambda event, context: self.callbacks.on_event(
+                    event, context.origin_turn_id or context.session.current_turn_id,
+                ),
                 tool_settings=plane.tool_settings,
                 screenshot=(
                     desktop.capture
@@ -590,6 +592,6 @@ class ExecutionPlaneManager:
 
     def close(self) -> None:
         plane = self.current
-        self.current = None
         if plane is not None:
             plane.close()
+        self.current = None

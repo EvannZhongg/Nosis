@@ -1,17 +1,20 @@
-"""Turn-scoped background work managed by the Agent Runtime."""
+"""Session-owned background work and durable delivery at Agent safe points."""
 
+import json
 from concurrent.futures import Future, ThreadPoolExecutor
 from copy import deepcopy
 from dataclasses import dataclass, field
+from datetime import datetime
 from threading import Condition, Lock
 from time import monotonic
 from typing import Callable, Literal, TypeAlias
 from uuid import uuid4
 
-from .cancellation import CancellationIncompleteError, CancellationSource
+from .cancellation import CancellationIncompleteError, CancellationSignal, CancellationSource
 from .session import JobExecutionStatus, Session
 from .tools.base import JSONValue, ToolError, ToolOutput, ToolResult
 from .tool_result import ToolResultNormalizer
+from .turn_control import AgentCancelled
 
 
 JobStatus: TypeAlias = JobExecutionStatus
@@ -85,27 +88,23 @@ class JobResult:
 class JobContext:
     cancellation: CancellationToken
     report_progress: Callable[[dict[str, JSONValue]], None]
+    job_id: str
+    origin_turn_id: str
 
 
 @dataclass(frozen=True)
 class JobUpdate:
     job_id: str
-    turn_id: str
+    origin_turn_id: str
     kind: str
     status: JobStatus
     details: dict[str, str]
-    output: JobOutput = None
-    error: ToolError | None = None
-
-    @property
-    def terminal(self) -> bool:
-        return self.status in {"completed", "failed", "cancelled"}
 
 
 @dataclass
 class _Job:
     job_id: str
-    turn_id: str
+    origin_turn_id: str
     kind: str
     token: CancellationToken
     details: dict[str, str]
@@ -130,10 +129,9 @@ class JobManager:
             thread_name_prefix="nosis-job",
         )
         self._jobs: dict[str, _Job] = {}
-        self._updates: list[JobUpdate] = []
         self._condition = Condition(Lock())
         self._closed = False
-        self._cancellation_error: CancellationIncompleteError | None = None
+        self._execution_error: BaseException | None = None
         self._on_update: Callable[[JobUpdate], None] | None = None
         self._normalizer: ToolResultNormalizer | None = None
 
@@ -145,19 +143,18 @@ class JobManager:
 
     def ensure_available(self) -> None:
         with self._condition:
-            if self._cancellation_error is not None:
-                raise self._cancellation_error
+            if self._execution_error is not None:
+                raise self._execution_error
 
     def invalidate(self, error: CancellationIncompleteError) -> None:
         with self._condition:
-            self._cancellation_error = error
+            self._execution_error = error
 
     def set_result_normalizer(self, normalizer: ToolResultNormalizer) -> None:
         with self._condition:
             self._normalizer = normalizer
 
     def _publish_locked(self, update: JobUpdate) -> None:
-        self._updates.append(update)
         callback = self._on_update
         if callback is not None:
             callback(update)
@@ -165,33 +162,42 @@ class JobManager:
     def submit(
         self,
         kind: str,
-        turn_id: str,
+        origin_turn_id: str,
         run: Callable[[JobContext], JobOutput | JobResult],
         *,
         details: dict[str, str],
     ) -> JobHandle:
         job_id = f"job_{uuid4().hex[:12]}"
-        job = _Job(job_id, turn_id, kind, CancellationToken(), dict(details))
+        job = _Job(job_id, origin_turn_id, kind, CancellationToken(), dict(details))
         with self._condition:
-            if self._cancellation_error is not None:
-                raise self._cancellation_error
+            if self._execution_error is not None:
+                raise self._execution_error
             if self._closed:
                 raise RuntimeError("job manager is closed")
+            self._session.job_submitted(job_id, kind, origin_turn_id, details=job.details)
             self._jobs[job_id] = job
-            self._publish_locked(JobUpdate(job_id, turn_id, kind, "submitted", job.details))
-            self._session.job_submitted(job_id, kind, turn_id, details=job.details)
             try:
                 future = self._executor.submit(self._run, job, run)
-            except BaseException:
-                self._jobs.pop(job_id, None)
-                self._updates = [
-                    update for update in self._updates
-                    if update.job_id != job_id
-                ]
+            except BaseException as error:
+                self._finish_locked(job, "failed", error=ToolError(type(error).__name__, str(error)))
                 raise
             job.future = future
+            future.add_done_callback(lambda completed: self._execution_done(job, completed))
+            self._publish_locked(JobUpdate(job_id, origin_turn_id, kind, "submitted", job.details))
             self._condition.notify_all()
         return JobHandle(job_id, kind, "submitted")
+
+    def _execution_done(self, job: _Job, future: Future[None]) -> None:
+        if future.cancelled():
+            return
+        error = future.exception()
+        if error is not None:
+            # Worker failures outside the tool body include Journal write failures.
+            # Surface them before the Session can execute or consume more work.
+            with self._condition:
+                self._execution_error = error
+                self._jobs.pop(job.job_id, None)
+                self._condition.notify_all()
 
     def _run(
         self,
@@ -204,15 +210,17 @@ class JobManager:
                 return
             job.status = "running"
             job.started_at = monotonic()
-            self._session.job_started(job.job_id, job.kind, job.turn_id)
+            self._session.job_started(job.job_id, job.kind, job.origin_turn_id)
             self._publish_locked(
-                JobUpdate(job.job_id, job.turn_id, job.kind, "running", job.details)
+                JobUpdate(job.job_id, job.origin_turn_id, job.kind, "running", job.details)
             )
             self._condition.notify_all()
         try:
             output = run(JobContext(
                 cancellation=job.token,
                 report_progress=lambda progress: self._report_progress(job, progress),
+                job_id=job.job_id,
+                origin_turn_id=job.origin_turn_id,
             ))
         except JobCancelled:
             with self._condition:
@@ -310,11 +318,18 @@ class JobManager:
         with job.progress_lock:
             job.status = status
             progress = deepcopy(job.progress)
+        if error is not None:
+            content = ToolResult(job.job_id, job.kind, error=error).to_content()
+        elif status == "cancelled":
+            content = json.dumps({"ok": False, "error": {"type": "cancelled"}})
+        else:
+            content = output if isinstance(output, str) else json.dumps(output, ensure_ascii=False)
         self._session.job_finished(
             job.job_id,
             job.kind,
             status,
-            turn_id=job.turn_id,
+            turn_id=job.origin_turn_id,
+            result_content=content,
             error=error.message if error is not None else None,
             elapsed_seconds=(
                 monotonic() - job.started_at if job.started_at is not None else 0.0
@@ -325,51 +340,23 @@ class JobManager:
         self._publish_locked(
             JobUpdate(
                 job.job_id,
-                job.turn_id,
+                job.origin_turn_id,
                 job.kind,
                 status,
                 job.details,
-                output=output,
-                error=error,
             )
         )
+        self._jobs.pop(job.job_id, None)
         self._condition.notify_all()
 
-    def drain_updates(self, turn_id: str) -> tuple[JobUpdate, ...]:
-        with self._condition:
-            selected = tuple(
-                update for update in self._updates if update.turn_id == turn_id
-            )
-            self._updates = [
-                update for update in self._updates if update.turn_id != turn_id
-            ]
-            for update in selected:
-                if update.terminal:
-                    self._jobs.pop(update.job_id, None)
-            return selected
+    def drain_terminal_state(self, timestamp_utc: datetime) -> bool:
+        self.ensure_available()
+        return self._session.deliver_job_results(timestamp_utc)
 
-    def drain_terminal_state(
-        self, turn_id: str
-    ) -> tuple[tuple[JobUpdate, ...], bool]:
+    @property
+    def busy(self) -> bool:
         with self._condition:
-            selected = tuple(
-                update
-                for update in self._updates
-                if update.turn_id == turn_id and update.terminal
-            )
-            terminal_ids = {update.job_id for update in selected}
-            self._updates = [
-                update for update in self._updates
-                if update.job_id not in terminal_ids
-            ]
-            for update in selected:
-                self._jobs.pop(update.job_id, None)
-            pending = any(
-                job.turn_id == turn_id
-                and job.status in {"submitted", "running"}
-                for job in self._jobs.values()
-            )
-            return selected, pending
+            return bool(self._jobs)
 
     def _snapshot_locked(self, job_id: str) -> JobSnapshot:
         record = self._session.jobs.get(job_id)
@@ -420,6 +407,19 @@ class JobManager:
         with self._condition:
             return self._snapshot_locked(job_id)
 
+    def wait(self, job_id: str, cancellation: CancellationSignal | None = None) -> JobSnapshot:
+        """Wait for one dependency without tying its lifetime to the caller."""
+        with self._condition:
+            while True:
+                if cancellation is not None and cancellation.cancelled:
+                    raise AgentCancelled
+                if self._execution_error is not None:
+                    raise self._execution_error
+                snapshot = self._snapshot_locked(job_id)
+                if snapshot.status not in {"submitted", "running"}:
+                    return snapshot
+                self._condition.wait(0.1)
+
     def _cancel(self, job: _Job) -> None:
         # Subscribers may inspect jobs or stop external work. Never invoke
         # them while holding the manager lock needed by finishing workers.
@@ -430,41 +430,27 @@ class JobManager:
                     self._finish_locked(job, "cancelled")
             self._condition.notify_all()
 
-    def wait_for_update(self, turn_id: str, timeout: float = 0.1) -> bool:
+    def cancel_all_and_wait(self) -> None:
         with self._condition:
-            if any(
-                update.turn_id == turn_id and update.terminal
-                for update in self._updates
-            ):
-                return True
-            self._condition.wait(timeout)
-            return any(
-                update.turn_id == turn_id and update.terminal
-                for update in self._updates
-            )
-
-    def cancel_turn(self, turn_id: str) -> None:
-        with self._condition:
-            jobs = [job for job in self._jobs.values() if job.turn_id == turn_id]
+            jobs = tuple(self._jobs.values())
         for job in jobs:
             self._cancel(job)
+        self.wait_for_idle(timeout=_JOB_CANCEL_TIMEOUT_SECONDS)
+        self.ensure_available()
 
-    def wait_for_turn(self, turn_id: str, *, timeout: float | None = None) -> None:
+    def wait_for_idle(self, *, timeout: float | None = None) -> None:
         deadline = None if timeout is None else monotonic() + timeout
         with self._condition:
-            while pending := [
-                job for job in self._jobs.values()
-                if job.turn_id == turn_id and job.status in {"submitted", "running"}
-            ]:
+            while pending := tuple(self._jobs.values()):
                 remaining = None if deadline is None else deadline - monotonic()
                 if remaining is not None and remaining <= 0:
                     job_ids = ", ".join(job.job_id for job in pending)
                     if all(job.token.cancelled for job in pending):
-                        self._cancellation_error = JobCancellationTimeout(
+                        self._execution_error = JobCancellationTimeout(
                             f"Jobs did not stop after cancellation: {job_ids}. "
                             "Restart this session runtime before executing more work."
                         )
-                        raise self._cancellation_error
+                        raise self._execution_error
                     raise TimeoutError(f"Timed out waiting for jobs: {job_ids}")
                 self._condition.wait(remaining)
 
@@ -473,26 +459,7 @@ class JobManager:
             if self._closed:
                 return
             self._closed = True
-            turn_ids = {
-                job.turn_id
-                for job in self._jobs.values()
-                if job.status in {"submitted", "running"}
-            }
         try:
-            for turn_id in turn_ids:
-                self.cancel_turn(turn_id)
-            deadline = monotonic() + _JOB_CANCEL_TIMEOUT_SECONDS
-            for turn_id in turn_ids:
-                self.wait_for_turn(turn_id, timeout=max(0, deadline - monotonic()))
+            self.cancel_all_and_wait()
         finally:
-            with self._condition:
-                pending = any(
-                    job.status in {"submitted", "running"} for job in self._jobs.values()
-                )
-            self._executor.shutdown(wait=not pending, cancel_futures=True)
-
-    def cancel_and_discard(self, turn_id: str) -> None:
-        self.cancel_turn(turn_id)
-        self.wait_for_turn(turn_id, timeout=_JOB_CANCEL_TIMEOUT_SECONDS)
-        self.ensure_available()
-        self.drain_updates(turn_id)
+            self._executor.shutdown(wait=not self.busy, cancel_futures=True)

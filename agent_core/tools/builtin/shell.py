@@ -158,7 +158,7 @@ class ShellTool(Tool):
                 "description": (
                     "Run without blocking this tool batch. The call returns "
                     "a job handle and the completed result is delivered "
-                    "automatically later in the same turn."
+                    "automatically at the next safe point, including a later turn."
                 ),
                 "default": False,
             }

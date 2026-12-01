@@ -97,7 +97,10 @@ class RuntimeHost:
     @property
     def busy(self) -> bool:
         with self._work_lock:
-            return bool(self._scheduled) or self.turns.busy
+            return (
+                bool(self._scheduled) or self.turns.busy
+                or (self.sessions.jobs is not None and self.sessions.jobs.busy)
+            )
 
     def stop(self) -> None:
         with self._work_lock:
@@ -108,8 +111,8 @@ class RuntimeHost:
     def _require_idle(self) -> None:
         if self.turns.turn_id is not None:
             raise RuntimeError("cannot change runtime during a turn")
-        if self.planes.current is not None and self.planes.current.jobs is not None:
-            self.planes.current.jobs.ensure_available()
+        if self.sessions.jobs is not None:
+            self.sessions.jobs.ensure_available()
 
     def open_session(self, workspace: Path, session_id: str | None = None,
                      provider: str | None = None) -> bool:
@@ -168,12 +171,12 @@ class RuntimeHost:
             raise RuntimeError("session is not initialized")
         self.sessions.permissions.set_preset(preset)
 
-    def _request_mcp_permission(self, call) -> bool:
+    def _request_mcp_permission(self, call, context) -> bool:
         plane = self.planes.current
         identity = plane.mcp.tool_identity(call.name) if plane is not None else None
         server, tool_name = identity if identity is not None else (None, call.name)
         return self.callbacks.request_permission(
-            f"{call.name}({call.arguments})", kind="mcp", server=server, tool_name=tool_name,
+            f"{call.name}({call.arguments})", kind="mcp", server=server, tool_name=tool_name, context=context,
         )
 
     def publish_event(self, event: AgentEvent, turn_id: str) -> None:

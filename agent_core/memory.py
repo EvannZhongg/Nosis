@@ -333,7 +333,7 @@ def _read_text(path: Path) -> str:
 def _parse_global(text: str) -> MemoryDocument:
     if not text.strip():
         return MemoryDocument()
-    lines = text.splitlines()
+    lines = text.split("\n")
     if not lines or lines[0] != "# Nosis Global Memory":
         raise ValueError("invalid global MEMORY.md header")
     return _parse_document_lines(lines[1:], level=2)
@@ -342,7 +342,7 @@ def _parse_global(text: str) -> MemoryDocument:
 def _parse_workspace(text: str) -> MemoryDocument:
     if not text.strip():
         return MemoryDocument()
-    lines = text.splitlines()
+    lines = text.split("\n")
     if not lines or lines[0] != "# Nosis Workspace Memory":
         raise ValueError("invalid workspace MEMORY.md header")
     return _parse_document_lines(lines[1:], level=2)

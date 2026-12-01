@@ -149,6 +149,7 @@ class SubagentRuntime:
         cancellation: CancellationSignal | None = None,
         *,
         on_progress: Callable[[dict[str, JSONValue]], None] | None = None,
+        attachments: tuple[AttachmentPart, ...],
     ) -> str:
         from .agent import Agent
 
@@ -225,7 +226,7 @@ class SubagentRuntime:
                     on_event=(
                         _SubagentProgress(on_progress) if on_progress is not None else None
                     ),
-                    attachments=_latest_attachments(parent.session),
+                    attachments=attachments,
                     turn_control=(
                         TurnControl(
                             external_cancellation=cancellation,

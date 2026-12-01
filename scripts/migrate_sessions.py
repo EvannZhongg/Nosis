@@ -8,6 +8,7 @@ Missing historical cache counts remain unknown (null), not cache misses (0).
 """
 
 import argparse
+import io
 import json
 import os
 import tempfile
@@ -22,17 +23,9 @@ from agent_core.session_store import _write_session_metadata
 from agent_core.session_title import initial_session_title
 
 
-FINISHED_JOB_EVENTS = {
-    "job_completed",
-    "job_failed",
-    "job_cancelled",
-    "job_interrupted",
-}
-
-
 def migrate_journal(path: Path) -> bool:
     original = path.read_bytes()
-    lines = original.decode("utf-8").splitlines(keepends=True)
+    lines = io.StringIO(original.decode("utf-8")).readlines()
     migrated: list[str] = []
     changed = False
 
@@ -59,22 +52,6 @@ def migrate_journal(path: Path) -> bool:
                     if field not in usage:
                         usage[field] = None
                         updated = True
-        elif event_type == "job_submitted" and "details" not in payload:
-            # V1 did not record Job details; an empty object means unknown.
-            payload["details"] = {}
-            updated = True
-        elif event_type in FINISHED_JOB_EVENTS:
-            if "elapsed_seconds" not in payload:
-                # A historical duration cannot be reconstructed from timestamps.
-                payload["elapsed_seconds"] = None
-                updated = True
-            if "result_summary" not in payload:
-                payload["result_summary"] = None
-                updated = True
-            if "progress" not in payload:
-                # V1 kept no progress; V2 carries it only in the terminal event.
-                payload["progress"] = None
-                updated = True
 
         if updated:
             ending = "\r\n" if line.endswith("\r\n") else "\n" if line.endswith("\n") else ""
@@ -114,7 +91,8 @@ def migrate_metadata(path: Path) -> bool:
     metadata_path = path.parent / "session.json"
     original = metadata_path.read_bytes() if metadata_path.exists() else None
     metadata = json.loads(original) if original is not None else {}
-    records = [json.loads(line) for line in path.read_text(encoding="utf-8").splitlines() if line.strip()]
+    with path.open(encoding="utf-8") as file:
+        records = [json.loads(line) for line in file if line.strip()]
     updated = dict(metadata)
     if "title" not in updated:
         message = next((

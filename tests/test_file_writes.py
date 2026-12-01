@@ -5,7 +5,7 @@ import subprocess
 import tempfile
 import unittest
 from pathlib import Path
-from unittest.mock import Mock, patch
+from unittest.mock import ANY, Mock, patch
 
 from agent_core import (
     ApplyPatchTool,
@@ -106,7 +106,9 @@ class FileWritePermissionTest(unittest.TestCase):
 
                             if preset is PermissionPreset.ASK_FOR_APPROVAL:
                                 request.assert_called_once()
-                                self.assertEqual(request.call_args.kwargs, {"kind": "file", "tool_name": name})
+                                self.assertEqual(request.call_args.kwargs, {"kind": "file", "tool_name": name, "context": ANY})
+                                self.assertIs(request.call_args.kwargs["context"].session, session)
+                                self.assertEqual(request.call_args.kwargs["context"].origin_turn_id, "turn")
                                 self.assertIn(name, request.call_args.args[0])
                                 self.assertIn("file.txt", request.call_args.args[0])
                                 self.assertEqual(session.user_anchors[-1].source, "approval_response")
