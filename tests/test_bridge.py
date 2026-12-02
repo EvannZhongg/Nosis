@@ -253,11 +253,18 @@ class ProtocolTest(unittest.TestCase):
             (None, None),
         ):
             with self.subTest(usage=usage):
-                self.assertEqual(event_to_message(ModelCompletedEvent(2, usage, CacheUsage(2000, 1500)), "t1"), {
+                self.assertEqual(event_to_message(ModelCompletedEvent(2, usage, CacheUsage(2000, 1500), None), "t1"), {
                     "type": "model_completed", "turn_id": "t1", "model_call_index": 2,
                     "usage": expected,
                     "cache_usage": {"input_tokens": 2000, "cache_read_tokens": 1500},
+                    "response_error": None,
                 })
+
+    def test_encodes_invalid_response_boundary(self) -> None:
+        message = event_to_message(ModelCompletedEvent(1, None, None, "empty_response"), "t")
+        self.assertEqual(message["type"], "model_completed")
+        self.assertEqual(message["model_call_index"], 1)
+        self.assertEqual(message["response_error"], "empty_response")
 
     def test_encodes_context_window(self) -> None:
         self.assertEqual(
@@ -1472,8 +1479,9 @@ class InterruptedTurnTest(BridgeTestCase):
 
     def test_turn_completed_preserves_cache_usage_from_the_model_call(self) -> None:
         self.session.begin_turn("previous")
-        self.session.model_completed(1, usage=TokenUsage(100, 10, 110, 50, None),
-                                     has_tool_calls=False)
+        self.session.model_completed(
+            1, response=LLMResponse("done", usage=TokenUsage(100, 10, 110, 50, None)),
+        )
         self.session.finish_turn("completed")
         plane = self.bridge.host.planes.ensure(self.bridge.host.sessions)
         plane.memory = MemorySpy()

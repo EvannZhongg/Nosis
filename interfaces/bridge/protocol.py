@@ -350,6 +350,7 @@ def event_to_message(
             "model_call_index": event.model_call_index,
             "usage": usage_to_dict(event.usage),
             "cache_usage": cache_usage_to_dict(event.cache_usage),
+            "response_error": event.response_error,
         }
 
     if isinstance(event, ContextWindowEvent):

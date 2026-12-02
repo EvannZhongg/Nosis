@@ -17,7 +17,7 @@ class ProviderError(RuntimeError):
 
 
 class ProviderProtocolError(ProviderError):
-    """A provider stream violated the Tool Call protocol."""
+    """A provider response violated the response or Tool Call protocol."""
 
 
 class ProviderRequestError(ProviderError):

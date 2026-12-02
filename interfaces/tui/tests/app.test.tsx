@@ -221,7 +221,7 @@ describe('App', () => {
     emit({ type: 'assistant_delta', turn_id: 't1', text: 'working', model_call_index: 1 });
     await waitFor(() => expect(lastFrame()).toContain('Cache hit: unknown'));
     emit({
-      type: 'model_completed', turn_id: 't1', model_call_index: 1, usage: {
+      type: 'model_completed', response_error: null, turn_id: 't1', model_call_index: 1, usage: {
         input_tokens: 1000, output_tokens: 20, total_tokens: 1020,
         cache_read_tokens: 995, cache_write_tokens: null,
       },
@@ -234,14 +234,14 @@ describe('App', () => {
       expect(lastFrame()).toContain('Cache hit: 99.5%');
     });
     emit({
-      type: 'model_completed', turn_id: 't1', model_call_index: 2, usage: {
+      type: 'model_completed', response_error: null, turn_id: 't1', model_call_index: 2, usage: {
         input_tokens: 100, output_tokens: 20, total_tokens: 120,
         cache_read_tokens: 0, cache_write_tokens: null,
       },
       cache_usage: { input_tokens: 1100, cache_read_tokens: 995 },
     });
     await waitFor(() => expect(lastFrame()).toContain('Cache hit: 90.5%'));
-    emit({ type: 'model_completed', turn_id: 't1', model_call_index: 3, usage: null,
+    emit({ type: 'model_completed', response_error: null, turn_id: 't1', model_call_index: 3, usage: null,
       cache_usage: { input_tokens: 1100, cache_read_tokens: 995 } });
     await waitFor(() => expect(lastFrame()).toContain('Cache hit: 90.5%'));
     emit({

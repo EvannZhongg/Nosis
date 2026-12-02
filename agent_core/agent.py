@@ -12,7 +12,7 @@ from .llm import (
 )
 from .session import Session
 from .content import AttachmentPart
-from .errors import ProviderError, runtime_error_info
+from .errors import ProviderError, ProviderProtocolError, runtime_error_info
 from .tool_result import ToolResultNormalizer
 from .tool_batch import ToolBatchExecutor
 from .tools import ToolCall, ToolExecutionContext, ToolResult, ToolSet
@@ -62,6 +62,7 @@ class ModelCompletedEvent:
     model_call_index: int
     usage: TokenUsage | None
     cache_usage: CacheUsage | None
+    response_error: str | None
 
 
 @dataclass(frozen=True)
@@ -250,6 +251,7 @@ class Agent:
         turn_id = self._session.begin_turn(turn_id)
         model_call_index = 0
         stop_continuations = 0
+        empty_response_retries = 0
 
         def check_input(text: str, source: str) -> tuple[str, ...]:
             hook = self._tools.run_hooks("InputSubmitted", {
@@ -352,15 +354,47 @@ class Agent:
                         "model_call_index": model_call_index,
                     },
                 ) from error
+            response_error = None
+            if response.finish_reason == "tool_calls" and not response.tool_calls:
+                response_error = "missing_tool_calls"
+            elif not response.tool_calls and not (response.content and response.content.strip()):
+                response_error = "empty_response"
+            attempt = empty_response_retries + 1
             self._session.model_completed(
                 model_call_index,
-                usage=response.usage,
-                has_tool_calls=bool(response.tool_calls),
+                response=response,
+                attempt=attempt,
+                response_error=response_error,
                 input_token_anchor=token_estimate.anchor(response.usage),
             )
             if on_event is not None:
-                on_event(ModelCompletedEvent(model_call_index, response.usage, self._session.cache_usage))
+                on_event(ModelCompletedEvent(
+                    model_call_index, response.usage, self._session.cache_usage, response_error,
+                ))
             check_execution()
+
+            if response_error is not None:
+                if (
+                    response_error == "empty_response"
+                    and response.finish_reason == "stop"
+                    and empty_response_retries == 0
+                ):
+                    empty_response_retries += 1
+                    continuation.apply_steering()
+                    continue
+                raise ProviderProtocolError(
+                    f"LLM response is invalid: {response_error} (attempt {attempt})",
+                    details={
+                        "phase": "response_validation", "reason": response_error,
+                        "model": self._provider.model_name,
+                        "model_call_index": model_call_index,
+                        "finish_reason": response.finish_reason,
+                        "attempt": attempt,
+                        "content_length": response.content_length,
+                        "reasoning_length": response.reasoning_length,
+                    },
+                )
+            empty_response_retries = 0
 
             if response.tool_calls:
                 repetition.check(response.tool_calls)
@@ -437,17 +471,6 @@ class Agent:
                 continuation.apply_jobs()
                 continuation.apply_steering()
                 continue
-
-            if response.content is None:
-                if response.reasoning:
-                    raise ValueError(
-                        "LLM response contained reasoning but no final content "
-                        "or tool calls; the model may have exhausted its output "
-                        "token limit before producing an answer"
-                    )
-                raise ValueError(
-                    "LLM response must contain content or tool calls"
-                )
 
             response_timestamp_utc = self._now().astimezone(timezone.utc)
             unit_start = len(self._session.items)

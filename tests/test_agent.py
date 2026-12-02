@@ -113,6 +113,146 @@ def clock(*values: datetime):
     return lambda: next(times)
 
 
+class EmptyResponseTest(unittest.TestCase):
+    def test_retries_normally_stopped_empty_responses_and_accounts_for_both_calls(self):
+        for content, reasoning in ((None, "answer in the wrong channel"), ("", None), (" \n\t", "thinking")):
+            with self.subTest(content=content, reasoning=reasoning):
+                first = LLMResponse(content, reasoning=reasoning, finish_reason="stop",
+                                    usage=TokenUsage(100, 211, 311, 80, None))
+                second = LLMResponse("  final answer  ", finish_reason="stop",
+                                     usage=TokenUsage(100, 10, 110, 100, None))
+                provider = MockProvider([first, second])
+                session = Session()
+                events = []
+
+                result = make_agent(provider, session).run("work", on_event=events.append, turn_id="t")
+
+                self.assertEqual(result, AgentRunResult(second.content, second.usage))
+                self.assertEqual(provider.requests[0], provider.requests[1])
+                self.assertEqual([item.content for item in session.items], ["work", second.content])
+                self.assertIsNone(session.items[-1].reasoning)
+                self.assertEqual(session.cache_usage, CacheUsage(200, 180))
+                self.assertEqual(session.turns["t"].status, "completed")
+                completed = [event for event in events if isinstance(event, ModelCompletedEvent)]
+                self.assertEqual([(event.model_call_index, event.response_error) for event in completed],
+                                 [(1, "empty_response"), (2, None)])
+                calls = [event.payload for event in session.journal if event.event_type == "model_completed"]
+                self.assertEqual([call["attempt"] for call in calls], [1, 2])
+                self.assertEqual([call["finish_reason"] for call in calls], ["stop", "stop"])
+                self.assertEqual(calls[0]["content_length"], len(content or ""))
+                self.assertEqual(calls[0]["reasoning_length"], len(reasoning or ""))
+                self.assertEqual(calls[0]["usage"]["output_tokens"], 211)
+                self.assertEqual([event.model_call_index for event in events
+                                  if isinstance(event, AssistantMessageEvent)], [2])
+
+    def test_second_empty_response_fails_with_structured_diagnostics(self):
+        provider = MockProvider([
+            LLMResponse(None, reasoning="first", finish_reason="stop"),
+            LLMResponse(" \n", reasoning="second", finish_reason="stop"),
+            "must not be requested",
+        ])
+        session = Session()
+
+        with self.assertRaises(ProviderProtocolError) as raised:
+            make_agent(provider, session).run("work", turn_id="t")
+
+        self.assertEqual(len(provider.requests), 2)
+        self.assertEqual(raised.exception.details, {
+            "phase": "response_validation", "reason": "empty_response", "model": None,
+            "model_call_index": 2, "finish_reason": "stop", "attempt": 2,
+            "content_length": 2, "reasoning_length": 6,
+        })
+        self.assertEqual(session.turns["t"].status, "failed")
+        self.assertEqual(session.turns["t"].error.details, raised.exception.details)
+        last_call = next(event for event in reversed(session.journal) if event.event_type == "model_completed")
+        for key in ("attempt", "finish_reason", "content_length", "reasoning_length"):
+            self.assertEqual(raised.exception.details[key], last_call.payload[key])
+        self.assertEqual(len(session.items), 1)
+
+    def test_does_not_retry_other_or_unknown_finish_reasons(self):
+        for finish_reason in (None, "length", "content_filter", "tool_calls"):
+            with self.subTest(finish_reason=finish_reason):
+                provider = MockProvider([
+                    LLMResponse(None, reasoning="only reasoning", finish_reason=finish_reason), "unused",
+                ])
+                with self.assertRaises(ProviderProtocolError) as raised:
+                    make_agent(provider, Session()).run("work")
+                self.assertEqual(len(provider.requests), 1)
+                self.assertEqual(raised.exception.details["finish_reason"], finish_reason)
+                self.assertEqual(raised.exception.details["attempt"], 1)
+                self.assertEqual(raised.exception.details["reason"],
+                                 "missing_tool_calls" if finish_reason == "tool_calls" else "empty_response")
+
+    def test_tool_call_finish_without_calls_is_invalid_even_with_text(self):
+        provider = MockProvider([LLMResponse("text", finish_reason="tool_calls"), "unused"])
+        with self.assertRaises(ProviderProtocolError) as raised:
+            make_agent(provider, Session()).run("work")
+        self.assertEqual(raised.exception.details["reason"], "missing_tool_calls")
+        self.assertEqual(len(provider.requests), 1)
+
+    def test_tool_progress_resets_retry_allowance_without_repeating_tools(self):
+        call = ToolCall("echo-1", "echo", {"text": "once"})
+        provider = MockProvider([
+            LLMResponse(None, finish_reason="stop"),
+            LLMResponse(" \n", reasoning="use echo", tool_calls=(call,), finish_reason="tool_calls"),
+            LLMResponse(None, reasoning="no final answer", finish_reason="stop"),
+            LLMResponse("done", finish_reason="stop"),
+        ])
+        session = Session()
+        events = []
+        result = make_agent(provider, session, tools=(EchoTool(),)).run("work", on_event=events.append)
+
+        self.assertEqual(result.content, "done")
+        self.assertEqual(len(provider.requests), 4)
+        self.assertEqual(provider.requests[0], provider.requests[1])
+        self.assertEqual(provider.requests[2], provider.requests[3])
+        self.assertEqual(len([event for event in events if isinstance(event, ToolCallEvent)]), 1)
+        self.assertEqual([item.role for item in session.items], ["user", "assistant", "tool", "assistant"])
+        self.assertEqual([event.payload["attempt"] for event in session.journal
+                          if event.event_type == "model_completed"], [1, 2, 1, 2])
+
+    def test_retry_does_not_reset_tool_repetition_guard(self):
+        call = ToolCall("echo-1", "echo", {"text": "same"})
+        provider = MockProvider([
+            LLMResponse(None, tool_calls=(call,), finish_reason="tool_calls"),
+            LLMResponse(None, finish_reason="stop"),
+            LLMResponse(None, tool_calls=(replace(call, id="echo-2"),), finish_reason="tool_calls"),
+        ])
+        session = Session()
+        with self.assertRaises(ToolCallLimitExceededError):
+            make_agent(provider, session, tools=(EchoTool(),),
+                       config=replace(AGENT_CONFIG, max_same_tool_calls=1)).run("work")
+        self.assertEqual(len([item for item in session.items if item.role == "tool"]), 1)
+
+    def test_cancellation_after_empty_response_prevents_retry(self):
+        control = TurnControl()
+        provider = MockProvider([LLMResponse(None, finish_reason="stop"), "unused"])
+        session = Session()
+
+        def on_event(event):
+            if isinstance(event, ModelCompletedEvent):
+                control.cancel()
+
+        with self.assertRaises(AgentCancelled):
+            make_agent(provider, session).run("work", turn_control=control, on_event=on_event, turn_id="t")
+        self.assertEqual(len(provider.requests), 1)
+        self.assertEqual(session.turns["t"].status, "cancelled")
+        self.assertEqual(session.journal[-2].event_type, "model_completed")
+
+    def test_steering_is_applied_before_retry_without_persisting_invalid_answer(self):
+        control = TurnControl()
+        provider = SteeringProvider([
+            LLMResponse(None, reasoning="invalid", finish_reason="stop"),
+            LLMResponse("done", finish_reason="stop"),
+        ], control, {1: "new instruction"})
+        session = Session()
+        make_agent(provider, session).run("work", turn_control=control)
+
+        self.assertEqual([item.content for item in session.items], ["work", "new instruction", "done"])
+        self.assertEqual(provider.requests[1].messages[-1].content, "new instruction")
+        self.assertFalse(any(item.role == "assistant" for item in provider.requests[1].messages))
+
+
 class AgentTest(unittest.TestCase):
     def test_scheduled_turn_window_uses_the_same_tools_as_the_model_request(self) -> None:
         class ToolCountingProvider(MockProvider):
@@ -1708,8 +1848,8 @@ class AgentTest(unittest.TestCase):
             [UnitCompletedEvent(1, 3), UnitCompletedEvent(3, 4)],
         )
         self.assertEqual(completed, [
-            ModelCompletedEvent(1, TokenUsage(1000, 20, 1020, 800, 100), CacheUsage(1000, 800)),
-            ModelCompletedEvent(2, TokenUsage(1100, 30, 1130, 1000, None), CacheUsage(2100, 1800)),
+            ModelCompletedEvent(1, TokenUsage(1000, 20, 1020, 800, 100), CacheUsage(1000, 800), None),
+            ModelCompletedEvent(2, TokenUsage(1100, 30, 1130, 1000, None), CacheUsage(2100, 1800), None),
         ])
         self.assertLess(events.index(completed[0]), next(
             index for index, event in enumerate(events) if isinstance(event, ToolBatchStartedEvent)
@@ -1717,11 +1857,16 @@ class AgentTest(unittest.TestCase):
         calls = [event for event in session.journal if event.event_type == "model_completed"]
         self.assertEqual([{key: value for key, value in event.payload.items() if key != "input_token_anchor"}
                           for event in calls], [
-            {"model_call_index": 1, "has_tool_calls": True, "usage": {
+            {"model_call_index": 1, "has_tool_calls": True,
+             "finish_reason": None, "attempt": 1, "response_error": None,
+             "content_length": len("I'll use the echo tool."),
+             "reasoning_length": len("I need to inspect the requested input first."), "usage": {
                 "input_tokens": 1000, "output_tokens": 20, "total_tokens": 1020,
                 "cache_read_tokens": 800, "cache_write_tokens": 100,
             }},
-            {"model_call_index": 2, "has_tool_calls": False, "usage": {
+            {"model_call_index": 2, "has_tool_calls": False,
+             "finish_reason": None, "attempt": 1, "response_error": None,
+             "content_length": len("tool completed"), "reasoning_length": 0, "usage": {
                 "input_tokens": 1100, "output_tokens": 30, "total_tokens": 1130,
                 "cache_read_tokens": 1000, "cache_write_tokens": None,
             }},

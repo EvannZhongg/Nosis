@@ -39,6 +39,16 @@ class LLMResponse:
     tool_calls: tuple[ToolCall, ...] = ()
     usage: TokenUsage | None = None
     provider_data: dict[str, object] = field(default_factory=dict)
+    # Providers normalize a completed Responses API response to stop/tool_calls.
+    finish_reason: str | None = None
+
+    @property
+    def content_length(self) -> int:
+        return len(self.content or "")
+
+    @property
+    def reasoning_length(self) -> int:
+        return len(self.reasoning or "")
 
 
 @dataclass(frozen=True)

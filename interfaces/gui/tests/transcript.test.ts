@@ -52,7 +52,7 @@ describe("process folding", () => {
     const items: TranscriptItem[] = [{ role: "user", content: "work" }];
     for (const [index, cached] of [995, 0, null].entries()) {
       const message: Incoming = {
-        type: "model_completed", turn_id: "t1", model_call_index: index + 1,
+        type: "model_completed", response_error: null, turn_id: "t1", model_call_index: index + 1,
         cache_usage: { input_tokens: index === 0 ? 1000 : 2000, cache_read_tokens: 995 },
         usage: cached === null ? null : {
           input_tokens: 1000, output_tokens: 20, total_tokens: 1020,
@@ -748,6 +748,35 @@ describe("applyMessage", () => {
       { type: "reasoning", text: "weighing the options" },
       { type: "text", text: "Pushing now." },
     ]);
+  });
+
+  it.each([true, false])("separates an invalid response from its retry (reasoning: %s)", (withReasoning) => {
+    const failed = fold([
+      { type: "reasoning_delta", turn_id: "t1", model_call_index: 1, text: "failed reasoning" },
+      { type: "assistant_delta", turn_id: "t1", model_call_index: 1, text: " \n" },
+      { type: "model_completed", turn_id: "t1", model_call_index: 1,
+        usage: null, cache_usage: null, response_error: "empty_response" },
+    ]);
+    expect(failed.finished).toBe(false);
+    expect(failed.items[0]).toMatchObject({ reasoning: "failed reasoning", streaming: false });
+    let items = failed.items;
+    if (withReasoning) {
+      items = applyMessage(items, {
+        type: "reasoning_delta", turn_id: "t1", model_call_index: 2, text: "retry reasoning",
+      }).items;
+    }
+    items = applyMessage(items, {
+      type: "model_completed", turn_id: "t1", model_call_index: 2,
+      usage: null, cache_usage: null, response_error: null,
+    }).items;
+    const completed = applyMessage(items, {
+      type: "assistant_message", turn_id: "t1", model_call_index: 2,
+      content: "done", timestamp_utc: "2026-12-02T00:00:00Z",
+    });
+    expect(completed.items).toHaveLength(2);
+    expect(completed.items[0]).toMatchObject({ content: " \n", reasoning: "failed reasoning" });
+    expect(completed.items[1]).toMatchObject({ content: "done" });
+    expect(completed.items[1].reasoning).toBe(withReasoning ? "retry reasoning" : undefined);
   });
 
   it("settles open text and reports a cancelled turn", () => {

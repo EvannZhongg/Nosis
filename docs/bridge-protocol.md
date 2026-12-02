@@ -313,7 +313,7 @@ restarting Bridge. Nested Runtime snapshots need not have a sequence of their ow
 | --- | --- |
 | `assistant_delta`, `reasoning_delta` | Streamed `text`, keyed by `turn_id` and `model_call_index`. |
 | `assistant_message` | Complete assistant `content`, timestamp and model-call index; replaces that call's displayed deltas. |
-| `model_completed` | Per-call `usage` and Session cumulative `cache_usage`. |
+| `model_completed` | Per-call `usage`, Session cumulative `cache_usage`, and `response_error` (null for a usable response). |
 | `compression_completed` | Session cumulative cache usage after a compression attempt. |
 | `context_window` | Current token limits and compression metrics. |
 | `tool_batch_started` | Tool declarations for a model call, with IDs/names/arguments. |
@@ -329,6 +329,11 @@ Model deltas precede the complete message for that call; Tool calls can execute
 concurrently and their results can interleave. Preserve actual wire order and
 correlate IDs, without imposing a fixed order between unrelated event families.
 `model_completed` can precede Tool execution; it does not end the turn.
+An invalid response carries `response_error` (`empty_response` or
+`missing_tool_calls`). Close its open text/reasoning stream before processing
+later deltas. A normally stopped response with no usable text or Tool calls is
+retried once by the Agent, with a new `model_call_index`; each attempt reports
+its own usage. Invalid responses are not appended as assistant messages.
 `cache_usage` is a complete Session total; replace it instead of summing repeated
 snapshots. Unknown token counts are `null`. `turn_completed.usage` is the last
 model call, not the sum of the turn.

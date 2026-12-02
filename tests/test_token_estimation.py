@@ -6,7 +6,9 @@ import unittest
 from dataclasses import replace
 from unittest.mock import patch
 
-from agent_core import JsonlSessionStore, LLMRequest, Message, Session, TokenUsage, ToolDefinition
+from agent_core import (
+    JsonlSessionStore, LLMRequest, LLMResponse, Message, Session, TokenUsage, ToolCall, ToolDefinition,
+)
 from agent_core.context_manager import ContextManager
 from agent_core.providers import OpenAIProvider
 from tests.agent_fixtures import AGENT_CONFIG, make_agent
@@ -28,8 +30,10 @@ class InputAnchorTest(unittest.TestCase):
     def anchor(self, actual=500):
         estimate = self.context.measure_input_tokens(self.request)
         usage = TokenUsage(actual, 900, actual + 900, 200, None)
-        self.session.model_completed(1, usage=usage, has_tool_calls=True,
-                                     input_token_anchor=estimate.anchor(usage))
+        self.session.model_completed(
+            1, response=LLMResponse("done", usage=usage, tool_calls=(ToolCall("call", "probe", {}),)),
+            input_token_anchor=estimate.anchor(usage),
+        )
         return estimate
 
     def test_input_only_anchor_and_signed_message_changes(self):
@@ -71,7 +75,9 @@ class InputAnchorTest(unittest.TestCase):
     def test_missing_usage_clears_anchor_and_zero_input_is_valid(self):
         self.anchor(0)
         self.assertEqual(self.context.measure_input_tokens(self.request).tokens, 0)
-        self.session.model_completed(2, usage=None, has_tool_calls=False)
+        self.session.model_completed(
+            2, response=LLMResponse("done", usage=None),
+        )
         self.assertIsNone(self.session.input_token_anchor)
 
     def test_archive_measures_its_changed_request_with_the_matching_usage_offset(self):
@@ -86,7 +92,7 @@ class InputAnchorTest(unittest.TestCase):
                 request = context.build_request()
                 estimate = context.measure_input_tokens(request)
                 usage = TokenUsage(50, 1, 51, 0, None)
-                session.model_completed(1, usage=usage, has_tool_calls=False,
+                session.model_completed(1, response=LLMResponse("done", usage=usage),
                                         input_token_anchor=estimate.anchor(usage))
                 anchor = session.input_token_anchor
                 if exceeds:
@@ -117,7 +123,7 @@ class InputAnchorTest(unittest.TestCase):
         context = self.context_for(provider, session)
         request = LLMRequest("Instructions", ())
         measurement = context.measure_input_tokens(request)
-        session.model_completed(1, usage=None, has_tool_calls=False,
+        session.model_completed(1, response=LLMResponse("done", usage=None),
                                 input_token_anchor=measurement.anchor(TokenUsage(899, 1, 900, 0, None)))
         previous = session.input_token_anchor
         self.assertEqual(context.measure_input_tokens(request).tokens, 899)

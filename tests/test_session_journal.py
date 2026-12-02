@@ -5,6 +5,7 @@ import unittest
 
 from agent_core import (
     CacheUsage,
+    LLMResponse,
     FilePart,
     ImagePart,
     JsonlSessionStore,
@@ -22,6 +23,32 @@ from agent_core.llm import AuxiliaryModelCall
 
 
 class SessionJournalTest(unittest.TestCase):
+    def test_empty_response_attempts_and_diagnostics_survive_reload(self):
+        from tests.agent_fixtures import MockProvider, make_agent
+
+        with TemporaryDirectory() as directory:
+            root = Path(directory)
+            store = JsonlSessionStore(root / "sessions")
+            session = Session("retry")
+            provider = MockProvider([
+                LLMResponse(None, reasoning="invalid", finish_reason="stop",
+                            usage=TokenUsage(100, 211, 311, 80, None)),
+                LLMResponse("done", finish_reason="stop", usage=TokenUsage(100, 5, 105, 100, None)),
+            ])
+            make_agent(provider, session).run("work", turn_id="t")
+            store.append_events("retry", session.journal, workspace=root)
+            restored = store.load("retry")
+
+        self.assertEqual(restored.cache_usage, CacheUsage(200, 180))
+        self.assertEqual([item.content for item in restored.items], ["work", "done"])
+        calls = [event.payload for event in restored.journal if event.event_type == "model_completed"]
+        self.assertEqual([call["model_call_index"] for call in calls], [1, 2])
+        self.assertEqual([call["attempt"] for call in calls], [1, 2])
+        self.assertEqual([call["response_error"] for call in calls], ["empty_response", None])
+        self.assertEqual(calls[0]["reasoning_length"], 7)
+        self.assertEqual(calls[0]["finish_reason"], "stop")
+        self.assertEqual(restored.turns["t"].status, "completed")
+
     def test_compression_attempts_contribute_to_durable_session_cache_totals(self):
         with TemporaryDirectory() as directory:
             root = Path(directory)
@@ -29,8 +56,9 @@ class SessionJournalTest(unittest.TestCase):
             store.bind_workspace("s", root)
             session = Session("s")
             session.begin_turn("t")
-            session.model_completed(1, usage=TokenUsage(100, 10, 110, 50, None),
-                                    has_tool_calls=False)
+            session.model_completed(
+                1, response=LLMResponse("done", usage=TokenUsage(100, 10, 110, 50, None)),
+            )
             for attempt, (status, usage) in enumerate((
                 ("invalid_response", TokenUsage(900, 10, 910, 800, None)),
                 ("completed", TokenUsage(1000, 20, 1020, 0, 100)),
@@ -79,7 +107,9 @@ class SessionJournalTest(unittest.TestCase):
                 TokenUsage(None, 10, None, 10000, None),
                 None,
             ), 1):
-                session.model_completed(index, usage=usage, has_tool_calls=False)
+                session.model_completed(
+                    index, response=LLMResponse("done", usage=usage),
+                )
             self.assertEqual(session.cache_usage, CacheUsage(1000, 170))
             session.finish_turn("failed")
             store.append_events("s", session.journal, workspace=root)
@@ -87,8 +117,9 @@ class SessionJournalTest(unittest.TestCase):
             self.assertEqual(resumed.cache_usage, CacheUsage(1000, 170))
             resumed.begin_turn("t2")
             resumed.add_item("user", "second")
-            resumed.model_completed(1, usage=TokenUsage(1000, 10, 1010, 0, None),
-                                    has_tool_calls=False)
+            resumed.model_completed(
+                1, response=LLMResponse("done", usage=TokenUsage(1000, 10, 1010, 0, None)),
+            )
             resumed.finish_turn("completed")
             self.assertEqual(resumed.cache_usage, CacheUsage(2000, 170))
             store.append_events("s", resumed.journal[len(session.journal):], workspace=root)
@@ -104,11 +135,16 @@ class SessionJournalTest(unittest.TestCase):
             store.bind_workspace("s", root)
             session = Session("s")
             session.begin_turn("t")
-            session.model_completed(1, usage=TokenUsage(12000, 300, 12300, 10000, 1000),
-                                    has_tool_calls=True)
-            session.model_completed(2, usage=TokenUsage(12000, 300, 12300, 0, None),
-                                    has_tool_calls=False)
-            session.model_completed(3, usage=None, has_tool_calls=False)
+            session.model_completed(1, response=LLMResponse(
+                "done", usage=TokenUsage(12000, 300, 12300, 10000, 1000),
+                tool_calls=(ToolCall("call", "probe", {}),),
+            ))
+            session.model_completed(
+                2, response=LLMResponse("done", usage=TokenUsage(12000, 300, 12300, 0, None)),
+            )
+            session.model_completed(
+                3, response=LLMResponse("done", usage=None),
+            )
             session.finish_turn("failed")
             store.append_events("s", session.journal, workspace=root)
 
@@ -119,6 +155,8 @@ class SessionJournalTest(unittest.TestCase):
         self.assertEqual(calls[0].payload, {
             "model_call_index": 1, "has_tool_calls": True,
             "input_token_anchor": None,
+            "finish_reason": None, "attempt": 1, "response_error": None,
+            "content_length": 4, "reasoning_length": 0,
             "usage": {
                 "input_tokens": 12000, "output_tokens": 300, "total_tokens": 12300,
                 "cache_read_tokens": 10000, "cache_write_tokens": 1000,

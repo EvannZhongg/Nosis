@@ -72,6 +72,20 @@ USAGE = type(
 
 class LiteLLMProviderTest(unittest.TestCase):
     @patch("agent_core.providers.litellm_provider.completion")
+    def test_preserves_reasoning_only_stop_for_core_validation_without_provider_retry(self, completion_mock):
+        completion_mock.return_value = iter([
+            chunk(reasoning="only reasoning"), chunk(finish_reason="stop", usage=USAGE),
+        ])
+        provider = LiteLLMProvider(model="openai/test-model", max_context_tokens=1000, max_retries=2)
+        response = provider.stream(LLMRequest("Answer", (Message("user", "work"),)), lambda _: None)
+
+        self.assertEqual(response.finish_reason, "stop")
+        self.assertEqual(response.reasoning, "only reasoning")
+        self.assertIsNone(response.content)
+        self.assertEqual(response.usage.output_tokens, 5)
+        completion_mock.assert_called_once()
+
+    @patch("agent_core.providers.litellm_provider.completion")
     def test_http_errors_have_structured_details_at_request_and_stream_time(self, completion_mock):
         request = httpx.Request("POST", "https://relay.example/v1/chat/completions")
         classes = (

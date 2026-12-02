@@ -241,6 +241,10 @@ export function applyMessage(
       return { items, approval: null, question: message };
 
     case "model_completed":
+      return {
+        items: message.response_error === null ? items : settle(items),
+        cacheUsage: message.cache_usage,
+      };
     case "compression_completed":
       return { items, cacheUsage: message.cache_usage };
 

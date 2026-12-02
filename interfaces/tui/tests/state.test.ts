@@ -157,6 +157,31 @@ describe('helpers', () => {
 });
 
 describe('reducer', () => {
+  it('closes invalid reasoning and whitespace text before the retry', () => {
+    let state = reducer(ready(), { type: 'submit', turnId: 't1', text: 'work' });
+    const events: Incoming[] = [
+      { type: 'reasoning_delta', turn_id: 't1', model_call_index: 1, text: 'failed reasoning' },
+      { type: 'assistant_delta', turn_id: 't1', model_call_index: 1, text: ' \n' },
+      { type: 'model_completed', turn_id: 't1', model_call_index: 1,
+        usage: null, cache_usage: null, response_error: 'empty_response' },
+      { type: 'reasoning_delta', turn_id: 't1', model_call_index: 2, text: 'retry reasoning' },
+      { type: 'assistant_delta', turn_id: 't1', model_call_index: 2, text: 'done' },
+      { type: 'model_completed', turn_id: 't1', model_call_index: 2,
+        usage: null, cache_usage: null, response_error: null },
+      { type: 'assistant_message', turn_id: 't1', model_call_index: 2,
+        content: 'done', timestamp_utc: '2026-12-02T00:00:00Z' },
+    ];
+    for (const message of events) state = reducer(state, { type: 'message', message });
+    expect(state.entries.filter((entry) => entry.kind === 'reasoning')).toMatchObject([
+      { text: 'failed reasoning', settled: true }, { text: 'retry reasoning', settled: true },
+    ]);
+    expect(state.entries.filter((entry) => entry.kind === 'assistant')).toMatchObject([
+      { text: ' \n', settled: true }, { text: 'done', settled: true },
+    ]);
+    expect(state.turnId).toBe('t1');
+    expect(state.status).toBe('streaming');
+  });
+
   it('shows background job status updates', () => {
     const state = reducer(ready(), {
       type: 'message',
@@ -462,7 +487,7 @@ describe('reducer', () => {
     state = reducer(state, {
       type: 'message',
       message: {
-        type: 'model_completed',
+        type: 'model_completed', response_error: null,
         cache_usage: { input_tokens: 100, cache_read_tokens: 58 },
         turn_id: 't1',
         model_call_index: 1,
@@ -492,7 +517,7 @@ describe('reducer', () => {
       expect(reducer(state, { type: 'message', message }).cacheUsage).toEqual(state.cacheUsage);
     }
     state = reducer(state, { type: 'message', message: {
-      type: 'model_completed', turn_id: 't1', model_call_index: 2, usage: null,
+      type: 'model_completed', response_error: null, turn_id: 't1', model_call_index: 2, usage: null,
       cache_usage: { input_tokens: 100, cache_read_tokens: 58 },
     } });
     expect(state.usage).toBeNull();
@@ -504,7 +529,7 @@ describe('reducer', () => {
   it('applies authoritative compression cache totals without replacing main usage', () => {
     let state = reducer(ready(), { type: 'submit', turnId: 't1', text: 'work' });
     state = reducer(state, { type: 'message', message: {
-      type: 'model_completed', turn_id: 't1', model_call_index: 1,
+      type: 'model_completed', response_error: null, turn_id: 't1', model_call_index: 1,
       usage: { input_tokens: 100, output_tokens: 20, total_tokens: 120,
         cache_read_tokens: 50, cache_write_tokens: null },
       cache_usage: { input_tokens: 100, cache_read_tokens: 50 },

@@ -232,6 +232,7 @@ class OpenAIProvider(ModelProvider):
             )
             if usage is not None else None,
             provider_data=provider_data,
+            finish_reason="tool_calls" if calls else "stop",
         )
 
     def count_input_tokens(self, request: LLMRequest) -> int:
@@ -289,7 +290,7 @@ class OpenAIProvider(ModelProvider):
         reasoning_text = ""
         calls = ToolCallStreamAssembler(self._model)
         usage = None
-        finished = False
+        finish_reason = None
         chunks = _cancellable_chunks(
             lambda: client.chat.completions.create(**arguments),
             check_cancelled,
@@ -305,7 +306,7 @@ class OpenAIProvider(ModelProvider):
                 if choice.finish_reason is not None:
                     if choice.finish_reason not in {"stop", "tool_calls"}:
                         raise self._stream_error("incomplete_response", finish_reason=choice.finish_reason)
-                    finished = True
+                    finish_reason = choice.finish_reason
                 if choice.delta.content:
                     content += choice.delta.content
                     on_text_delta(choice.delta.content)
@@ -317,7 +318,7 @@ class OpenAIProvider(ModelProvider):
                 calls.add_batch(choice.delta.tool_calls or [])
         finally:
             chunks.close()
-        if not finished:
+        if finish_reason is None:
             raise self._stream_error("missing_finish_reason")
         return LLMResponse(
             content=content or None, reasoning=reasoning_text or None,
@@ -330,6 +331,7 @@ class OpenAIProvider(ModelProvider):
                 cache_write_tokens=get_field(usage.prompt_tokens_details, "cache_write_tokens"),
             )
             if usage is not None else None,
+            finish_reason=finish_reason,
         )
 
     def _stream_error(self, reason: str, **details: object) -> ProviderStreamError:

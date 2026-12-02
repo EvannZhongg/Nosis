@@ -13,12 +13,12 @@ from .errors import (
 from .permissions import PermissionPreset
 from .plan import PlanSnapshot, plan_snapshot_from_dict, plan_snapshot_to_dict
 from .tools import ToolCall
-from .usage import CacheUsage, InputTokenAnchor, TokenUsage, usage_to_dict
+from .usage import CacheUsage, InputTokenAnchor, usage_to_dict
 from .tools.base import JSONValue
 from .time_utils import format_utc as _format_utc, parse_utc as _parse_utc
 
 if TYPE_CHECKING:
-    from .llm import AuxiliaryModelCall
+    from .llm import AuxiliaryModelCall, LLMResponse
 
 MessageRole = Literal["system", "user", "assistant", "tool"]
 MessageOrigin = Literal[
@@ -463,8 +463,9 @@ class Session:
         self,
         model_call_index: int,
         *,
-        usage: TokenUsage | None,
-        has_tool_calls: bool,
+        response: "LLMResponse",
+        attempt: int = 1,
+        response_error: str | None = None,
         input_token_anchor: InputTokenAnchor | None = None,
     ) -> None:
         self._event(
@@ -472,8 +473,13 @@ class Session:
             self._current_turn_id,
             {
                 "model_call_index": model_call_index,
-                "has_tool_calls": has_tool_calls,
-                "usage": usage_to_dict(usage),
+                "has_tool_calls": bool(response.tool_calls),
+                "usage": usage_to_dict(response.usage),
+                "finish_reason": response.finish_reason,
+                "attempt": attempt,
+                "response_error": response_error,
+                "content_length": response.content_length,
+                "reasoning_length": response.reasoning_length,
                 "input_token_anchor": asdict(input_token_anchor) if input_token_anchor is not None else None,
             },
         )

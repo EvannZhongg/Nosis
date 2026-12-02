@@ -762,7 +762,12 @@ function applyMessage(state: State, message: TerminalEvent): State {
     }
 
     case 'model_completed':
-      return { ...state, usage: message.usage, cacheUsage: message.cache_usage };
+      return {
+        ...state, usage: message.usage, cacheUsage: message.cache_usage,
+        entries: message.response_error === null ? state.entries : state.entries.map((entry) =>
+          entry.kind === 'assistant' && !entry.settled ? { ...entry, settled: true } : entry,
+        ),
+      };
 
     case 'compression_completed':
       return { ...state, cacheUsage: message.cache_usage };

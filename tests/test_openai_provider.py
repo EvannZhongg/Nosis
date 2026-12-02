@@ -60,6 +60,45 @@ def chat_chunk(delta=None, finish=None, usage=None):
 
 
 class OpenAIProviderTest(unittest.TestCase):
+    def test_preserves_normal_finish_reasons_for_response_validation(self):
+        call = {"index": 0, "id": "call_1", "type": "function",
+                "function": {"name": "probe", "arguments": "{}"}}
+        cases = [
+            ("responses", [response_event(output=[])], "stop"),
+            ("responses", [response_event([function_call()])], "tool_calls"),
+            ("chat_completions", [chat_chunk({"reasoning_content": "only reasoning"}, "stop")], "stop"),
+            ("chat_completions", [chat_chunk({"tool_calls": [call]}, "tool_calls")], "tool_calls"),
+        ]
+        for api, events, expected in cases:
+            with self.subTest(api=api, finish_reason=expected), self.transport(events) as requests:
+                response = self.provider(api=api).stream(self.request(), lambda _: None)
+                self.assertEqual(response.finish_reason, expected)
+                self.assertIsNone(response.content)
+                self.assertEqual(len(requests), 1)
+
+    def test_agent_retries_completed_empty_streams_with_identical_wire_requests(self):
+        from tests.agent_fixtures import make_agent
+
+        for api in ("chat_completions", "responses"):
+            if api == "chat_completions":
+                streams = ([chat_chunk({"reasoning_content": "no answer"}, "stop")],
+                           [chat_chunk({"content": "recovered"}, "stop")])
+            else:
+                streams = ([response_event(output=[])], [response_event([output_message("recovered")])])
+            provider = OpenAIProvider(
+                model="deepseek/deepseek-flash", api=api, api_key="test-key",
+                base_url="https://mock.example", max_context_tokens=1000, max_retries=2,
+            )
+            session = Session()
+            with self.subTest(api=api), self.transport(*streams) as requests, patch.object(
+                provider, "count_input_tokens", return_value=1,
+            ):
+                result = make_agent(provider, session).run("work")
+            self.assertEqual(result.content, "recovered")
+            self.assertEqual(len(requests), 2)
+            self.assertEqual(json.loads(requests[0].content), json.loads(requests[1].content))
+            self.assertEqual([item.content for item in session.items], ["work", "recovered"])
+
     def provider(self, api="responses", **kwargs):
         return OpenAIProvider(model="gpt-6-astra", base_url="https://relay.example/v1",
                               api_key="test-key", api=api, max_retries=0, **kwargs)

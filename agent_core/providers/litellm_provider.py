@@ -140,6 +140,7 @@ class LiteLLMProvider(ModelProvider):
             reasoning=reasoning_text or None,
             tool_calls=tool_calls.finish(),
             usage=_token_usage(usage),
+            finish_reason=finish_reason,
         )
 
     def _stream_error(self, reason: str, **details: object) -> ProviderStreamError:

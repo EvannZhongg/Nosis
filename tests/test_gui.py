@@ -15,6 +15,7 @@ from tests.filesystem_fixtures import symlinks_available
 
 from agent_core import (
     TokenUsage,
+    LLMResponse,
     JsonlSessionStore,
     MemoryDocument,
     MemoryStore,
@@ -2226,8 +2227,9 @@ class GuiTest(unittest.TestCase):
         session = Session("from-tui")
         session.begin_turn("turn-1")
         session.add_item("user", "TUI 对话")
-        session.model_completed(1, usage=TokenUsage(1000, 20, 1020, 750, None),
-                                has_tool_calls=False)
+        session.model_completed(
+            1, response=LLMResponse("done", usage=TokenUsage(1000, 20, 1020, 750, None)),
+        )
         session.auxiliary_model_completed(AuxiliaryModelCall(
             task="compression", scope=None, attempt=1, status="completed",
             started_at_utc=datetime.now(timezone.utc), duration_ms=100,
