@@ -133,10 +133,12 @@ function scheduleStatus(item: ScheduleSummary) {
   if (status === "interrupted") return { label: "执行中断", tone: "failed" };
   if (status === "failed") return { label: "执行失败", tone: "failed" };
   if (status === "skipped") return { label: "已跳过", tone: "muted" };
-  if (status === "completed" && !item.enabled) return { label: "已完成", tone: "complete" };
-  return item.enabled
-    ? { label: "已启用", tone: "active" }
-    : { label: "已停用", tone: "muted" };
+  const hasNextOccurrence = Boolean(item.next_run_at)
+    && (!item.end_at || Date.parse(item.end_at) >= Date.now());
+  if (status === "completed" && !hasNextOccurrence) return { label: "已完成", tone: "muted" };
+  if (!item.enabled) return { label: "已停用", tone: "muted" };
+  if (!hasNextOccurrence) return { label: "已结束", tone: "muted" };
+  return { label: "已启用", tone: "active" };
 }
 
 function ScheduleSettings({ refreshVersion, onOpenSession }: { refreshVersion: number; onOpenSession: (sessionId: string) => void }) {
@@ -152,7 +154,10 @@ function ScheduleSettings({ refreshVersion, onOpenSession }: { refreshVersion: n
       const end = formatScheduleTime(item.end_at);
       return <section className="schedule-row" key={item.schedule_id}>
         <span className={`schedule-state ${status.tone}`} aria-hidden="true" />
-        <div className="schedule-copy"><strong title={item.prompt}>{item.prompt}</strong><small title={item.workspace}>{formatScheduleTrigger(item.trigger)} · {PERMISSION_LABELS[item.permission_preset]} · {item.workspace}{time ? ` · ${item.next_run_at ? "下次" : "最近"} ${time}` : ""}{end ? ` · 截止 ${end}` : ""}</small></div>
+        <div className="schedule-copy">
+          <div className="schedule-heading"><strong title={item.title}>{item.title}</strong><span className="schedule-preview"> · {item.prompt}</span></div>
+          <small title={item.workspace}>{formatScheduleTrigger(item.trigger)} · {PERMISSION_LABELS[item.permission_preset]} · {item.workspace}{time ? ` · ${item.next_run_at ? "下次" : "最近"} ${time}` : ""}{end ? ` · 截止 ${end}` : ""}</small>
+        </div>
         <span className={`schedule-status ${status.tone}`} title={(item.active_run ?? item.latest_run)?.error ?? undefined}>{status.label}</span>
         <button className="schedule-session-button" disabled={!item.session_available} title={item.session_available ? `打开 Session ${item.schedule_session_id}` : "本次执行尚未生成会话记录"} onClick={() => onOpenSession(item.schedule_session_id)}><MessageSquare size={13} />{item.session_available ? "会话" : "无记录"}</button>
       </section>;

@@ -145,6 +145,7 @@ class MultiplexBridgeTest(unittest.IsolatedAsyncioTestCase):
         service = SchedulerService(self.root / "schedule.jsonl")
         now = datetime.now(timezone.utc)
         schedule = service.create_schedule(
+            title="Scheduled task",
             trigger=trigger or OneShotTrigger(now), prompt=prompt,
             workspace=str(self.root), origin_session_id="origin",
             schedule_session_id=session_id,

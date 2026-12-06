@@ -48,6 +48,7 @@ type ScheduleRunSummary = {
 };
 export type ScheduleSummary = {
   schedule_id: string;
+  title: string;
   prompt: string;
   trigger: ScheduleTrigger;
   workspace: string;

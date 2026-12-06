@@ -2386,8 +2386,9 @@ class GuiTest(unittest.TestCase):
             runner=runner,
         )
         schedule = scheduler.create_schedule(
+            title="Scheduled task",
             trigger=OneShotTrigger(datetime.now(timezone.utc)),
-            prompt="scheduled prompt",
+            prompt="任务详情与执行要求。" * 40,
             workspace=str(self.root),
             origin_session_id="origin",
             schedule_session_id="scheduled-session",
@@ -2409,6 +2410,8 @@ class GuiTest(unittest.TestCase):
             item = client.get("/api/schedules").json()[0]
 
         self.assertEqual(item["schedule_id"], schedule.schedule_id)
+        self.assertEqual(item["title"], "Scheduled task")
+        self.assertEqual(item["prompt"], schedule.action.prompt)
         self.assertEqual(item["permission_preset"], "full_access")
         self.assertEqual(
             item["trigger"],
@@ -2422,6 +2425,7 @@ class GuiTest(unittest.TestCase):
     def test_schedule_update_accepts_trigger_and_end_at(self) -> None:
         scheduler = SchedulerService(self.config / "schedule.jsonl")
         schedule = scheduler.create_schedule(
+            title="Scheduled task",
             trigger=IntervalTrigger(1200),
             prompt="scheduled prompt",
             workspace=str(self.root),
@@ -2435,6 +2439,7 @@ class GuiTest(unittest.TestCase):
             response = client.put(
                 f"/api/schedules/{schedule.schedule_id}",
                 json={
+                    "title": "Renamed task",
                     "trigger": {
                         "type": "cron",
                         "expression": "0 10 * * *",
@@ -2447,6 +2452,8 @@ class GuiTest(unittest.TestCase):
         self.assertEqual(response.status_code, 200)
         body = response.json()
         self.assertEqual(body["schedule_id"], schedule.schedule_id)
+        self.assertEqual(body["title"], "Renamed task")
+        self.assertEqual(scheduler.get_schedule(schedule.schedule_id).title, "Renamed task")
         self.assertEqual(body["schedule_session_id"], "scheduled-session")
         self.assertEqual(body["permission_preset"], "full_access")
         self.assertEqual(
@@ -2462,6 +2469,7 @@ class GuiTest(unittest.TestCase):
     def test_schedule_update_rejects_invalid_trigger_input(self) -> None:
         scheduler = SchedulerService(self.config / "schedule.jsonl")
         schedule = scheduler.create_schedule(
+            title="Scheduled task",
             trigger=IntervalTrigger(1200),
             prompt="scheduled prompt",
             workspace=str(self.root),
@@ -2488,6 +2496,7 @@ class GuiTest(unittest.TestCase):
     def test_schedule_update_rejects_invalid_end_at_input(self) -> None:
         scheduler = SchedulerService(self.config / "schedule.jsonl")
         schedule = scheduler.create_schedule(
+            title="Scheduled task",
             trigger=IntervalTrigger(1200),
             prompt="scheduled prompt",
             workspace=str(self.root),
@@ -2508,6 +2517,7 @@ class GuiTest(unittest.TestCase):
     def test_schedule_update_rejects_invalid_and_unknown_fields(self) -> None:
         scheduler = SchedulerService(self.config / "schedule.jsonl")
         schedule = scheduler.create_schedule(
+            title="Scheduled task",
             trigger=IntervalTrigger(1200),
             prompt="scheduled prompt",
             workspace=str(self.root),

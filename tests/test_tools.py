@@ -206,14 +206,14 @@ class ScheduledTaskToolTest(unittest.TestCase):
             )
             created = execute_scheduled({
                 "action": "create",
-                "schedule": {"prompt": "scheduled work", "trigger": {"type": "interval", "seconds": 60}},
+                "schedule": {"title": "Scheduled task", "prompt": "scheduled work", "trigger": {"type": "interval", "seconds": 60}},
             }, context)
             with patch.object(JsonlSessionStore, "load", side_effect=AssertionError("must not load Session")):
                 listed = execute_scheduled({"action": "list"}, context)
                 updated = execute_scheduled({
                     "action": "update", "schedule_id": created["schedule_id"], "changes": {"enabled": False},
                 }, context)
-            self.assertEqual(listed[0]["permission_preset"], "full_access")
+            self.assertEqual(listed["items"][0]["permission_preset"], "full_access")
             self.assertEqual(updated["permission_preset"], "full_access")
             self.assertFalse(updated["enabled"])
 
@@ -253,6 +253,7 @@ class ScheduledTaskToolTest(unittest.TestCase):
                 {
                     "action": "create",
                     "schedule": {
+                        "title": "Scheduled task",
                         "prompt": "p",
                         "trigger": {"type": "interval", "seconds": 60},
                     },
@@ -269,8 +270,12 @@ class ScheduledTaskToolTest(unittest.TestCase):
                 context,
             )
             self.assertFalse(updated["enabled"])
-            listed = tool.execute({"action": "list"}, context)
-            self.assertEqual(listed[0]["schedule_id"], schedule_id)
+            self.assertEqual(tool.execute({"action": "list"}, context)["total"], 0)
+            listed = tool.execute({"action": "list", "include_inactive": True}, context)
+            self.assertEqual(listed["items"][0]["schedule_id"], schedule_id)
+            self.assertEqual(
+                tool.execute({"action": "get", "schedule_id": schedule_id}, context)["prompt"], "p"
+            )
             deleted = tool.execute(
                 {"action": "delete", "schedule_id": schedule_id}, context
             )
@@ -294,15 +299,18 @@ class ScheduledTaskToolTest(unittest.TestCase):
                 {"action": "create"},
                 {"action": "create", "schedule": None},
                 {"action": "list", "schedule_id": "x"},
+                {"action": "get"},
+                {"action": "get", "schedule_id": "x", "limit": 1},
                 {"action": "delete"},
                 {"action": "update", "schedule_id": "x"},
                 {"action": "update", "schedule_id": "x", "changes": {}},
                 {"action": "update", "schedule_id": "x", "changes": None},
                 {"action": "update", "schedule_id": "x", "changes": []},
-                {"action": "create", "schedule": {"prompt": "p"}},
+                {"action": "create", "schedule": {"title": "Scheduled task", "prompt": "p"}},
                 {
                     "action": "create",
                     "schedule": {
+                        "title": "Scheduled task",
                         "prompt": "p",
                         "trigger": {"type": "interval", "seconds": 1},
                         "enabled": True,
@@ -329,8 +337,12 @@ class ScheduledTaskToolTest(unittest.TestCase):
         properties = definition.parameters["properties"]
         self.assertEqual(definition.parameters["required"], ["action"])
         self.assertEqual(
-            properties["action"]["enum"], ["create", "update", "list", "delete"]
+            properties["action"]["enum"], ["create", "update", "list", "get", "delete"]
         )
+        self.assertEqual(properties["schedule"]["required"], ["title", "prompt", "trigger"])
+        self.assertEqual(properties["schedule"]["properties"]["title"]["maxLength"], 80)
+        self.assertEqual(properties["limit"]["default"], 20)
+        self.assertEqual(properties["limit"]["maximum"], 50)
         self.assertEqual(properties["changes"]["minProperties"], 1)
         trigger_schema = properties["schedule"]["properties"]["trigger"]
         self.assertEqual(properties["changes"]["properties"]["trigger"], trigger_schema)
@@ -379,6 +391,7 @@ class ScheduledTaskToolTest(unittest.TestCase):
                 {
                     "action": "create",
                     "schedule": {
+                        "title": "Scheduled task",
                         "prompt": "host scheduled prompt",
                         "trigger": {
                             "type": "once",
@@ -414,6 +427,7 @@ class ScheduledTaskToolTest(unittest.TestCase):
                     {
                         "action": "create",
                         "schedule": {
+                            "title": "Scheduled task",
                             "prompt": "host scheduled prompt",
                             "trigger": {
                                 "type": "once",
@@ -458,6 +472,7 @@ class ScheduledTaskToolTest(unittest.TestCase):
                     {
                         "action": "create",
                         "schedule": {
+                            "title": "Scheduled task",
                             "prompt": "host scheduled prompt",
                             "trigger": {
                                 "type": "once",
@@ -482,6 +497,7 @@ class ScheduledTaskToolTest(unittest.TestCase):
                 {
                     "action": "create",
                     "schedule": {
+                        "title": "Scheduled task",
                         "prompt": "scheduled prompt",
                         "trigger": {"type": "once", "at": "2099-01-01T00:00:00+00:00"},
                     },
@@ -513,6 +529,7 @@ class ScheduledTaskToolTest(unittest.TestCase):
                 {
                     "action": "create",
                     "schedule": {
+                        "title": "Scheduled task",
                         "prompt": "scheduled prompt",
                         "trigger": {"type": "interval", "seconds": 90},
                     },
@@ -535,6 +552,7 @@ class ScheduledTaskToolTest(unittest.TestCase):
                 {
                     "action": "create",
                     "schedule": {
+                        "title": "Scheduled task",
                         "prompt": "scheduled prompt",
                         "trigger": {"type": "interval", "seconds": 1200},
                     },
@@ -583,6 +601,7 @@ class ScheduledTaskToolTest(unittest.TestCase):
                 {
                     "action": "create",
                     "schedule": {
+                        "title": "Scheduled task",
                         "prompt": "scheduled prompt",
                         "trigger": {"type": "interval", "seconds": 60},
                     },
@@ -644,6 +663,7 @@ class ScheduledTaskToolTest(unittest.TestCase):
                 {
                     "action": "create",
                     "schedule": {
+                        "title": "Scheduled task",
                         "prompt": "scheduled prompt",
                         "trigger": {"type": "interval", "seconds": 1200},
                         "end_at": "2099-12-31T23:59:00+00:00",
@@ -652,13 +672,121 @@ class ScheduledTaskToolTest(unittest.TestCase):
                 context,
             )
 
-            item = ScheduledTaskTool().execute({"action": "list"}, context)[0]
+            item = ScheduledTaskTool().execute({"action": "list"}, context)["items"][0]
 
             self.assertEqual(
                 item["trigger"],
                 {"type": "interval", "seconds": 1200, "start_at": None},
             )
             self.assertEqual(item["end_at"], "2099-12-31T23:59:00+00:00")
+
+    def test_title_is_required_and_validated_before_creating_a_session(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            context = scheduled_context_for(
+                Workspace(root), sessions_directory=root / "sessions",
+                scheduler=SchedulerService(root / "schedule.jsonl"),
+            )
+            schedule = {"prompt": "work", "trigger": {"type": "interval", "seconds": 60}}
+            for data in (schedule, *({**schedule, "title": title} for title in (None, 1, True, "", "  ", "x" * 81))):
+                with self.subTest(schedule=data), self.assertRaisesRegex(ValueError, "title must be"):
+                    execute_scheduled({"action": "create", "schedule": data}, context)
+                self.assertEqual(list(root.iterdir()), [])
+
+    def test_list_preview_and_get_preserve_the_full_definition(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            context = scheduled_context_for(
+                Workspace(root), sessions_directory=root / "sessions",
+                scheduler=SchedulerService(root / "schedule.jsonl"),
+            )
+            prompt = '详细任务内容\n"检查"' * 100
+            created = execute_scheduled({
+                "action": "create", "schedule": {
+                    "title": "  每日检查  ", "prompt": prompt,
+                    "trigger": {"type": "interval", "seconds": 60},
+                },
+            }, context)
+            with patch.object(JsonlSessionStore, "load", side_effect=AssertionError("must not load Session")):
+                page = execute_scheduled({"action": "list"}, context)
+                detail = execute_scheduled({"action": "get", "schedule_id": created["schedule_id"]}, context)
+            item = page["items"][0]
+            self.assertEqual(item["title"], "每日检查")
+            self.assertEqual(item["prompt_preview"], prompt[:100])
+            self.assertNotIn("prompt", item)
+            self.assertEqual(detail["prompt"], prompt)
+            self.assertEqual(detail["title"], created["title"])
+            self.assertEqual(detail["schedule_session_id"], created["schedule_session_id"])
+            self.assertEqual(detail["origin_session_id"], context.session.session_id)
+            self.assertEqual(detail["trigger"], item["trigger"])
+            self.assertEqual(detail["workspace"], str(root.resolve()))
+            updated = execute_scheduled({
+                "action": "update", "schedule_id": created["schedule_id"],
+                "changes": {"title": "新的标题"},
+            }, context)
+            self.assertEqual(updated["title"], "新的标题")
+            self.assertEqual(context.scheduler.get_schedule(created["schedule_id"]).action.prompt, prompt)
+
+    def test_list_paginates_and_reports_remaining_matching_tasks(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            scheduler = SchedulerService(root / "schedule.jsonl")
+            context = scheduled_context_for(
+                Workspace(root), sessions_directory=root / "sessions", scheduler=scheduler,
+            )
+            ids = []
+            for index in range(24):
+                schedule = scheduler.create_schedule(
+                    title=f"Task {index}", trigger=IntervalTrigger(60), prompt="work" * 1000,
+                    workspace=str(root), origin_session_id="origin", schedule_session_id=f"session-{index}",
+                )
+                ids.append(schedule.schedule_id)
+            scheduler.update_schedule(ids[-1], enabled=False)
+            first = execute_scheduled({"action": "list"}, context)
+            self.assertEqual(len(first["items"]), 20)
+            self.assertEqual(first["total"], 23)
+            self.assertEqual(first["remaining"], 3)
+            self.assertEqual(first["next_offset"], 20)
+            second = execute_scheduled({"action": "list", "offset": first["next_offset"]}, context)
+            self.assertEqual([item["schedule_id"] for item in first["items"] + second["items"]], ids[:-1])
+            self.assertEqual(second["remaining"], 0)
+            self.assertIsNone(second["next_offset"])
+            all_tasks = execute_scheduled({"action": "list", "include_inactive": True, "limit": 50}, context)
+            self.assertEqual(all_tasks["total"], 24)
+            self.assertEqual(len(all_tasks["items"]), 24)
+            beyond = execute_scheduled({"action": "list", "offset": 30}, context)
+            self.assertEqual(beyond, {"items": [], "total": 23, "remaining": 0, "next_offset": None})
+
+    def test_list_rejects_invalid_filters_and_pagination(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            context = scheduled_context_for(Workspace(root), scheduler=SchedulerService(root / "schedule.jsonl"))
+            for field, values in (
+                ("include_inactive", (None, 0, "true")),
+                ("limit", (None, True, 0, -1, 51, 1.5, "20")),
+                ("offset", (None, False, -1, 1.5, "0")),
+            ):
+                for value in values:
+                    with self.subTest(field=field, value=value), self.assertRaisesRegex(ValueError, field):
+                        execute_scheduled({"action": "list", field: value}, context)
+
+    def test_list_shortens_pages_to_fit_the_tool_output_budget(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            scheduler = SchedulerService(root / "schedule.jsonl")
+            context = scheduled_context_for(Workspace(root), sessions_directory=root / "sessions", scheduler=scheduler)
+            for index in range(50):
+                scheduler.create_schedule(
+                    title="任务" * 40, trigger=CronTrigger("0 " + " " * 700 + "9 * * *"),
+                    prompt="x" * 10000, workspace=str(root),
+                    origin_session_id="origin", schedule_session_id=f"session-{index}",
+                )
+            page = execute_scheduled({"action": "list", "limit": 50}, context)
+            self.assertLess(len(page["items"]), 50)
+            self.assertGreater(len(page["items"]), 0)
+            self.assertLessEqual(len(json.dumps({"ok": True, "output": page}, ensure_ascii=False)), MAX_TOOL_RESULT_CHARS)
+            self.assertEqual(page["next_offset"], len(page["items"]))
+            self.assertEqual(page["remaining"], 50 - len(page["items"]))
 
     def test_missing_trigger_fields_return_retryable_messages(self) -> None:
         with tempfile.TemporaryDirectory() as directory:
@@ -668,17 +796,17 @@ class ScheduledTaskToolTest(unittest.TestCase):
             )
             with self.assertRaisesRegex(ValueError, "once trigger requires 'at'"):
                 execute_scheduled(
-                    {"action": "create", "schedule": {"prompt": "p", "trigger": {"type": "once"}}},
+                    {"action": "create", "schedule": {"title": "Scheduled task", "prompt": "p", "trigger": {"type": "once"}}},
                     context,
                 )
             with self.assertRaisesRegex(ValueError, "cron trigger requires 'expression'"):
                 execute_scheduled(
-                    {"action": "create", "schedule": {"prompt": "p", "trigger": {"type": "cron"}}},
+                    {"action": "create", "schedule": {"title": "Scheduled task", "prompt": "p", "trigger": {"type": "cron"}}},
                     context,
                 )
             with self.assertRaisesRegex(ValueError, "Retry with seconds"):
                 execute_scheduled(
-                    {"action": "create", "schedule": {"prompt": "p", "trigger": {"type": "interval"}}},
+                    {"action": "create", "schedule": {"title": "Scheduled task", "prompt": "p", "trigger": {"type": "interval"}}},
                     context,
                 )
             with self.assertRaisesRegex(ValueError, "start_at must be"):
@@ -686,6 +814,7 @@ class ScheduledTaskToolTest(unittest.TestCase):
                     {
                         "action": "create",
                         "schedule": {
+                            "title": "Scheduled task",
                             "prompt": "p",
                             "trigger": {
                                 "type": "interval",
@@ -701,6 +830,7 @@ class ScheduledTaskToolTest(unittest.TestCase):
                     {
                         "action": "create",
                         "schedule": {
+                            "title": "Scheduled task",
                             "prompt": "p",
                             "trigger": {"type": "interval", "seconds": 60},
                             "end_at": 123,
@@ -717,6 +847,8 @@ class ScheduledTaskToolTest(unittest.TestCase):
             )
             with self.assertRaisesRegex(ValueError, "scheduled task not found"):
                 ScheduledTaskTool().execute({"action": "delete", "schedule_id": "missing"}, context)
+            with self.assertRaisesRegex(ValueError, "scheduled task not found"):
+                ScheduledTaskTool().execute({"action": "get", "schedule_id": "missing"}, context)
             with self.assertRaisesRegex(ValueError, "scheduled task not found"):
                 ScheduledTaskTool().execute(
                     {
@@ -751,6 +883,7 @@ class ScheduledTaskToolTest(unittest.TestCase):
                     result = tools.execute(ToolCall("create", "scheduled_task", {
                         "action": "create",
                         "schedule": {
+                            "title": "Scheduled task",
                             "prompt": "scheduled prompt",
                             "trigger": {"type": "interval", "seconds": 60},
                         },

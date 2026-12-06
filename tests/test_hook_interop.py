@@ -138,7 +138,7 @@ class HookInteropTest(BridgeTestCase):
         self.main = MockProvider(["scheduled done"])
         now = datetime.now(timezone.utc)
         schedule = Schedule("schedule", OneShotTrigger(now), AgentTurnAction("scheduled work"),
-                            str(self.root), "origin", "scheduled-session")
+                            str(self.root), "origin", "scheduled-session", title="Scheduled task")
         store = JsonlSessionStore(self.root / "sessions")
         store.bind_workspace(schedule.schedule_session_id, self.root)
         store.set_permission_preset(schedule.schedule_session_id, PermissionPreset.WORKSPACE_ACCESS, self.root)

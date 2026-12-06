@@ -23,6 +23,7 @@ from .jsonl import prepare_append
 
 
 logger = logging.getLogger(__name__)
+MAX_SCHEDULE_TITLE_CHARS = 80
 
 
 @dataclass(frozen=True)
@@ -63,6 +64,7 @@ Trigger = OneShotTrigger | CronTrigger | IntervalTrigger
 
 
 class ScheduleUpdateInput(TypedDict, total=False):
+    title: str
     prompt: str
     trigger: Trigger
     enabled: bool
@@ -90,6 +92,7 @@ class Schedule:
     workspace: str
     origin_session_id: str
     schedule_session_id: str
+    title: str
     enabled: bool = True
     end_at: datetime | None = None
     created_at: datetime = field(default_factory=lambda: datetime.now(timezone.utc))
@@ -124,6 +127,15 @@ def _dt(value: datetime | None) -> str | None:
 def _require_aware(value: datetime, name: str) -> None:
     if value.tzinfo is None or value.utcoffset() is None:
         raise ValueError(f"{name} must include a timezone offset")
+
+
+def parse_schedule_title_input(value: object) -> str:
+    if not isinstance(value, str) or not value.strip():
+        raise ValueError("title must be a non-empty string")
+    title = value.strip()
+    if len(title) > MAX_SCHEDULE_TITLE_CHARS:
+        raise ValueError(f"title must be at most {MAX_SCHEDULE_TITLE_CHARS} characters")
+    return title
 
 
 def parse_schedule_prompt_input(value: object) -> str:
@@ -238,11 +250,13 @@ def parse_trigger_input(value: object) -> Trigger:
 def parse_schedule_update_input(value: object) -> ScheduleUpdateInput:
     if not isinstance(value, dict):
         raise ValueError("schedule update must be an object")
-    unknown = set(value) - {"prompt", "trigger", "enabled", "end_at"}
+    unknown = set(value) - {"title", "prompt", "trigger", "enabled", "end_at"}
     if unknown:
         names = ", ".join(sorted(str(name) for name in unknown))
         raise ValueError(f"unsupported schedule update field(s): {names}")
     changes: ScheduleUpdateInput = {}
+    if "title" in value:
+        changes["title"] = parse_schedule_title_input(value["title"])
     if "prompt" in value:
         changes["prompt"] = parse_schedule_prompt_input(value["prompt"])
     if "trigger" in value:
@@ -288,6 +302,7 @@ def _schedule_from_dict(value: dict[str, object]) -> Schedule:
         workspace=str(value["workspace"]),
         origin_session_id=str(value["origin_session_id"]),
         schedule_session_id=str(value["schedule_session_id"]),
+        title=parse_schedule_title_input(value["title"]),
         enabled=bool(value.get("enabled", True)),
         end_at=_parse_dt(value.get("end_at")),
         created_at=_parse_dt(value.get("created_at")) or datetime.now(timezone.utc),
@@ -365,6 +380,37 @@ class SchedulerService:
             self._reload()
             return list(self._runs.values())
 
+    def get_schedule(self, schedule_id: str) -> Schedule:
+        schedule_id = parse_schedule_id_input(schedule_id)
+        with self._lock:
+            self._reload()
+            schedule = self._schedules.get(schedule_id)
+            if schedule is None:
+                raise ValueError("scheduled task not found")
+            return schedule
+
+    def list_schedules(self, *, include_inactive: bool = False) -> list[Schedule]:
+        with self._lock:
+            self._reload()
+            active_ids = {
+                run.schedule_id for run in self._runs.values()
+                if run.status in {"queued", "running"}
+            }
+            now = datetime.now(timezone.utc)
+            schedules = [
+                schedule for schedule in self._schedules.values()
+                if include_inactive or schedule.schedule_id in active_ids or (
+                    schedule.enabled and schedule.next_run_at is not None
+                    and (schedule.end_at is None or schedule.end_at >= now)
+                )
+            ]
+            return sorted(schedules, key=lambda schedule: (
+                schedule.next_run_at is None,
+                schedule.next_run_at or datetime.max.replace(tzinfo=timezone.utc),
+                schedule.created_at,
+                schedule.schedule_id,
+            ))
+
     def _append(self, record: dict[str, object]) -> None:
         self.path.parent.mkdir(parents=True, exist_ok=True)
         with self.path.open("a+b") as handle:
@@ -403,7 +449,8 @@ class SchedulerService:
         self._schedules = schedules
         self._runs = runs
 
-    def create_schedule(self, *, trigger: Trigger, prompt: str, workspace: str, origin_session_id: str, schedule_session_id: str, end_at: datetime | None = None) -> Schedule:
+    def create_schedule(self, *, title: str, trigger: Trigger, prompt: str, workspace: str, origin_session_id: str, schedule_session_id: str, end_at: datetime | None = None) -> Schedule:
+        normalized_title = parse_schedule_title_input(title)
         normalized_prompt = parse_schedule_prompt_input(prompt)
         if end_at is not None:
             _require_aware(end_at, "schedule end_at")
@@ -419,6 +466,7 @@ class SchedulerService:
             str(Path(workspace).expanduser().resolve()),
             origin_session_id,
             schedule_session_id,
+            title=normalized_title,
             end_at=end_at,
             next_run_at=next_run_at,
         )
@@ -432,6 +480,7 @@ class SchedulerService:
         self,
         schedule_id: str,
         *,
+        title: str | _Unset = _UNSET,
         prompt: str | _Unset = _UNSET,
         trigger: Trigger | _Unset = _UNSET,
         enabled: bool | _Unset = _UNSET,
@@ -444,9 +493,12 @@ class SchedulerService:
             if schedule is None:
                 raise ValueError("scheduled task not found")
             action = schedule.action
+            updated_title = schedule.title
             updated_trigger = schedule.trigger
             updated_enabled = schedule.enabled
             updated_end_at = schedule.end_at
+            if not isinstance(title, _Unset):
+                updated_title = parse_schedule_title_input(title)
             if not isinstance(prompt, _Unset):
                 action = AgentTurnAction(parse_schedule_prompt_input(prompt))
             if not isinstance(trigger, _Unset):
@@ -471,6 +523,7 @@ class SchedulerService:
                 next_run_at = _next_occurrence(updated_trigger, updated_end_at, after)
             updated = replace(
                 schedule,
+                title=updated_title,
                 action=action,
                 trigger=updated_trigger,
                 enabled=updated_enabled,
@@ -660,4 +713,4 @@ def _cron_matches(expression: str, value: datetime) -> bool:
     return True
 
 
-__all__ = ["OneShotTrigger", "CronTrigger", "IntervalTrigger", "AgentTurnAction", "Schedule", "ScheduleUpdateInput", "ScheduledRun", "SchedulerService", "parse_end_at_input", "parse_schedule_enabled_input", "parse_schedule_id_input", "parse_schedule_prompt_input", "parse_schedule_update_input", "parse_trigger_input", "trigger_to_dict"]
+__all__ = ["OneShotTrigger", "CronTrigger", "IntervalTrigger", "AgentTurnAction", "Schedule", "ScheduleUpdateInput", "ScheduledRun", "SchedulerService", "parse_end_at_input", "parse_schedule_enabled_input", "parse_schedule_id_input", "parse_schedule_prompt_input", "parse_schedule_title_input", "parse_schedule_update_input", "parse_trigger_input", "trigger_to_dict"]

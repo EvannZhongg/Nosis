@@ -45,6 +45,7 @@ def create_schedules_router(
         return [
             {
                 "schedule_id": item.schedule_id,
+                "title": item.title,
                 "prompt": item.action.prompt,
                 "trigger": trigger_to_dict(item.trigger),
                 "workspace": item.workspace,
@@ -74,6 +75,7 @@ def create_schedules_router(
             item = current.update_schedule(schedule_id, **changes)
             return {
                 "schedule_id": item.schedule_id,
+                "title": item.title,
                 "schedule_session_id": item.schedule_session_id,
                 "trigger": trigger_to_dict(item.trigger),
                 "permission_preset": store.permission_preset_for(item.schedule_session_id).value,

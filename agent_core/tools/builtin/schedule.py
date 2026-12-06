@@ -1,14 +1,18 @@
 from uuid import uuid4
 
 from ..base import JSONValue, Tool, ToolDefinition
+from ..budget import output_fits
 from ..context import ToolExecutionContext
 from ...execution.authority import ExecutionAuthority, ExecutionScope
 from ...permissions import PermissionPreset
 from ...scheduler import (
+    MAX_SCHEDULE_TITLE_CHARS,
+    Schedule,
     SchedulerService,
     parse_end_at_input,
     parse_schedule_id_input,
     parse_schedule_prompt_input,
+    parse_schedule_title_input,
     parse_schedule_update_input,
     parse_trigger_input,
     trigger_to_dict,
@@ -105,6 +109,19 @@ def _date_time_schema(description: str) -> dict[str, object]:
     }
 
 
+def _schedule_metadata(schedule: Schedule, store: JsonlSessionStore) -> dict[str, JSONValue]:
+    return {
+        "schedule_id": schedule.schedule_id,
+        "title": schedule.title,
+        "trigger": trigger_to_dict(schedule.trigger),
+        "workspace": schedule.workspace,
+        "permission_preset": store.permission_preset_for(schedule.schedule_session_id).value,
+        "enabled": schedule.enabled,
+        "end_at": schedule.end_at.isoformat() if schedule.end_at else None,
+        "next_run_at": schedule.next_run_at.isoformat() if schedule.next_run_at else None,
+    }
+
+
 class ScheduledTaskTool(Tool):
     name = "scheduled_task"
 
@@ -131,10 +148,17 @@ class ScheduledTaskTool(Tool):
                 "Unattended runs cannot grant interactive approvals."
             ),
         }
+        title_schema = {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": MAX_SCHEDULE_TITLE_CHARS,
+            "description": "A short, descriptive task title for identifying the plan in lists.",
+        }
         schedule_schema = {
             "type": "object",
             "description": "Required only for create. The complete new plan.",
             "properties": {
+                "title": title_schema,
                 "prompt": {
                     "type": "string",
                     "description": "What Nosis should do when the time arrives.",
@@ -148,7 +172,7 @@ class ScheduledTaskTool(Tool):
                     "description": permission_schema["description"] + " If omitted, inherits the caller session's current permission preset.",
                 },
             },
-            "required": ["prompt", "trigger"],
+            "required": ["title", "prompt", "trigger"],
             "additionalProperties": False,
         }
         changes_schema = {
@@ -156,6 +180,7 @@ class ScheduledTaskTool(Tool):
             "description": "Required only for update. Supply at least one field; omitted fields stay unchanged.",
             "minProperties": 1,
             "properties": {
+                "title": title_schema,
                 "prompt": {"type": "string"},
                 "trigger": _trigger_schema(),
                 "enabled": {
@@ -173,21 +198,38 @@ class ScheduledTaskTool(Tool):
             self.name,
             "Manage durable reminders and scheduled Agent tasks. "
             "Create requires schedule; update requires schedule_id and changes, "
-            "preserving the session and run history; list takes only action; "
+            "preserving the session and run history. List returns titles and the first 100 "
+            "prompt characters, with pagination (20 items by default, at most 50). "
+            "By default it includes only plans with further scheduling or queued/running work; "
+            "set include_inactive=true to include paused and finished plans. "
+            "Use get with schedule_id to read the complete definition before editing its prompt; "
             "delete requires schedule_id and permanently removes the plan.",
             {
                 "type": "object",
                 "properties": {
                     "action": {
                         "type": "string",
-                        "enum": ["create", "update", "list", "delete"],
+                        "enum": ["create", "update", "list", "get", "delete"],
                     },
                     "schedule": schedule_schema,
                     "schedule_id": {
                         "type": "string",
-                        "description": "Required only for update or delete.",
+                        "description": "Required only for get, update or delete.",
                     },
                     "changes": changes_schema,
+                    "include_inactive": {
+                        "type": "boolean",
+                        "default": False,
+                        "description": "List only. Include paused, finished and expired plans.",
+                    },
+                    "limit": {
+                        "type": "integer", "minimum": 1, "maximum": 50, "default": 20,
+                        "description": "List only. Maximum items to return in this page.",
+                    },
+                    "offset": {
+                        "type": "integer", "minimum": 0, "default": 0,
+                        "description": "List only. Use next_offset from the previous page to continue.",
+                    },
                 },
                 "required": ["action"],
                 "additionalProperties": False,
@@ -201,14 +243,26 @@ class ScheduledTaskTool(Tool):
         if action == "update":
             return self._update(arguments, context)
         if action == "list":
-            _reject_unknown_arguments(arguments, {"action"})
-            return self._list(context)
+            _reject_unknown_arguments(arguments, {"action", "include_inactive", "limit", "offset"})
+            return self._list(arguments, context)
+        if action == "get":
+            _reject_unknown_arguments(arguments, {"action", "schedule_id"})
+            schedule = _service(context).get_schedule(
+                parse_schedule_id_input(arguments.get("schedule_id"))
+            )
+            return {
+                **_schedule_metadata(schedule, JsonlSessionStore(context.sessions_directory)),
+                "prompt": schedule.action.prompt,
+                "origin_session_id": schedule.origin_session_id,
+                "schedule_session_id": schedule.schedule_session_id,
+                "created_at": schedule.created_at.isoformat(),
+            }
         if action == "delete":
             _reject_unknown_arguments(arguments, {"action", "schedule_id"})
             schedule_id = parse_schedule_id_input(arguments.get("schedule_id"))
             _service(context).delete_schedule(schedule_id)
             return {"schedule_id": schedule_id, "deleted": True}
-        raise ValueError("action must be create, update, list, or delete")
+        raise ValueError("action must be create, update, list, get, or delete")
 
     def _create(self, arguments: dict[str, JSONValue], context: ToolExecutionContext):
         _reject_unknown_arguments(arguments, {"action", "schedule"})
@@ -216,8 +270,9 @@ class ScheduledTaskTool(Tool):
         if not isinstance(data, dict):
             raise ValueError("schedule must be an object")
         _reject_unknown_arguments(
-            data, {"prompt", "trigger", "end_at", "permission_preset"}
+            data, {"title", "prompt", "trigger", "end_at", "permission_preset"}
         )
+        title = parse_schedule_title_input(data.get("title"))
         prompt = parse_schedule_prompt_input(data.get("prompt"))
         trigger = parse_trigger_input(data.get("trigger"))
         end_at = parse_end_at_input(data.get("end_at"))
@@ -236,6 +291,7 @@ class ScheduledTaskTool(Tool):
         if provider is not None:
             store.set_provider(schedule_session_id, provider, context.workspace.path)
         schedule = _service(context).create_schedule(
+            title=title,
             trigger=trigger,
             prompt=prompt,
             workspace=str(context.workspace.path),
@@ -245,6 +301,7 @@ class ScheduledTaskTool(Tool):
         )
         return {
             "schedule_id": schedule.schedule_id,
+            "title": schedule.title,
             "schedule_session_id": schedule.schedule_session_id,
             "workspace": schedule.workspace,
             "permission_preset": preset.value,
@@ -268,9 +325,7 @@ class ScheduledTaskTool(Tool):
         if preset is None:
             schedule = service.update_schedule(schedule_id, **parsed)
         else:
-            schedule = next((item for item in service.schedules if item.schedule_id == schedule_id), None)
-            if schedule is None:
-                raise ValueError("scheduled task not found")
+            schedule = service.get_schedule(schedule_id)
             if context.session_permissions is None:
                 raise RuntimeError("session permission control is unavailable")
             # Acquire the Session writer before applying either part of the update.
@@ -280,27 +335,41 @@ class ScheduledTaskTool(Tool):
                 permissions.set_preset(preset)
         store = JsonlSessionStore(context.sessions_directory)
         return {
-            "schedule_id": schedule.schedule_id,
+            **_schedule_metadata(schedule, store),
             "schedule_session_id": schedule.schedule_session_id,
-            "trigger": trigger_to_dict(schedule.trigger),
-            "permission_preset": store.permission_preset_for(schedule.schedule_session_id).value,
-            "enabled": schedule.enabled,
-            "end_at": schedule.end_at.isoformat() if schedule.end_at else None,
-            "next_run_at": schedule.next_run_at.isoformat() if schedule.next_run_at else None,
         }
 
-    def _list(self, context: ToolExecutionContext):
+    def _list(self, arguments: dict[str, JSONValue], context: ToolExecutionContext):
+        include_inactive = arguments.get("include_inactive", False)
+        if not isinstance(include_inactive, bool):
+            raise ValueError("include_inactive must be a boolean")
+        limit = arguments.get("limit", 20)
+        if isinstance(limit, bool) or not isinstance(limit, int) or not 1 <= limit <= 50:
+            raise ValueError("limit must be an integer between 1 and 50")
+        offset = arguments.get("offset", 0)
+        if isinstance(offset, bool) or not isinstance(offset, int) or offset < 0:
+            raise ValueError("offset must be a non-negative integer")
+        schedules = _service(context).list_schedules(include_inactive=include_inactive)
         store = JsonlSessionStore(context.sessions_directory)
-        return [
-            {
-                "schedule_id": s.schedule_id,
-                "prompt": s.action.prompt,
-                "trigger": trigger_to_dict(s.trigger),
-                "workspace": s.workspace,
-                "permission_preset": store.permission_preset_for(s.schedule_session_id).value,
-                "enabled": s.enabled,
-                "end_at": s.end_at.isoformat() if s.end_at else None,
-                "next_run_at": s.next_run_at.isoformat() if s.next_run_at else None,
+        total = len(schedules)
+        page: dict[str, JSONValue] = {
+            "items": [], "total": total,
+            "remaining": max(0, total - offset), "next_offset": None,
+        }
+        items: list[JSONValue] = []
+        for schedule in schedules[offset:offset + limit]:
+            item = {
+                **_schedule_metadata(schedule, store),
+                "prompt_preview": schedule.action.prompt[:100],
             }
-            for s in _service(context).schedules
-        ]
+            end = offset + len(items) + 1
+            candidate = {
+                "items": [*items, item], "total": total,
+                "remaining": total - end,
+                "next_offset": end if end < total else None,
+            }
+            if items and not output_fits(candidate):
+                break
+            items.append(item)
+            page = candidate
+        return page

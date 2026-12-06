@@ -213,6 +213,8 @@ Turn 取消和 JobManager 关闭最多等待 10 秒回收后台任务。任务�
 
 `SchedulerService` 定义 one-shot、interval、cron trigger，以及任务、运行记录、错过执行的处理和 JSONL 持久化。它通过注入的 runner 发起 Agent Turn，但不负责组装应用 Runtime。领导权锁争用时继续轮询；其他文件系统错误会记录异常与调度数据路径，结束调度循环并释放领导权锁。
 
+`scheduled_task` 创建任务时必须提供 `schedule.title`（去除首尾空白后 1–80 字符）、`prompt` 与 `trigger`；`update` 可修改标题。`list` 仅返回标题、prompt 前 100 字符预览与调度元数据，默认包含仍有后续调度或排队、执行中的任务；`include_inactive=true` 可查询暂停、已结束及已到期任务。列表按下次触发时间、创建时间和 ID 排序，支持 `limit`（默认 20，范围 1–50）与 `offset`，返回 `items`、匹配总数 `total`、剩余数量 `remaining` 和 `next_offset`；结果接近工具输出预算时可提前结束当前页。`get` 根据 `schedule_id` 返回完整定义。此接口与持久化格式要求标题字段，不兼容缺少标题的旧任务记录；列表返回值由数组改为分页对象。
+
 相关模块为 `memory.py`、`jobs.py` 和 `scheduler.py`。
 
 ## Workspace Instructions

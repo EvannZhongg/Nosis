@@ -1827,6 +1827,7 @@ class ScheduledTaskPermissionTest(BridgeTestCase):
         created = self.tools.execute(ToolCall("create", "scheduled_task", {
             "action": "create",
             "schedule": {
+                "title": "Scheduled task",
                 "prompt": "scheduled work",
                 "trigger": {"type": "interval", "seconds": 60},
                 "permission_preset": "workspace_access",
@@ -1858,7 +1859,7 @@ class ScheduledTaskPermissionTest(BridgeTestCase):
                 self.assertEqual(stored.journal[-1].event_type, "permission_preset_changed")
                 self.assertEqual(stored.journal[-1].payload["preset"], preset.value)
                 listed = self.tools.execute(ToolCall("list", "scheduled_task", {"action": "list"}))
-                self.assertEqual(listed.output[0]["permission_preset"], preset.value)
+                self.assertEqual(listed.output["items"][0]["permission_preset"], preset.value)
 
                 observed = []
                 def run_turn(worker, *args, **kwargs):
@@ -1941,7 +1942,7 @@ class ScheduledTurnTest(unittest.TestCase):
             scheduler = SchedulerService(root / "schedule.jsonl")
             schedule = Schedule(
                 "schedule", OneShotTrigger(datetime.now(timezone.utc)),
-                AgentTurnAction("scheduled prompt"), str(root), "origin", "scheduled-session",
+                AgentTurnAction("scheduled prompt"), str(root), "origin", "scheduled-session", title="Scheduled task",
             )
             store = JsonlSessionStore(root / "sessions")
             store.bind_workspace(schedule.schedule_session_id, root)
@@ -2033,7 +2034,7 @@ class ScheduledTurnTest(unittest.TestCase):
                         AgentTurnAction(f"scheduled prompt {preset.value}"),
                         str(root),
                         "origin",
-                        f"scheduled-session-{preset.value}",
+                        f"scheduled-session-{preset.value}", title="Scheduled task",
                     )
                     store.bind_workspace(schedule.schedule_session_id, root)
                     store.set_permission_preset(schedule.schedule_session_id, preset, root)

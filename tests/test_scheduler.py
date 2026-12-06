@@ -26,6 +26,7 @@ class SchedulerServiceTest(unittest.TestCase):
     def test_parse_schedule_update_input_validates_the_complete_payload(self) -> None:
         changes = parse_schedule_update_input(
             {
+                "title": "  New title  ",
                 "prompt": "  updated prompt  ",
                 "trigger": {"type": "interval", "seconds": 60},
                 "enabled": False,
@@ -33,6 +34,7 @@ class SchedulerServiceTest(unittest.TestCase):
             }
         )
 
+        self.assertEqual(changes["title"], "New title")
         self.assertEqual(changes["prompt"], "updated prompt")
         self.assertEqual(changes["trigger"], IntervalTrigger(60))
         self.assertIs(changes["enabled"], False)
@@ -49,6 +51,7 @@ class SchedulerServiceTest(unittest.TestCase):
         with tempfile.TemporaryDirectory() as directory:
             service = SchedulerService(Path(directory) / "schedule.jsonl")
             schedule = service.create_schedule(
+                title="Scheduled task",
                 trigger=IntervalTrigger(60),
                 prompt="scheduled prompt",
                 workspace=directory,
@@ -59,10 +62,87 @@ class SchedulerServiceTest(unittest.TestCase):
             with self.assertRaises(TypeError):
                 service.update_schedule(schedule.schedule_id, unknown=True)
 
+    def test_title_persists_and_updates_without_rescheduling(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "schedule.jsonl"
+            service = SchedulerService(path)
+            schedule = service.create_schedule(
+                title="  Daily check  ", trigger=IntervalTrigger(60), prompt="full prompt",
+                workspace=directory, origin_session_id="origin", schedule_session_id="scheduled-session",
+            )
+            self.assertEqual(SchedulerService(path).get_schedule(schedule.schedule_id).title, "Daily check")
+            updated = service.update_schedule(schedule.schedule_id, title="  Renamed  ")
+            self.assertEqual(updated.title, "Renamed")
+            self.assertEqual(updated.next_run_at, schedule.next_run_at)
+            self.assertEqual(updated.schedule_session_id, schedule.schedule_session_id)
+            self.assertEqual(updated.action.prompt, schedule.action.prompt)
+            for title in (None, 1, True, "", "  ", "x" * 81):
+                with self.subTest(title=title), self.assertRaisesRegex(ValueError, "title must be"):
+                    service.update_schedule(schedule.schedule_id, title=title)
+            self.assertEqual(SchedulerService(path).get_schedule(schedule.schedule_id).title, "Renamed")
+
+    def test_list_filters_inactive_plans_but_keeps_queued_and_running_work(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "schedule.jsonl"
+            completions = []
+            starts = []
+            def runner(schedule, run, started):
+                completion = Future()
+                completions.append(completion)
+                starts.append(started)
+                return completion
+            service = SchedulerService(path, runner=runner)
+            now = datetime.now(timezone.utc)
+            ids = {}
+            for title, trigger, end_at in (
+                ("upcoming", IntervalTrigger(60), None),
+                ("paused", IntervalTrigger(60), None),
+                ("exhausted", IntervalTrigger(60), now),
+                ("expired", IntervalTrigger(60, now - timedelta(days=2)), now - timedelta(days=1)),
+                ("once", OneShotTrigger(now), None),
+            ):
+                schedule = service.create_schedule(
+                    title=title, trigger=trigger, end_at=end_at, prompt="work",
+                    workspace=directory, origin_session_id="origin", schedule_session_id=title,
+                )
+                ids[title] = schedule.schedule_id
+            service.update_schedule(ids["paused"], enabled=False)
+            self.assertEqual({s.title for s in service.list_schedules()}, {"upcoming", "once"})
+            self.assertEqual(len(service.list_schedules(include_inactive=True)), 5)
+            service.poll_once(now + timedelta(milliseconds=10))
+            self.assertFalse(service.get_schedule(ids["once"]).enabled)
+            self.assertEqual(service.runs[0].status, "queued")
+            # A reader in another process must observe active work from the Journal.
+            reader = SchedulerService(path)
+            self.assertEqual({s.title for s in reader.list_schedules()}, {"upcoming", "once"})
+            starts[0]()
+            self.assertEqual(reader.runs[0].status, "running")
+            self.assertEqual({s.title for s in reader.list_schedules()}, {"upcoming", "once"})
+            completions[0].set_result(None)
+            self.assertEqual({s.title for s in reader.list_schedules()}, {"upcoming"})
+            self.assertEqual(reader.get_schedule(ids["once"]).action.prompt, "work")
+            self.assertEqual(len(reader.list_schedules(include_inactive=True)), 5)
+
+    def test_list_uses_a_deterministic_order_for_tied_times(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            service = SchedulerService(Path(directory) / "schedule.jsonl")
+            at = datetime(2099, 1, 1, tzinfo=timezone.utc)
+            ids = []
+            for index in range(3):
+                schedule = service.create_schedule(
+                    title=f"Task {index}", trigger=OneShotTrigger(at), prompt="work",
+                    workspace=directory, origin_session_id="origin", schedule_session_id=str(index),
+                )
+                schedule.created_at = at - timedelta(days=1)
+                service._append({"op": "update", "schedule": _schedule_to_dict(schedule)})
+                ids.append(schedule.schedule_id)
+            self.assertEqual([s.schedule_id for s in service.list_schedules()], sorted(ids))
+
     def test_update_normalizes_prompt_and_rejects_invalid_values(self) -> None:
         with tempfile.TemporaryDirectory() as directory:
             service = SchedulerService(Path(directory) / "schedule.jsonl")
             schedule = service.create_schedule(
+                title="Scheduled task",
                 trigger=IntervalTrigger(60),
                 prompt="scheduled prompt",
                 workspace=directory,
@@ -86,6 +166,7 @@ class SchedulerServiceTest(unittest.TestCase):
             service = SchedulerService(Path(directory) / "schedule.jsonl")
 
             schedule = service.create_schedule(
+                title="Scheduled task",
                 trigger=IntervalTrigger(60),
                 prompt="  scheduled prompt  ",
                 workspace=directory,
@@ -95,6 +176,7 @@ class SchedulerServiceTest(unittest.TestCase):
             self.assertEqual(schedule.action.prompt, "scheduled prompt")
             with self.assertRaisesRegex(ValueError, "prompt must be"):
                 service.create_schedule(
+                    title="Scheduled task",
                     trigger=IntervalTrigger(60),
                     prompt=" ",
                     workspace=directory,
@@ -116,6 +198,7 @@ class SchedulerServiceTest(unittest.TestCase):
             start = datetime(2099, 1, 1, tzinfo=timezone.utc)
             for seconds in (30, 90, 90 * 60):
                 schedule = service.create_schedule(
+                    title="Scheduled task",
                     trigger=IntervalTrigger(seconds, start),
                     prompt="scheduled prompt",
                     workspace=directory,
@@ -128,6 +211,7 @@ class SchedulerServiceTest(unittest.TestCase):
         with tempfile.TemporaryDirectory() as directory:
             service = SchedulerService(Path(directory) / "schedule.jsonl")
             schedule = Schedule(
+                title="Scheduled task",
                 schedule_id="cron",
                 trigger=CronTrigger("*/7 * * * *", "UTC"),
                 action=AgentTurnAction("scheduled prompt"),
@@ -170,6 +254,7 @@ class SchedulerServiceTest(unittest.TestCase):
             )
             start = datetime(2099, 1, 1, tzinfo=timezone.utc)
             schedule = service.create_schedule(
+                title="Scheduled task",
                 trigger=IntervalTrigger(1, start),
                 prompt="scheduled prompt",
                 workspace=directory,
@@ -189,6 +274,7 @@ class SchedulerServiceTest(unittest.TestCase):
         with tempfile.TemporaryDirectory() as directory:
             service = SchedulerService(Path(directory) / "schedule.jsonl")
             schedule = Schedule(
+                title="Scheduled task",
                 schedule_id="cron",
                 trigger=CronTrigger("0 9 * * *", "Asia/Shanghai"),
                 action=AgentTurnAction("scheduled prompt"),
@@ -209,6 +295,7 @@ class SchedulerServiceTest(unittest.TestCase):
             service = SchedulerService(Path(directory) / "schedule.jsonl")
             now = datetime.now(timezone.utc)
             service.create_schedule(
+                title="Scheduled task",
                 trigger=OneShotTrigger(now),
                 prompt="scheduled prompt",
                 workspace=directory,
@@ -235,6 +322,7 @@ class SchedulerServiceTest(unittest.TestCase):
             first = SchedulerService(path, runner=runner)
             for prompt in ("queued", "started"):
                 first.create_schedule(
+                    title="Scheduled task",
                     trigger=OneShotTrigger(now), prompt=prompt, workspace=directory,
                     origin_session_id="origin", schedule_session_id=prompt,
                 )
@@ -278,6 +366,7 @@ class SchedulerServiceTest(unittest.TestCase):
             now = datetime.now(timezone.utc)
 
             second.create_schedule(
+                title="Scheduled task",
                 trigger=OneShotTrigger(now),
                 prompt="scheduled prompt",
                 workspace=directory,
