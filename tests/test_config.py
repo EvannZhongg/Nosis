@@ -986,7 +986,7 @@ class ToolSettingsTest(unittest.TestCase):
         self.assertEqual(self.path.read_bytes(), before)
 
     def test_resolves_only_the_selected_provider_key(self) -> None:
-        for provider in ("exa", "deepseek"):
+        for provider in ("exa", "deepseek", "keenable"):
             with self.subTest(provider=provider), patch.dict(os.environ, {"SEARCH_KEY": "secret"}):
                 self.document["web_search"]["provider"] = provider
                 self.document["web_search"]["providers"][provider]["key"] = "${SEARCH_KEY}"
