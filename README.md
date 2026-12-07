@@ -41,19 +41,23 @@ cd Nosis
 npm ci
 npm run build
 cargo build --release --locked --manifest-path nosis-sandbox/Cargo.toml
-uv sync --locked --no-dev --extra server
+python scripts/install.py --server
 ```
 
 The commands above install HTTP / WebSocket support. For the TUI or IM without HTTP, install only the runtime dependencies:
 
 ```bash
-uv sync --locked --no-dev
+python scripts/install.py
 ```
+
+The installer runs `uv sync --locked --no-dev` to create the project `.venv` from `uv.lock` (`--server` also installs the server extra), then automatically registers global `nosis`, `nosis-server`, and `nosis-bridge` commands pointing to that environment and sets up the command directory on PATH. Reopen your terminal if prompted on first setup. No environment activation or dependency sync is needed at launch. Python source changes take effect after pulling; rerun the installer when dependencies change, and rebuild the frontend and native helper when their sources change. The global commands depend on this checkout and its `.venv`; reinstall after moving the checkout.
+
+If Nosis was previously installed with `uv tool install`, run `uv tool uninstall nosis-agent` before following these installation steps.
 
 Start the TUI once in the current directory:
 
 ```bash
-uv run --no-sync nosis
+nosis
 ```
 
 The first launch initializes `~/.nosis/`. After quitting the TUI, create `~/.nosis/.env` and fill in the environment variables required by the default provider, for example:
@@ -65,13 +69,13 @@ OPENAI_KEY=your-api-key
 Then restart the TUI:
 
 ```bash
-uv run --no-sync nosis
+nosis
 ```
 
 Or start the shared GUI / IM server:
 
 ```bash
-uv run --no-sync nosis-server
+nosis-server
 ```
 
 The GUI listens on <http://127.0.0.1:8737> by default.
@@ -119,11 +123,11 @@ Python tests use a mock provider and need no real API key:
 npm ci
 npm run build
 cargo build --release --locked --manifest-path nosis-sandbox/Cargo.toml
-uv sync --locked --extra server
+python scripts/install.py --server --dev
 uv run --no-sync python -m pytest --durations=20
 ```
 
-`uv sync` creates the project `.venv` and installs the `dev` dependency group by default, including pytest and package build tools. `--no-dev` installs only application dependencies. Use `uv run --no-sync` with either environment to preserve the selected extras. Release wheels contain the matching `nosis-sandbox` executable for Windows, macOS, or Linux; source checkouts build it with Cargo.
+The installer's `--dev` option keeps the default `uv sync` development dependency group, including pytest and package build tools; global commands and tests share the project `.venv`. Run tests with `uv run --no-sync` to preserve the selected extras. To sync development dependencies without registering global commands, use `uv sync --locked --extra server`. Release wheels contain the matching `nosis-sandbox` executable for Windows, macOS, or Linux; source checkouts build it with Cargo.
 
 Pytest distributes test classes across four isolated worker processes. Use `-n 0` for a serial run or `-n 2` on smaller machines. The full suite includes package installation and real local MCP/sandbox processes; `--ignore=tests/test_bridge_client.py` omits the package installation check during iteration. The standalone plugin testkit has its own command in [docs/plugin-interop.md](docs/plugin-interop.md).
 

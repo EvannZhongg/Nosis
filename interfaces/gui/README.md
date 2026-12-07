@@ -4,20 +4,19 @@
 
 `nosis-server` 通过 `interfaces/application_host.py` 管理同一宿主内并列运行的 HTTP 与 IM 适配器，两者共享活动 Session 和 Bridge。单实例由配置目录级进程锁保护，重复启动明确报错，不通过 HTTP 识别已有实例。
 
-HTTP 依赖是可选依赖。使用项目环境启动前先安装 server extra：
+HTTP 依赖是可选依赖。从仓库根目录安装带 server extra 的全局命令：
 
 ```bash
-uv sync --locked --no-dev --extra server
-# 或：python -m pip install -e ".[server]"
+python scripts/install.py --server
 ```
 
-其中包含 Uvicorn 的 WebSocket 后端，Windows 上还包含用于通过 Explorer 打开 Workspace 文件夹的 `pywin32`；三个平台使用相同命令。若缺少 WebSocket 后端，HTTP 适配器会提示安装命令，IM 继续运行。
+安装脚本按锁文件同步项目 `.venv`，再注册指向该环境的全局入口；首次设置 PATH 后按提示重开终端。其中包含 Uvicorn 的 WebSocket 后端，Windows 上还包含用于通过 Explorer 打开 Workspace 文件夹的 `pywin32`；三个平台使用相同命令。若缺少 WebSocket 后端，HTTP 适配器会提示安装命令，IM 继续运行。
 
 ## 启动
 
 ```bash
-uv run --no-sync nosis-server
-uv run --no-sync nosis-server --workspace ~/projects/my-project
+nosis-server
+nosis-server --workspace ~/projects/my-project
 ```
 
 默认监听 <http://127.0.0.1:8737>。`interfaces/application_host.py` 初始化 `~/.nosis/`、默认 Workspace、Session Store 和 Settings Store，然后并行启动 HTTP 与 IM 适配器。`--no-http` 不启动此适配器，也不加载 HTTP 依赖。

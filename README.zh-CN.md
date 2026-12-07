@@ -41,19 +41,23 @@ cd Nosis
 npm ci
 npm run build
 cargo build --release --locked --manifest-path nosis-sandbox/Cargo.toml
-uv sync --locked --no-dev --extra server
+python scripts/install.py --server
 ```
 
 以上命令包含 HTTP / WebSocket 支持。仅使用 TUI 或不带 HTTP 的 IM 时，只安装运行依赖：
 
 ```bash
-uv sync --locked --no-dev
+python scripts/install.py
 ```
+
+安装脚本通过 `uv sync --locked --no-dev` 按 `uv.lock` 创建项目 `.venv`（`--server` 同时安装 server extra），再自动注册指向该环境的全局 `nosis`、`nosis-server` 和 `nosis-bridge` 命令，并设置命令目录的 PATH；首次设置后按提示重开终端。无需激活环境，也无需在启动时同步依赖。拉取后的 Python 源码修改直接生效；依赖变化后重新执行安装脚本，前端与原生 helper 修改后重新构建。全局入口依赖此源码目录和 `.venv`，移动目录后需重新安装。
+
+若之前通过 `uv tool install` 安装过 Nosis，先运行 `uv tool uninstall nosis-agent`，再执行上述安装步骤。
 
 先在当前目录启动一次 TUI：
 
 ```bash
-uv run --no-sync nosis
+nosis
 ```
 
 首次启动会初始化 `~/.nosis/`。退出 TUI 后，创建 `~/.nosis/.env` 并填入默认 Provider 所需的环境变量，例如：
@@ -65,13 +69,13 @@ OPENAI_KEY=your-api-key
 配置完成后重新启动 TUI：
 
 ```bash
-uv run --no-sync nosis
+nosis
 ```
 
 或启动 GUI / IM 共享服务：
 
 ```bash
-uv run --no-sync nosis-server
+nosis-server
 ```
 
 GUI 默认监听 <http://127.0.0.1:8737>。
@@ -118,11 +122,11 @@ Python 测试使用 Mock Provider，不需要真实 API Key：
 npm ci
 npm run build
 cargo build --release --locked --manifest-path nosis-sandbox/Cargo.toml
-uv sync --locked --extra server
+python scripts/install.py --server --dev
 uv run --no-sync python -m pytest --durations=20
 ```
 
-`uv sync` 创建项目 `.venv`，默认安装包含 pytest 与打包工具的 `dev` 依赖组；`--no-dev` 只安装应用依赖。两种环境均通过 `uv run --no-sync` 运行，以保留已选择的 extra。平台 wheel 已包含对应的 `nosis-sandbox` 可执行文件，源码环境通过 Cargo 构建。
+安装脚本的 `--dev` 选项保留 `uv sync` 默认安装的 `dev` 依赖组，包含 pytest 与打包工具；全局命令与测试共用项目 `.venv`。测试使用 `uv run --no-sync`，以保留已选择的 extra。只同步开发依赖而不注册全局命令时，可使用 `uv sync --locked --extra server`。平台 wheel 已包含对应的 `nosis-sandbox` 可执行文件，源码环境通过 Cargo 构建。
 
 Pytest 默认用 4 个独立进程按测试类并行运行；串行调试使用 `-n 0`，资源较少时使用 `-n 2`。完整测试包含安装包验证及真实本地 MCP/沙箱进程；日常迭代可用 `--ignore=tests/test_bridge_client.py` 跳过安装包验证。独立插件测试包的运行方式见 [docs/plugin-interop.md](docs/plugin-interop.md)。
 
