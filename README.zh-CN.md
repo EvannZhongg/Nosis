@@ -33,26 +33,27 @@ GUI ── HTTP / WebSocket ──────┼── Bridge ── agent_runt
 
 ## 快速开始
 
-环境要求：Python >= 3.11、Node.js >= 22 和 [uv](https://docs.astral.sh/uv/)。
+环境要求：Python >= 3.11、Node.js >= 22、[uv](https://docs.astral.sh/uv/)，从源码安装还需要 Rust stable。Linux 工作区执行还需要 bubblewrap（Debian / Ubuntu 可用 `sudo apt-get install bubblewrap` 安装）并启用非特权 user namespace；Windows Shell 需要 PowerShell 7；macOS 使用系统 sandbox-exec。
 
 ```bash
 git clone https://github.com/EvannZhongg/Nosis.git
 cd Nosis
-npm install
+npm ci
 npm run build
-uv tool install --editable ".[server]"
+cargo build --release --locked --manifest-path nosis-sandbox/Cargo.toml
+uv sync --locked --no-dev --extra server
 ```
 
-需要通过项目环境使用 GUI 的 HTTP / WebSocket 接入时，安装 server extra：
+以上命令包含 HTTP / WebSocket 支持。仅使用 TUI 或不带 HTTP 的 IM 时，只安装运行依赖：
 
 ```bash
-uv sync --extra server
+uv sync --locked --no-dev
 ```
 
 先在当前目录启动一次 TUI：
 
 ```bash
-nosis
+uv run --no-sync nosis
 ```
 
 首次启动会初始化 `~/.nosis/`。退出 TUI 后，创建 `~/.nosis/.env` 并填入默认 Provider 所需的环境变量，例如：
@@ -64,13 +65,13 @@ OPENAI_KEY=your-api-key
 配置完成后重新启动 TUI：
 
 ```bash
-nosis
+uv run --no-sync nosis
 ```
 
 或启动 GUI / IM 共享服务：
 
 ```bash
-nosis-server
+uv run --no-sync nosis-server
 ```
 
 GUI 默认监听 <http://127.0.0.1:8737>。
@@ -114,15 +115,14 @@ GUI 默认监听 <http://127.0.0.1:8737>。
 Python 测试使用 Mock Provider，不需要真实 API Key：
 
 ```bash
-python -m venv .venv
-source .venv/bin/activate
-rustup toolchain install stable
-cargo build --release --manifest-path nosis-sandbox/Cargo.toml
-python -m pip install -e ".[server,test]"
-python -m pytest --durations=20
+npm ci
+npm run build
+cargo build --release --locked --manifest-path nosis-sandbox/Cargo.toml
+uv sync --locked --extra server
+uv run --no-sync python -m pytest --durations=20
 ```
 
-在 Windows 上改用 `.venv\Scripts\Activate.ps1` 激活环境。从源码安装需要 Rust stable 工具链；平台 wheel 已包含对应的 `nosis-sandbox` 可执行文件。
+`uv sync` 创建项目 `.venv`，默认安装包含 pytest 与打包工具的 `dev` 依赖组；`--no-dev` 只安装应用依赖。两种环境均通过 `uv run --no-sync` 运行，以保留已选择的 extra。平台 wheel 已包含对应的 `nosis-sandbox` 可执行文件，源码环境通过 Cargo 构建。
 
 Pytest 默认用 4 个独立进程按测试类并行运行；串行调试使用 `-n 0`，资源较少时使用 `-n 2`。完整测试包含安装包验证及真实本地 MCP/沙箱进程；日常迭代可用 `--ignore=tests/test_bridge_client.py` 跳过安装包验证。独立插件测试包的运行方式见 [docs/plugin-interop.md](docs/plugin-interop.md)。
 
@@ -138,7 +138,7 @@ npm test
 
 Linux 沙箱集成测试需要可用的 bubblewrap 和 user namespace；未满足运行条件时测试会明确 skip。
 
-运行 `cargo test --manifest-path nosis-sandbox/Cargo.toml` 检查原生 helper 协议及沙箱权限。`build-platform-wheels` 工作流覆盖 Windows x64、macOS 11+（Apple Silicon）与 Linux（glibc 2.28+）x86-64 / aarch64。每个 `py3-none-<platform>` wheel 支持 Python 3.11+，包含原生 helper 以及构建后的 TUI、GUI 和 IM 资源，并在安装后实际执行 helper 验证打包与协议。
+运行 `cargo test --locked --manifest-path nosis-sandbox/Cargo.toml` 检查原生 helper 协议及沙箱权限。`Cargo.lock` 锁定原生依赖；Windows 专属沙箱库仅在对应平台编译，其他平台的 `tempfile` 仅用于测试。`build-platform-wheels` 工作流覆盖 Windows x64、macOS 11+（Apple Silicon）与 Linux（glibc 2.28+）x86-64 / aarch64。每个 `py3-none-<platform>` wheel 支持 Python 3.11+，包含原生 helper 以及构建后的 TUI、GUI 和 IM 资源，并在安装后实际执行 helper 验证打包与协议。
 
 内部 helper 协议先输出一行 JSON `protocol_version` 问候，再接收一条以换行结束的 JSON 请求，最后返回一条携带相同版本号的 JSON 结果。Python 在发送命令前校验问候；helper 在解析执行字段或初始化沙箱前校验请求版本。修改契约时，需同步更新并递增 `agent_core/execution/process.py` 的 `HELPER_PROTOCOL_VERSION`、`nosis-sandbox/src/main.rs` 的 `PROTOCOL_VERSION` 与 `tests/smoke_wheel.py` 中的请求。请求之后 stdin 是取消通道：任一字节或 EOF 都会取消命令，需保持打开直到执行结束。
 

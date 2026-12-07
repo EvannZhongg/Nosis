@@ -7,7 +7,7 @@
 HTTP 依赖是可选依赖。使用项目环境启动前先安装 server extra：
 
 ```bash
-uv sync --extra server
+uv sync --locked --no-dev --extra server
 # 或：python -m pip install -e ".[server]"
 ```
 
@@ -16,8 +16,8 @@ uv sync --extra server
 ## 启动
 
 ```bash
-nosis-server
-nosis-server --workspace ~/projects/my-project
+uv run --no-sync nosis-server
+uv run --no-sync nosis-server --workspace ~/projects/my-project
 ```
 
 默认监听 <http://127.0.0.1:8737>。`interfaces/application_host.py` 初始化 `~/.nosis/`、默认 Workspace、Session Store 和 Settings Store，然后并行启动 HTTP 与 IM 适配器。`--no-http` 不启动此适配器，也不加载 HTTP 依赖。
