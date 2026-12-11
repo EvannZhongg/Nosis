@@ -2,7 +2,7 @@
 
 from enum import StrEnum
 from threading import Lock
-from typing import TYPE_CHECKING, Callable
+from typing import TYPE_CHECKING
 
 from .approval import approval_description
 from .execution.authority import (
@@ -44,11 +44,9 @@ class PermissionController:
         self,
         session: "Session",
         approval_policy: "ToolPolicy",
-        persist_preset: Callable[[PermissionPreset], None] | None = None,
     ) -> None:
         self._session = session
         self._approval_policy = approval_policy
-        self._persist_preset = persist_preset
         self._lock = Lock()
 
     @property
@@ -65,8 +63,6 @@ class PermissionController:
             if preset is self._session.permission_preset:
                 return
             self._session.set_permission_preset(preset)
-            if self._persist_preset is not None:
-                self._persist_preset(preset)
 
     def authorize(
         self,

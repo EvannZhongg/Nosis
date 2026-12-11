@@ -15,6 +15,7 @@ from agent_runtime.config import (
     load_tool_settings,
     configured_role_names,
     default_config_directory,
+    environment_reference,
     initialize_config_directory,
     load_config,
     load_default_permission_preset,
@@ -30,6 +31,14 @@ from agent_runtime.plugins import PluginManager
 
 
 class ConfigTest(unittest.TestCase):
+    def test_environment_references_require_an_exact_variable_name(self) -> None:
+        for name in ("A", "_SECRET_1", "A_B9"):
+            with self.subTest(name=name):
+                self.assertEqual(environment_reference(f"${{{name}}}"), name)
+        for value in (None, 1, "inline", "${}", "${bad name}", "${1SECRET}", "${A-B}", "${A}${B}", "prefix${A}"):
+            with self.subTest(value=value):
+                self.assertIsNone(environment_reference(value))
+
     def test_loads_default_permission_presets(self) -> None:
         with tempfile.TemporaryDirectory() as directory:
             path = Path(directory) / "agent_config.json"
@@ -743,6 +752,20 @@ class ConfigTest(unittest.TestCase):
                 ),
             )
 
+    def test_only_exact_key_environment_references_are_resolved(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "config.json"
+            for key in ("${}", "${bad name}", "${1SECRET}", "${A-B}", "${A}${B}", "prefix${A}", "${_SECRET_1}"):
+                with self.subTest(key=key), patch.dict(os.environ, {
+                    "bad name": "wrong", "1SECRET": "wrong", "A-B": "wrong",
+                    "A}${B": "wrong", "A": "wrong", "_SECRET_1": "resolved",
+                }):
+                    path.write_text(json.dumps({
+                        "main_agent": {"provider": "test"},
+                        "providers": {"test": {"model": "openai/test-model", "key": key}},
+                    }), encoding="utf-8")
+                    self.assertEqual(load_config(path).key, "resolved" if key == "${_SECRET_1}" else key)
+
     def test_rejects_boolean_provider_context_limit(self) -> None:
         with tempfile.TemporaryDirectory() as directory:
             path = Path(directory) / "config.json"
@@ -1021,7 +1044,6 @@ class ToolSettingsTest(unittest.TestCase):
             {"web_search": {"provider": "exa", "providers": {"unknown": {}}}},
             {"web_search": {"provider": "exa", "providers": {"exa": []}}},
             {"web_search": {"provider": "exa", "providers": {"exa": {"key": True}}}},
-            {"web_search": {"provider": "exa", "providers": {"exa": {"key": "${}"}}}},
         ):
             with self.subTest(document=document), self.assertRaises(ValueError):
                 self.document = (
@@ -1077,11 +1099,23 @@ class ToolSettingsTest(unittest.TestCase):
             {"provider": "deepseek", "providers": []},
             {"provider": "deepseek", "providers": {"exa": {}}},
             {"provider": "deepseek", "providers": {"deepseek": {"key": True}}},
-            {"provider": "deepseek", "providers": {"deepseek": {"key": "${}"}}},
         ):
             with self.subTest(value=value), self.assertRaisesRegex(ValueError, "web_fetch"):
                 self.document["web_fetch"] = value
                 self.load()
+
+    def test_only_exact_tool_key_environment_references_are_resolved(self) -> None:
+        for tool, provider in (("web_search", "exa"), ("web_fetch", "deepseek")):
+            for key in ("${}", "${bad name}", "${1SECRET}", "${A-B}", "${A}${B}", "prefix${A}", "${_SECRET_1}"):
+                with self.subTest(tool=tool, key=key), patch.dict(os.environ, {
+                    "bad name": "wrong", "1SECRET": "wrong", "A-B": "wrong",
+                    "A}${B": "wrong", "A": "wrong", "_SECRET_1": "resolved",
+                }):
+                    self.document[tool]["provider"] = provider
+                    self.document[tool]["providers"][provider]["key"] = key
+                    self.load()
+                    settings = getattr(load_tool_settings(self.path), tool)
+                    self.assertEqual(settings.api_key, "resolved" if key == "${_SECRET_1}" else key)
 
     def test_requires_both_tool_sections(self) -> None:
         for missing in ("web_search", "web_fetch"):

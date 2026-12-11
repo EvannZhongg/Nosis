@@ -372,16 +372,11 @@ class ContextManager:
         anchors: Iterable[UserAnchor],
     ) -> list[Message]:
         active_turn_id = self._session.current_turn_id
-        messages: list[Message] = []
-        for anchor in anchors:
-            if anchor.turn_id != active_turn_id:
-                continue
-            message = self._session.items[anchor.item_index]
-            turn_context = _turn_context_message(message)
-            if turn_context is not None:
-                messages.append(turn_context)
-            messages.append(message)
-        return messages
+        return _with_turn_context(
+            self._session.items[anchor.item_index]
+            for anchor in anchors
+            if anchor.turn_id == active_turn_id
+        )
 
     def _archivable_units(self) -> tuple[ContextUnit, ...]:
         """Return complete context units before the retained tail."""
@@ -404,14 +399,18 @@ class ContextManager:
                 start_index=archive_start,
             )
         )
-        result: list[Message] = []
-        for item in visible:
-            if item.is_user_authored:
-                turn_context = _turn_context_message(item)
-                if turn_context is not None:
-                    result.append(turn_context)
-            result.append(item)
-        return result
+        return _with_turn_context(visible)
+
+
+def _with_turn_context(messages: Iterable[Message]) -> list[Message]:
+    result: list[Message] = []
+    for item in messages:
+        if item.is_user_authored:
+            turn_context = _turn_context_message(item)
+            if turn_context is not None:
+                result.append(turn_context)
+        result.append(item)
+    return result
 
 
 def _unit_messages(units: Iterable[ContextUnit]) -> list[Message]:

@@ -24,6 +24,7 @@ from agent_core.tools import ROLE_TOOL_NAMES, TOOL_NAMES
 from .config import (
     EXECUTION_CONFIG_FILENAMES,
     configured_skill_sources,
+    environment_reference,
     load_model_options,
     parse_default_permission_preset,
     parse_model_options,
@@ -33,7 +34,6 @@ from .plugins import PluginManager
 
 
 _PROVIDER_NAME = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]*$")
-_ENV_REFERENCE = re.compile(r"^\$\{([A-Za-z_][A-Za-z0-9_]*)\}$")
 
 
 def _read_json(path: Path) -> dict[str, object]:
@@ -61,11 +61,6 @@ def _dotenv_values(path: Path) -> dict[str, str]:
 def load_environment(directory: Path) -> dict[str, str]:
     """Read literal dotenv values, taking precedence over process variables."""
     return {**os.environ, **_dotenv_values(directory / ".env")}
-
-
-def environment_reference(value: object) -> str | None:
-    reference = _ENV_REFERENCE.fullmatch(value) if isinstance(value, str) else None
-    return reference.group(1) if reference else None
 
 
 def _update_dotenv(path: Path, name: str, value: str | None) -> None:
@@ -339,28 +334,6 @@ class SettingsStore:
         unknown = set(payload) - allowed
         if unknown:
             raise ValueError(f"unknown provider setting(s): {', '.join(sorted(unknown))}")
-        model = payload.get("model")
-        if not isinstance(model, str) or not model.strip():
-            raise ValueError("model must be a non-empty string")
-        url = payload.get("url")
-        if url is not None and (not isinstance(url, str) or not url.strip()):
-            raise ValueError("url must be a non-empty string or null")
-        context_limit = payload.get("max_context_tokens")
-        if context_limit is not None and (
-            isinstance(context_limit, bool) or not isinstance(context_limit, int) or context_limit < 1
-        ):
-            raise ValueError("max_context_tokens must be a positive integer or null")
-        reasoning_effort = payload.get("reasoning_effort")
-        if reasoning_effort is not None:
-            reasoning_effort = normalize_semantic_effort(reasoning_effort)
-        reasoning_parameters = payload.get("reasoning_parameters")
-        if reasoning_parameters is not None and not isinstance(reasoning_parameters, dict):
-            raise ValueError("reasoning_parameters must be an object")
-        if reasoning_parameters is not None:
-            reasoning_parameters = validate_reasoning_parameters(reasoning_parameters)
-        api = payload.get("api")
-        if api is not None and (not isinstance(api, str) or api not in OPENAI_APIS):
-            raise ValueError("provider api must be responses or chat_completions")
         api_key = payload.get("api_key", {"action": "keep"})
         if not isinstance(api_key, dict) or api_key.get("action") not in {"keep", "set", "clear"}:
             raise ValueError("api_key.action must be keep, set, or clear")
@@ -373,30 +346,14 @@ class SettingsStore:
         if existing is not None and not isinstance(existing, dict):
             raise ValueError(f"provider '{provider_id}' must be an object")
         entry: dict[str, object] = dict(existing or {})
-        entry["model"] = model.strip()
-        if url is None:
-            entry.pop("url", None)
-        else:
-            entry["url"] = url.strip()
-        if context_limit is None:
-            entry.pop("max_context_tokens", None)
-        else:
-            entry["max_context_tokens"] = context_limit
-        if "reasoning_effort" in payload:
-            if reasoning_effort is None:
-                entry.pop("reasoning_effort", None)
-            else:
-                entry["reasoning_effort"] = reasoning_effort
-        if "reasoning_parameters" in payload:
-            if reasoning_parameters is None:
-                entry.pop("reasoning_parameters", None)
-            else:
-                entry["reasoning_parameters"] = dict(reasoning_parameters)
-        if "api" in payload:
-            if api is None:
-                entry.pop("api", None)
-            else:
-                entry["api"] = api
+        entry["model"] = payload.get("model")
+        for field in ("url", "max_context_tokens", "reasoning_effort", "reasoning_parameters", "api"):
+            if field in payload or field in {"url", "max_context_tokens"}:
+                value = payload.get(field)
+                if value is None:
+                    entry.pop(field, None)
+                else:
+                    entry[field] = value
 
         action = api_key["action"]
         old_key = entry.get("key")
@@ -420,6 +377,11 @@ class SettingsStore:
             main_agent["provider"] = provider_id
 
         self._validate_provider_document(document)
+        entry["model"] = entry["model"].strip()
+        if "url" in entry:
+            entry["url"] = entry["url"].strip()
+        if payload.get("reasoning_effort") is not None:
+            entry["reasoning_effort"] = normalize_semantic_effort(entry["reasoning_effort"])
         if action == "set":
             _update_dotenv(self.env_path, env_name, value)
         elif action == "clear" and old_reference:

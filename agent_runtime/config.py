@@ -1,5 +1,6 @@
 import json
 import os
+import re
 import shutil
 from dataclasses import dataclass, field
 from importlib.resources import files
@@ -39,6 +40,12 @@ PROMPT_FILENAMES = (
     "WorkspaceMemory.md",
     "SessionTitle.md",
 )
+_ENV_REFERENCE = re.compile(r"\$\{([A-Za-z_][A-Za-z0-9_]*)\}")
+
+
+def environment_reference(value: object) -> str | None:
+    reference = _ENV_REFERENCE.fullmatch(value) if isinstance(value, str) else None
+    return reference.group(1) if reference else None
 
 
 @dataclass(frozen=True)
@@ -127,10 +134,8 @@ def _load_tool_provider(
     key = providers.get(provider, {}).get("key")
     if key:
         key = key.strip()
-        if key.startswith("${") and key.endswith("}"):
-            variable = key[2:-1]
-            if not variable:
-                raise ValueError(f"{tool} key has an empty environment variable reference")
+        variable = environment_reference(key)
+        if variable is not None:
             key = os.environ.get(variable)
     return provider, (key.strip() or None) if key else None
 
@@ -496,13 +501,8 @@ def load_config_with_name(
     api = selected.get("api")
     if api is not None and (not isinstance(api, str) or api not in OPENAI_APIS):
         raise ValueError("provider api must be responses or chat_completions")
-    if key and key.startswith("${") and key.endswith("}"):
-        key_env = key[2:-1]
-        if not key_env:
-            raise ValueError(
-                f"provider '{provider}' field 'key' has an empty "
-                "environment variable reference"
-            )
+    key_env = environment_reference(key)
+    if key_env is not None:
         key = os.environ.get(key_env)
         if not key:
             raise ValueError(

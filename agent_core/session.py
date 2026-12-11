@@ -2,7 +2,7 @@
 import json
 from dataclasses import asdict, dataclass, field
 from datetime import datetime, timezone
-from typing import TYPE_CHECKING, Callable, Literal
+from typing import TYPE_CHECKING, Callable, Literal, get_args
 from threading import RLock
 from uuid import uuid4
 
@@ -202,12 +202,7 @@ class Session:
                 self.jobs[job_id].result_content = None
             if event.turn_id is not None and message.is_user_authored:
                 source = payload.get("user_source", "user_input")
-                if source not in {
-                    "user_input",
-                    "steering",
-                    "question_response",
-                    "approval_response",
-                }:
+                if source not in get_args(UserAnchorSource):
                     raise ValueError(f"invalid user anchor source: {source}")
                 self.user_anchors.append(
                     UserAnchor(

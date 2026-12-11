@@ -9,7 +9,6 @@ from agent_runtime.settings import (
     EnvironmentReloader,
     SettingsStore,
     configuration_fingerprint,
-    environment_reference,
 )
 
 
@@ -72,6 +71,18 @@ class SettingsStoreTest(unittest.TestCase):
                     if Path(call.args[0].name) == path
                 ]
                 self.assertEqual(len(reads), 1)
+
+    def test_snapshot_and_model_loading_agree_on_literal_credentials(self) -> None:
+        from agent_runtime.config import load_config
+
+        for key in ("${}", "${bad name}", "${1SECRET}", "${A-B}", "${A}${B}", "prefix${A}"):
+            with self.subTest(key=key):
+                document = {**PROVIDERS, "providers": {"first": {"model": "openai/first", "key": key}}}
+                self.store.provider_path.write_text(json.dumps(document), encoding="utf-8")
+                self.assertEqual(self.store.snapshot()["providers"][0]["credential"], {
+                    "source": "inline", "env_name": None, "configured": True,
+                })
+                self.assertEqual(load_config(self.store.provider_path).key, key)
 
     def test_snapshot_loads_configured_global_skill_paths(self) -> None:
         external = self.root / "shared-skills" / "demo"
@@ -318,6 +329,72 @@ class SettingsStoreTest(unittest.TestCase):
                 self.store.save_provider("first", {"model": "gpt-6-astra", **settings})
             self.assertEqual(self.store.provider_path.read_text(encoding="utf-8"), before)
 
+    def test_invalid_provider_fields_do_not_write_config_or_credentials(self) -> None:
+        self.store.env_path.write_text("FIRST_KEY=original\n", encoding="utf-8")
+        before_config = self.store.provider_path.read_bytes()
+        before_env = self.store.env_path.read_bytes()
+        invalid_settings = (
+            {"model": None}, {"model": 123}, {"model": " "},
+            {"url": []}, {"url": " "},
+            {"max_context_tokens": True}, {"max_context_tokens": 0},
+            {"max_context_tokens": "1000"},
+            {"reasoning_effort": []}, {"reasoning_effort": "balanced"},
+            {"reasoning_parameters": []}, {"reasoning_parameters": "invalid"},
+            {"reasoning_parameters": {"typo": True}},
+            {"api": []}, {"api": "automatic"},
+        )
+        for settings in invalid_settings:
+            with self.subTest(settings=settings):
+                with self.assertRaises(ValueError):
+                    self.store.save_provider("first", {
+                        "model": "openai/first",
+                        "api_key": {"action": "set", "value": "replacement"},
+                        **settings,
+                    })
+                self.assertEqual(self.store.provider_path.read_bytes(), before_config)
+                self.assertEqual(self.store.env_path.read_bytes(), before_env)
+
+    def test_provider_normalization_and_optional_field_update_semantics(self) -> None:
+        payload = {
+            "model": " openai/first ", "url": " https://example.test/v1 ",
+            "max_context_tokens": 1000, "reasoning_effort": " HIGH ",
+            "reasoning_parameters": {"thinking": {"budget_tokens": 1024}},
+            "api": "responses",
+        }
+        self.store.save_provider("first", payload)
+        saved = json.loads(self.store.provider_path.read_text(encoding="utf-8"))["providers"]["first"]
+        self.assertEqual(saved, {
+            **payload, "model": "openai/first", "url": "https://example.test/v1",
+            "reasoning_effort": "high", "key": "${FIRST_KEY}",
+        })
+        self.assertEqual(payload["reasoning_effort"], " HIGH ")
+
+        self.store.save_provider("first", {"model": "openai/updated"})
+        updated = json.loads(self.store.provider_path.read_text(encoding="utf-8"))["providers"]["first"]
+        self.assertEqual(updated, {
+            field: "openai/updated" if field == "model" else value
+            for field, value in saved.items() if field not in {"url", "max_context_tokens"}
+        })
+
+        self.store.save_provider("first", {
+            "model": "openai/updated", "reasoning_effort": None,
+            "reasoning_parameters": None, "api": None,
+        })
+        cleared = json.loads(self.store.provider_path.read_text(encoding="utf-8"))["providers"]["first"]
+        self.assertEqual(cleared, {"model": "openai/updated", "key": "${FIRST_KEY}"})
+
+    def test_provider_save_still_validates_other_entries_and_routes(self) -> None:
+        for settings in ({"providers": {"second": {"model": "openai/second", "url": []}}},
+                         {"fast_model": {"provider": "missing"}}):
+            with self.subTest(settings=settings):
+                document = {**PROVIDERS, **settings}
+                document["providers"] = {**PROVIDERS["providers"], **settings.get("providers", {})}
+                self.store.provider_path.write_text(json.dumps(document), encoding="utf-8")
+                before = self.store.provider_path.read_bytes()
+                with self.assertRaises(ValueError):
+                    self.store.save_provider("first", {"model": "openai/updated"})
+                self.assertEqual(self.store.provider_path.read_bytes(), before)
+
     def test_preserves_dotenv_comments_and_unrelated_values(self) -> None:
         (self.root / ".env").write_text("# local values\nOTHER=value\nFIRST_KEY=old\n", encoding="utf-8")
         self.store.save_provider("first", {
@@ -407,12 +484,6 @@ class SettingsStoreTest(unittest.TestCase):
 
 
 class EnvironmentReloaderTest(unittest.TestCase):
-    def test_environment_references_require_an_exact_variable_name(self) -> None:
-        self.assertEqual(environment_reference("${_SECRET_1}"), "_SECRET_1")
-        for value in (None, 1, "inline", "${}", "${1SECRET}", "${A-B}", "${A}${B}", "prefix${A}"):
-            with self.subTest(value=value):
-                self.assertIsNone(environment_reference(value))
-
     def test_reloads_changes_and_removes_deleted_values(self) -> None:
         with tempfile.TemporaryDirectory() as directory, patch.dict(os.environ, {}, clear=True):
             path = Path(directory) / ".env"
