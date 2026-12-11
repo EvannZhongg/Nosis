@@ -33,9 +33,9 @@ class AskUserCallback(Protocol):
         allow_free_text: bool,
         *,
         context: "ToolExecutionContext",
-        on_answer: Callable[[JSONValue], None] | None = None,
-    ) -> JSONValue:
-        """Return the answer, or register on_answer and return immediately."""
+        on_answer: Callable[[JSONValue], None],
+    ) -> None:
+        """Queue a question and deliver its answer through the callback."""
         ...
 
 

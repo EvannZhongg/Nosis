@@ -344,17 +344,13 @@ class Bridge:
         options: list[dict[str, object]],
         allow_free_text: bool,
         *, context: ToolExecutionContext,
-        on_answer: Callable[[JSONValue], None] | None = None,
-    ) -> JSONValue:
+        on_answer: Callable[[JSONValue], None],
+    ) -> None:
         message = {
             "type": "user_question", "question": question,
             "options": options, "allow_free_text": allow_free_text,
         }
-        if on_answer is not None:
-            self._enqueue_interaction(context, message, on_answer)
-            return None
-        with self._interaction(context, message) as (_, waiter):
-            return self._wait_for_interaction(waiter)
+        self._enqueue_interaction(context, message, on_answer)
 
 
     def _emit_runtime_state(

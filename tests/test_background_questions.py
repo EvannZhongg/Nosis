@@ -1,3 +1,4 @@
+import json
 import threading
 from dataclasses import replace
 from datetime import datetime, timezone
@@ -8,6 +9,7 @@ from unittest.mock import patch
 
 from agent_core import Agent, AskUserTool, JobControlTool, JobManager, JobResult, LLMResponse, Session, ToolCall, ToolCatalog, TurnControl
 from agent_runtime.turn_runner import TurnResult
+from agent_core.tool_result import ToolResultNormalizer
 from tests.bridge_fixtures import BridgeTestCase, emitted, open_session_message
 from tests.test_jobs import CONFIG, CONSOLIDATOR_PROMPT, SequencedProvider
 
@@ -30,7 +32,6 @@ class BackgroundQuestionsTest(BridgeTestCase):
             "question": question,
             "options": [{"id": "yes", "label": "Yes"}],
             "allow_free_text": True,
-            "background": True,
         }, self.context)
 
     def answer(self, **answer):
@@ -75,6 +76,8 @@ class BackgroundQuestionsTest(BridgeTestCase):
             self.assertIn(f"Question {index}?", anchor.content)
             self.assertIn(f"answer {index}", anchor.content)
             self.assertIn("origin_turn_id: first", anchor.content)
+            self.assertTrue(anchor.content.startswith("[Background job result]\n"))
+            self.assertIn("kind: ask_user\nstatus: completed", anchor.content)
         self.assertTrue(all(restored.jobs[handle["job_id"]].delivered for handle in handles))
 
     def test_cancelling_queued_and_visible_questions_advances_without_cancelling_others(self):
@@ -194,7 +197,7 @@ class BackgroundQuestionsTest(BridgeTestCase):
         provider = AnsweringProvider((
             LLMResponse(content=None, tool_calls=(ToolCall("ask", "ask_user", {
                 "question": "Storage?", "options": [{"id": "sqlite", "label": "SQLite"}],
-                "allow_free_text": True, "background": True,
+                "allow_free_text": True,
             }),)),
             LLMResponse(content="Independent work finished."),
             LLMResponse(content="I will use SQLite."),
@@ -220,6 +223,81 @@ class BackgroundQuestionsTest(BridgeTestCase):
         self.assertTrue(self.drain())
         self.assertFalse(self.drain())
         self.assertEqual(len(self.session.user_anchors), 1)
+
+    def test_agent_waits_with_job_control_and_receives_the_answer_before_continuing(self):
+        wait_arguments = {"action": "wait", "job_id": ""}
+        test = self
+
+        class WaitingProvider(SequencedProvider):
+            def stream(self, request, on_text_delta, on_reasoning_delta=None):
+                if len(self.requests) == 1:
+                    wait_arguments["job_id"] = test.bridge._question["job_id"]
+                return super().stream(request, on_text_delta, on_reasoning_delta)
+
+        provider = WaitingProvider((
+            LLMResponse(None, tool_calls=(ToolCall("ask", "ask_user", {
+                "question": "Storage?", "options": [{"id": "yes", "label": "Yes"}],
+                "allow_free_text": True,
+            }),)),
+            LLMResponse(None, tool_calls=(ToolCall("wait", "job_control", wait_arguments),)),
+            LLMResponse("I will use SQLite."),
+        ))
+        tools = ToolCatalog((AskUserTool(), JobControlTool())).select(("ask_user", "job_control"), self.context)
+        wait_entered = threading.Event()
+        wait = self.jobs.wait
+
+        def wait_for_answer(*args, **kwargs):
+            wait_entered.set()
+            return wait(*args, **kwargs)
+
+        def reply():
+            if wait_entered.wait(2):
+                self.answer(text="use SQLite")
+
+        thread = threading.Thread(target=reply, daemon=True)
+        self.session.finish_turn("completed")
+        agent = Agent(provider, self.session, "system", CONSOLIDATOR_PROMPT, CONFIG, tools, self.context)
+        thread.start()
+        with patch.object(self.jobs, "wait", side_effect=wait_for_answer):
+            result = agent.run("start", turn_id="agent")
+        thread.join(2)
+        self.assertFalse(thread.is_alive())
+        self.assertEqual(result.content, "I will use SQLite.")
+        self.assertEqual(len(provider.requests), 3)
+        self.assertNotIn("use SQLite", str(provider.requests[1]))
+        self.assertIn("User answer: use SQLite", str(provider.requests[2]))
+        self.assertEqual(len([anchor for anchor in self.session.user_anchors if anchor.source == "question_response"]), 1)
+
+    def test_long_answer_is_retained_in_result_content_and_survives_compression(self):
+        from tests.test_user_anchor_window import UserAnchorWindowTest
+
+        self.jobs.set_result_normalizer(ToolResultNormalizer(
+            self.context.workspace, self.session.session_id,
+            max_chars=256, sessions_directory=self.context.sessions_directory,
+        ))
+        handle = self.ask("Detailed preference?")
+        answer = "完整回答\n" * 3000
+        self.answer(text=answer)
+        terminal = next(event for event in self.session.journal if event.event_type == "job_completed")
+        self.assertEqual(json.loads(terminal.payload["result_content"]), {
+            "question": "Detailed preference?", "answer": {"type": "text", "text": answer.strip()},
+        })
+        self.assertNotIn("user_interaction", terminal.payload)
+        self.assertTrue(self.drain())
+        self.assertTrue(self.session.jobs[handle["job_id"]].delivered)
+        self.session.set_archived_summary("checkpoint", len(self.session.items))
+        context, _ = UserAnchorWindowTest().context(self.session)
+        rendered = "\n".join(message.content or "" for message in context.build_request().messages)
+        self.assertIn(f"User answer: {answer.strip()}", rendered)
+
+    def test_failed_question_is_delivered_as_a_job_result_without_a_user_anchor(self):
+        with patch.object(self.bridge, "_enqueue_interaction", side_effect=RuntimeError("unavailable")):
+            with self.assertRaisesRegex(RuntimeError, "unavailable"):
+                self.ask()
+        self.assertTrue(self.drain())
+        self.assertEqual(self.session.user_anchors, [])
+        self.assertEqual(self.session.items[-1].origin, "job_result")
+        self.assertIn("kind: ask_user\nstatus: failed", self.session.items[-1].content)
 
     def test_unanswered_questions_recover_as_interrupted_jobs(self):
         handles = [self.ask(str(index)) for index in range(2)]

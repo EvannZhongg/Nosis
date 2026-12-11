@@ -7,7 +7,7 @@ from pathlib import Path
 from unittest.mock import patch
 
 from agent_core import (
-    Agent, AgentCancelled, JobControlTool, JobManager, JsonlSessionStore,
+    Agent, AgentCancelled, JobControlTool, JobManager, JobResult, JsonlSessionStore,
     LLMResponse, Session, ToolCatalog, ToolExecutionContext, TurnControl, Workspace,
 )
 from tests.test_jobs import CONFIG, CONSOLIDATOR_PROMPT, SequencedProvider
@@ -229,11 +229,22 @@ class SessionJobRuntimeTest(BridgeTestCase):
         def run(job):
             context = replace(self.context, job_id=job.job_id,
                               origin_turn_id=job.origin_turn_id, cancellation=job.cancellation)
-            if kind == "approval":
-                return self.bridge.request_permission("background command", context=context)
-            return self.bridge.request_user_choice("Continue?", [], True, context=context)
+            return self.bridge.request_permission("background command", context=context)
 
-        handle = self.jobs.submit("subagent", turn_id, run, details={})
+        if kind == "question":
+            handle = self.jobs.submit_external(
+                "ask_user", turn_id,
+                lambda job, complete: self.bridge.request_user_choice(
+                    "Continue?", [], True,
+                    context=replace(self.context, job_id=job.job_id,
+                                    origin_turn_id=job.origin_turn_id, cancellation=job.cancellation),
+                    on_answer=lambda answer: complete(JobResult(
+                        {"question": "Continue?", "answer": answer}, {"answered": True},
+                    )),
+                ), details={},
+            )
+        else:
+            handle = self.jobs.submit("subagent", turn_id, run, details={})
         self.assertTrue(self.requested.wait(2))
         self.session.finish_turn("completed")
         return handle

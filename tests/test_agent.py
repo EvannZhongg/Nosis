@@ -255,14 +255,19 @@ class EmptyResponseTest(unittest.TestCase):
 
 class AgentTest(unittest.TestCase):
     def test_scheduled_turn_window_uses_the_same_tools_as_the_model_request(self) -> None:
+        from agent_core import JobManager
+
         class ToolCountingProvider(MockProvider):
             def count_input_tokens(self, request: LLMRequest) -> int:
                 return 100 if request.tools else 10
 
         provider = ToolCountingProvider(["done"])
         session = Session()
+        jobs = JobManager(session)
+        self.addCleanup(jobs.close)
         context = ToolExecutionContext(
             workspace=TEST_WORKSPACE, session=session, ask_user=lambda *args, **kwargs: "yes",
+            jobs=jobs,
         )
         tools = ToolCatalog((AskUserTool(),)).select(("ask_user",), context)
         agent = Agent(provider, session, "system", CONSOLIDATOR_PROMPT, AGENT_CONFIG, tools, context)

@@ -1043,46 +1043,42 @@ class BridgeApprovalTest(BridgeTestCase):
 
 
 class BridgeCancellationTest(BridgeTestCase):
-    def test_input_cancels_interactions_in_a_worker_turn(self) -> None:
-        for interaction in ("approval", "question"):
-            for command in ('{"type":"cancel","turn_id":"t1"}',
-                            '{"type":"shutdown"}', None):
-                with self.subTest(interaction=interaction, command=command):
-                    bridge, _ = self.make_bridge([command] if command is not None else [])
-                    results = []
-                    errors = []
+    def test_input_cancels_approval_in_a_worker_turn(self) -> None:
+        for command in ('{"type":"cancel","turn_id":"t1"}',
+                        '{"type":"shutdown"}', None):
+            with self.subTest(command=command):
+                bridge, _ = self.make_bridge([command] if command is not None else [])
+                results = []
+                errors = []
 
-                    class WaitingAgent:
-                        def run(self, *args, **kwargs):
-                            if interaction == "approval":
-                                bridge.request_permission("command", context=interaction_context(bridge))
-                            else:
-                                bridge.request_user_choice("Question?", [], True, context=interaction_context(bridge))
-                            raise AssertionError("cancelled interaction returned an answer")
+                class WaitingAgent:
+                    def run(self, *args, **kwargs):
+                        bridge.request_permission("command", context=interaction_context(bridge))
+                        raise AssertionError("cancelled interaction returned an answer")
 
-                    def run():
-                        try:
-                            results.append(bridge.host.turns.run_turn(
-                                "t1", "work",
-                                lambda: SimpleNamespace(
-                                    agent=WaitingAgent(), memory=None, computer=None, runtime_warnings=(),
-                                ),
-                                lambda: (),
-                            ))
-                        except BaseException as error:
-                            errors.append(error)
-
-                    thread = threading.Thread(target=run, daemon=True)
-                    thread.start()
+                def run():
                     try:
-                        thread.join(3)
-                        self.assertFalse(thread.is_alive())
-                        self.assertEqual(errors, [])
-                        self.assertEqual([result.status for result in results], ["cancelled"])
-                        self.assertEqual(bridge._interactions, {})
-                    finally:
-                        bridge.close()
-                        thread.join(3)
+                        results.append(bridge.host.turns.run_turn(
+                            "t1", "work",
+                            lambda: SimpleNamespace(
+                                agent=WaitingAgent(), memory=None, computer=None, runtime_warnings=(),
+                            ),
+                            lambda: (),
+                        ))
+                    except BaseException as error:
+                        errors.append(error)
+
+                thread = threading.Thread(target=run, daemon=True)
+                thread.start()
+                try:
+                    thread.join(3)
+                    self.assertFalse(thread.is_alive())
+                    self.assertEqual(errors, [])
+                    self.assertEqual([result.status for result in results], ["cancelled"])
+                    self.assertEqual(bridge._interactions, {})
+                finally:
+                    bridge.close()
+                    thread.join(3)
 
     def test_cancel_is_scoped_to_its_turn_and_bridge(self) -> None:
         first, _ = self.make_bridge([])
@@ -1118,17 +1114,16 @@ class BridgeUserQuestionTest(BridgeTestCase):
 
     def test_runtime_state_contains_the_pending_question(self) -> None:
         directory = self.enterContext(tempfile.TemporaryDirectory())
-        bridge, stdout = self.make_bridge(
-            ['{"type": "user_question_response", "request_id": "t1:1",'
-             ' "option_id": "sqlite"}'],
-            Path(directory),
-        )
+        bridge, stdout = self.make_bridge([], Path(directory))
         bridge.open_session(
             open_session_message(Path(directory), session_id="s")
         )
         bridge.host.turns.turn_id = "t1"
 
-        bridge.request_user_choice("Cache?", self.OPTIONS, False, context=interaction_context(bridge))
+        answers = []
+        bridge.request_user_choice("Cache?", self.OPTIONS, False, context=interaction_context(bridge), on_answer=answers.append)
+        self.assertEqual(answers, [])
+        bridge.submit({"type": "user_question_response", "request_id": "t1:1", "option_id": "sqlite"})
 
         states = [
             message for message in emitted(stdout)
@@ -1141,14 +1136,14 @@ class BridgeUserQuestionTest(BridgeTestCase):
         self.assertEqual(states[-1]["phase"], "running")
 
     def test_returns_the_selected_option(self) -> None:
-        bridge, stdout = self.make_bridge(
-            ['{"type": "user_question_response", "request_id": "None:1",'
-             ' "option_id": "sqlite"}']
-        )
+        bridge, stdout = self.make_bridge([])
+        answers = []
+        bridge.request_user_choice("Cache?", self.OPTIONS, False, context=interaction_context(bridge), on_answer=answers.append)
+        bridge.submit({"type": "user_question_response", "request_id": "None:1", "option_id": "sqlite"})
 
         self.assertEqual(
-            bridge.request_user_choice("Cache?", self.OPTIONS, False, context=interaction_context(bridge)),
-            {"type": "option", "id": "sqlite", "label": "SQLite"},
+            answers,
+            [{"type": "option", "id": "sqlite", "label": "SQLite"}],
         )
         self.assertEqual(
             next(message for message in emitted(stdout) if message["type"] == "user_question")["type"],
@@ -1156,28 +1151,26 @@ class BridgeUserQuestionTest(BridgeTestCase):
         )
 
     def test_returns_trimmed_free_text(self) -> None:
-        bridge, _ = self.make_bridge(
-            ['{"type": "user_question_response", "request_id": "None:1",'
-             ' "text": "  Redis  "}']
-        )
+        bridge, _ = self.make_bridge([])
+        answers = []
+        bridge.request_user_choice("Cache?", self.OPTIONS, True, context=interaction_context(bridge), on_answer=answers.append)
+        bridge.submit({"type": "user_question_response", "request_id": "None:1", "text": "  Redis  "})
 
         self.assertEqual(
-            bridge.request_user_choice("Cache?", self.OPTIONS, True, context=interaction_context(bridge)),
-            {"type": "text", "text": "Redis"},
+            answers,
+            [{"type": "text", "text": "Redis"}],
         )
 
     def test_ignores_invalid_answers(self) -> None:
-        bridge, _ = self.make_bridge(
-            [
-                '{"type": "user_question_response", "request_id": "None:1",'
-                ' "option_id": "unknown"}',
-                '{"type": "user_question_response", "request_id": "None:1",'
-                ' "option_id": "memory"}',
-            ]
-        )
+        bridge, _ = self.make_bridge([])
+        answers = []
+        bridge.request_user_choice("Cache?", self.OPTIONS, False, context=interaction_context(bridge), on_answer=answers.append)
+        bridge.submit({"type": "user_question_response", "request_id": "None:1", "option_id": "unknown"})
+        self.assertEqual(answers, [])
+        bridge.submit({"type": "user_question_response", "request_id": "None:1", "option_id": "memory"})
 
         self.assertEqual(
-            bridge.request_user_choice("Cache?", self.OPTIONS, False, context=interaction_context(bridge))["id"],
+            answers[0]["id"],
             "memory",
         )
 

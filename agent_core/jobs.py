@@ -82,7 +82,6 @@ class JobResult:
 
     output: JobOutput
     result_summary: dict[str, JSONValue]
-    user_interaction: str | None = None
 
 
 @dataclass(frozen=True)
@@ -271,7 +270,6 @@ class JobManager:
 
     def _complete(self, job: _Job, output: JobOutput | JobResult) -> None:
         summary = output.result_summary if isinstance(output, JobResult) else None
-        interaction = output.user_interaction if isinstance(output, JobResult) else None
         output = output.output if isinstance(output, JobResult) else output
         try:
             normalized = self._normalize_output(job, output)
@@ -291,7 +289,6 @@ class JobManager:
                 if job.job_id in self._jobs:
                     self._finish_locked(
                         job, "completed", output=normalized, result_summary=summary,
-                        user_interaction=interaction,
                     )
 
     def _report_progress(self, job: _Job, progress: dict[str, JSONValue]) -> None:
@@ -308,7 +305,9 @@ class JobManager:
                 output.artifact_cleanup()
             raise JobCancelled
         normalizer = self._normalizer
-        if normalizer is None:
+        # Question answers are user input: retain them losslessly for delivery
+        # and context compression rather than spilling them as tool output.
+        if normalizer is None or job.kind == "ask_user":
             if isinstance(output, ToolOutput):
                 cleanup = output.artifact_cleanup
                 if cleanup is not None:
@@ -345,14 +344,12 @@ class JobManager:
         output: JobOutput = None,
         error: ToolError | None = None,
         result_summary: dict[str, JSONValue] | None = None,
-        user_interaction: str | None = None,
     ) -> None:
         if job.token.cancelled and status == "completed":
             status = "cancelled"
             output = None
             error = None
             result_summary = None
-            user_interaction = None
         with job.progress_lock:
             job.status = status
             progress = deepcopy(job.progress)
@@ -375,7 +372,6 @@ class JobManager:
                 ),
                 result_summary=deepcopy(result_summary),
                 progress=progress,
-                user_interaction=user_interaction,
             )
         except BaseException as failure:
             self._execution_error = failure

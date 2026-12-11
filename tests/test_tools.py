@@ -4,6 +4,7 @@ import subprocess
 import threading
 import unittest
 import tempfile
+from datetime import datetime, timezone
 from dataclasses import replace
 from pathlib import Path
 from types import SimpleNamespace
@@ -1010,17 +1011,22 @@ class ToolSetTest(unittest.TestCase):
 
 
 class AskUserToolTest(unittest.TestCase):
-    def test_returns_the_runtime_answer(self) -> None:
+    def test_returns_a_job_and_delivers_the_runtime_answer_at_a_safe_point(self) -> None:
+        from agent_core import JobManager
+
         requests = []
         session = Session("s")
         session.begin_turn("turn-1")
+        jobs = JobManager(session)
+        self.addCleanup(jobs.close)
         tool = _Bound(
             AskUserTool(),
             _TMP_WORKSPACE,
             session=session,
+            jobs=jobs,
             ask_user=lambda question, options, allow_free_text, **kwargs: (
                 requests.append((question, options, allow_free_text))
-                or {"type": "option", "id": "sqlite", "label": "SQLite"}
+                or kwargs["on_answer"]({"type": "option", "id": "sqlite", "label": "SQLite"})
             ),
         )
 
@@ -1040,12 +1046,12 @@ class AskUserToolTest(unittest.TestCase):
             }
         )
 
-        self.assertEqual(
-            result,
-            {"type": "option", "id": "sqlite", "label": "SQLite"},
-        )
+        self.assertEqual(result["kind"], "ask_user")
+        self.assertEqual(jobs.wait(result["job_id"]).status, "completed")
         self.assertEqual(requests[0][0], "Which cache?")
         self.assertTrue(requests[0][2])
+        self.assertEqual(session.user_anchors, [])
+        jobs.drain_terminal_state(datetime.now(timezone.utc))
         anchor = session.user_anchors[-1]
         self.assertEqual(anchor.source, "question_response")
         self.assertEqual(anchor.item_index, len(session.items) - 1)
@@ -1071,13 +1077,18 @@ class AskUserToolTest(unittest.TestCase):
             )
 
     def test_records_free_text_as_a_user_anchor(self) -> None:
+        from agent_core import JobManager
+
         session = Session("s")
         session.begin_turn("turn-1")
+        jobs = JobManager(session)
+        self.addCleanup(jobs.close)
         tool = _Bound(
             AskUserTool(),
             _TMP_WORKSPACE,
             session=session,
-            ask_user=lambda *_args, **kwargs: {"type": "text", "text": "Redis"},
+            jobs=jobs,
+            ask_user=lambda *_args, **kwargs: kwargs["on_answer"]({"type": "text", "text": "Redis"}),
         )
 
         tool.execute(
@@ -1088,6 +1099,8 @@ class AskUserToolTest(unittest.TestCase):
             }
         )
 
+        self.assertEqual(session.user_anchors, [])
+        jobs.drain_terminal_state(datetime.now(timezone.utc))
         anchor = session.user_anchors[-1]
         self.assertEqual(anchor.source, "question_response")
         self.assertEqual(anchor.item_index, len(session.items) - 1)
@@ -1100,6 +1113,16 @@ class AskUserToolTest(unittest.TestCase):
         )
 
         self.assertEqual(tools.definitions, ())
+
+    def test_is_unavailable_without_jobs(self) -> None:
+        context = context_for(_TMP_WORKSPACE, ask_user=lambda *_args, **kwargs: None)
+        self.assertEqual(builtin_catalog().select(("ask_user",), context).definitions, ())
+
+    def test_schema_has_no_background_mode_and_rejects_it(self) -> None:
+        tool = _Bound(AskUserTool(), _TMP_WORKSPACE)
+        self.assertNotIn("background", tool.definition.parameters["properties"])
+        with self.assertRaisesRegex(ValueError, "unknown argument.*background"):
+            tool.execute({"question": "Which?", "options": [{"id": "a", "label": "A"}], "background": True})
 
 
 class ToolContextIsolationTest(unittest.TestCase):
