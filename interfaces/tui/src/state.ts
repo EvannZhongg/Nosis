@@ -485,7 +485,9 @@ function applyMessage(state: State, message: TerminalEvent): State {
         plan: visiblePlan(message.plan),
         mcpStatus: message.phase === 'starting' ? state.mcpStatus : null,
         approval: message.approval ? approvalState(message.approval) : null,
-        question: message.question ? questionState(message.question) : null,
+        question: message.question
+          ? state.question?.requestId === message.question.request_id ? state.question : questionState(message.question)
+          : null,
         entries: [...state.entries, ...startupNotices],
       };
     }
@@ -686,6 +688,7 @@ function applyMessage(state: State, message: TerminalEvent): State {
         ...state,
         status: message.job_id ? state.status : 'awaiting_approval',
         approval: approvalState(message),
+        question: null,
       };
 
     case 'permission_changed':
@@ -757,7 +760,8 @@ function applyMessage(state: State, message: TerminalEvent): State {
       return {
         ...state,
         status: message.job_id ? state.status : 'awaiting_user',
-        question: questionState(message),
+        approval: null,
+        question: state.question?.requestId === message.request_id ? state.question : questionState(message),
       };
     }
 

@@ -82,6 +82,7 @@ class JobResult:
 
     output: JobOutput
     result_summary: dict[str, JSONValue]
+    user_interaction: str | None = None
 
 
 @dataclass(frozen=True)
@@ -159,6 +160,25 @@ class JobManager:
         if callback is not None:
             callback(update)
 
+    def _register_locked(self, kind: str, origin_turn_id: str, details: dict[str, str]) -> _Job:
+        if self._execution_error is not None:
+            raise self._execution_error
+        if self._closed:
+            raise RuntimeError("job manager is closed")
+        job_id = f"job_{uuid4().hex[:12]}"
+        job = _Job(job_id, origin_turn_id, kind, CancellationToken(), dict(details))
+        self._session.job_submitted(job_id, kind, origin_turn_id, details=job.details)
+        self._jobs[job_id] = job
+        self._publish_locked(JobUpdate(job_id, origin_turn_id, kind, "submitted", job.details))
+        return job
+
+    def _start_locked(self, job: _Job) -> None:
+        job.status = "running"
+        job.started_at = monotonic()
+        self._session.job_started(job.job_id, job.kind, job.origin_turn_id)
+        self._publish_locked(JobUpdate(job.job_id, job.origin_turn_id, job.kind, "running", job.details))
+        self._condition.notify_all()
+
     def submit(
         self,
         kind: str,
@@ -167,15 +187,8 @@ class JobManager:
         *,
         details: dict[str, str],
     ) -> JobHandle:
-        job_id = f"job_{uuid4().hex[:12]}"
-        job = _Job(job_id, origin_turn_id, kind, CancellationToken(), dict(details))
         with self._condition:
-            if self._execution_error is not None:
-                raise self._execution_error
-            if self._closed:
-                raise RuntimeError("job manager is closed")
-            self._session.job_submitted(job_id, kind, origin_turn_id, details=job.details)
-            self._jobs[job_id] = job
+            job = self._register_locked(kind, origin_turn_id, details)
             try:
                 future = self._executor.submit(self._run, job, run)
             except BaseException as error:
@@ -183,9 +196,32 @@ class JobManager:
                 raise
             job.future = future
             future.add_done_callback(lambda completed: self._execution_done(job, completed))
-            self._publish_locked(JobUpdate(job_id, origin_turn_id, kind, "submitted", job.details))
             self._condition.notify_all()
-        return JobHandle(job_id, kind, "submitted")
+        return JobHandle(job.job_id, kind, "submitted")
+
+    def submit_external(
+        self,
+        kind: str,
+        origin_turn_id: str,
+        start: Callable[[JobContext, Callable[[JobResult], None]], None],
+        *,
+        details: dict[str, str],
+    ) -> JobHandle:
+        """Register work completed by an external reply, without a worker thread."""
+        with self._condition:
+            job = self._register_locked(kind, origin_turn_id, details)
+            self._start_locked(job)
+        try:
+            start(
+                JobContext(job.token, lambda progress: self._report_progress(job, progress), job.job_id, origin_turn_id),
+                lambda output: self._complete(job, output),
+            )
+        except BaseException as error:
+            with self._condition:
+                if job.job_id in self._jobs:
+                    self._finish_locked(job, "failed", error=ToolError(type(error).__name__, str(error)))
+            raise
+        return JobHandle(job.job_id, kind, job.status)
 
     def _execution_done(self, job: _Job, future: Future[None]) -> None:
         if future.cancelled():
@@ -208,13 +244,7 @@ class JobManager:
             if job.token.cancelled:
                 self._finish_locked(job, "cancelled")
                 return
-            job.status = "running"
-            job.started_at = monotonic()
-            self._session.job_started(job.job_id, job.kind, job.origin_turn_id)
-            self._publish_locked(
-                JobUpdate(job.job_id, job.origin_turn_id, job.kind, "running", job.details)
-            )
-            self._condition.notify_all()
+            self._start_locked(job)
         try:
             output = run(JobContext(
                 cancellation=job.token,
@@ -237,25 +267,31 @@ class JobManager:
                     error_payload = ToolError(type(error).__name__, str(error))
                     self._finish_locked(job, "failed", error=error_payload)
         else:
-            summary = None
-            if isinstance(output, JobResult):
-                summary = output.result_summary
-                output = output.output
-            try:
-                normalized = self._normalize_output(job, output)
-            except BaseException as error:
-                error_payload = ToolError(type(error).__name__, str(error))
-                with self._condition:
-                    if job.token.cancelled:
-                        self._finish_locked(job, "cancelled")
-                    else:
-                        self._finish_locked(
-                            job, "failed", error=error_payload, result_summary=summary,
-                        )
-            else:
-                with self._condition:
+            self._complete(job, output)
+
+    def _complete(self, job: _Job, output: JobOutput | JobResult) -> None:
+        summary = output.result_summary if isinstance(output, JobResult) else None
+        interaction = output.user_interaction if isinstance(output, JobResult) else None
+        output = output.output if isinstance(output, JobResult) else output
+        try:
+            normalized = self._normalize_output(job, output)
+        except BaseException as error:
+            with self._condition:
+                if job.job_id not in self._jobs:
+                    return
+                if job.token.cancelled:
+                    self._finish_locked(job, "cancelled")
+                else:
+                    self._finish_locked(
+                        job, "failed", error=ToolError(type(error).__name__, str(error)),
+                        result_summary=summary,
+                    )
+        else:
+            with self._condition:
+                if job.job_id in self._jobs:
                     self._finish_locked(
                         job, "completed", output=normalized, result_summary=summary,
+                        user_interaction=interaction,
                     )
 
     def _report_progress(self, job: _Job, progress: dict[str, JSONValue]) -> None:
@@ -309,12 +345,14 @@ class JobManager:
         output: JobOutput = None,
         error: ToolError | None = None,
         result_summary: dict[str, JSONValue] | None = None,
+        user_interaction: str | None = None,
     ) -> None:
         if job.token.cancelled and status == "completed":
             status = "cancelled"
             output = None
             error = None
             result_summary = None
+            user_interaction = None
         with job.progress_lock:
             job.status = status
             progress = deepcopy(job.progress)
@@ -324,19 +362,26 @@ class JobManager:
             content = json.dumps({"ok": False, "error": {"type": "cancelled"}})
         else:
             content = output if isinstance(output, str) else json.dumps(output, ensure_ascii=False)
-        self._session.job_finished(
-            job.job_id,
-            job.kind,
-            status,
-            turn_id=job.origin_turn_id,
-            result_content=content,
-            error=error.message if error is not None else None,
-            elapsed_seconds=(
-                monotonic() - job.started_at if job.started_at is not None else 0.0
-            ),
-            result_summary=deepcopy(result_summary),
-            progress=progress,
-        )
+        try:
+            self._session.job_finished(
+                job.job_id,
+                job.kind,
+                status,
+                turn_id=job.origin_turn_id,
+                result_content=content,
+                error=error.message if error is not None else None,
+                elapsed_seconds=(
+                    monotonic() - job.started_at if job.started_at is not None else 0.0
+                ),
+                result_summary=deepcopy(result_summary),
+                progress=progress,
+                user_interaction=user_interaction,
+            )
+        except BaseException as failure:
+            self._execution_error = failure
+            self._jobs.pop(job.job_id, None)
+            self._condition.notify_all()
+            raise
         self._publish_locked(
             JobUpdate(
                 job.job_id,
@@ -426,7 +471,7 @@ class JobManager:
         job.token.cancel()
         with self._condition:
             if job.status in {"submitted", "running"}:
-                if job.future is not None and job.future.cancel():
+                if job.future is None or job.future.cancel():
                     self._finish_locked(job, "cancelled")
             self._condition.notify_all()
 

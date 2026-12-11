@@ -477,6 +477,25 @@ describe('reducer', () => {
     });
   });
 
+  it('preserves a background question selection until the server advances the queue', () => {
+    const first = {
+      type: 'user_question' as const, turn_id: 'old', job_id: 'job-first', request_id: 'job-first:1',
+      question: 'First?', options: [{ id: 'yes', label: 'Yes' }], allow_free_text: true,
+    };
+    let state = reducer(ready(), { type: 'message', message: { ...RUNTIME_READY, question: first } });
+    state = reducer(state, { type: 'question_choice', selectedIndex: 1 });
+    state = reducer(state, { type: 'message', message: first });
+    state = reducer(state, { type: 'message', message: { ...RUNTIME_READY, question: first } });
+    expect(state.question?.selectedIndex).toBe(1);
+    expect(state.status).toBe('idle');
+    const second = { ...first, job_id: 'job-second', request_id: 'job-second:2', question: 'Second?' };
+    state = reducer(state, { type: 'message', message: { ...RUNTIME_READY, question: second } });
+    expect(state.question?.question).toBe('Second?');
+    expect(state.question?.selectedIndex).toBe(0);
+    state = reducer(state, { type: 'message', message: RUNTIME_READY });
+    expect(state.question).toBeNull();
+  });
+
   it('updates usage on each model completion without ending the turn', () => {
     let state = ready();
     state = reducer(state, { type: 'message', message: {

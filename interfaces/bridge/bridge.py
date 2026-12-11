@@ -1,15 +1,17 @@
 """One session channel's protocol adapter for the shared application runtime."""
 
 from contextlib import contextmanager
+from dataclasses import dataclass
 from functools import partial
 from itertools import count
 from pathlib import Path
 from queue import Queue
-from threading import Lock, RLock
+from threading import RLock
 from typing import Callable, TYPE_CHECKING
 
 from agent_core import AgentCancelled as Cancelled, AgentEvent, PermissionPreset, ToolExecutionContext, SessionInUseError, message_to_dict, runtime_error_info
 from agent_core.usage import cache_usage_to_dict, usage_to_dict
+from agent_core.tools.base import JSONValue
 if TYPE_CHECKING:
     from agent_core.mcp.manager import McpServerStatus
 from agent_runtime.host import RuntimeHost
@@ -40,6 +42,15 @@ from .protocol import (
 from .event_stream import EventStream
 
 
+@dataclass
+class _Interaction:
+    message: dict[str, object]
+    context: ToolExecutionContext
+    on_answer: Callable[[JSONValue], None]
+    on_cancel: Callable[[], None] | None = None
+    unsubscribe: Callable[[], None] | None = None
+
+
 class Bridge:
     def __init__(self, *, services: RuntimeServices,
                  send: Callable[[dict[str, object]], None] | None = None,
@@ -47,13 +58,11 @@ class Bridge:
         self._send = send
         self._bound_session_id = session_id
         self._event_lock = RLock()
-        self._router_lock = Lock()
-        self._waiters: dict[str, Queue[dict[str, object] | BaseException]] = {}
+        self._interactions: dict[str, _Interaction] = {}
         self._input_closed = False
         self._shutdown_requested = False
         self._session_opened = False
         self._interaction_ids = count(1)
-        self._interaction_lock = Lock()
         self._approval: dict[str, object] | None = None
         self._question: dict[str, object] | None = None
         self._stream = EventStream()
@@ -147,13 +156,7 @@ class Bridge:
                 self.host.submit(partial(self._handle_command, message, allow_existing_open=allow_existing_open))
             return
         if message_type in {"approval_response", "user_question_response"}:
-            request_id = message.get("request_id")
-            if not isinstance(request_id, str):
-                return
-            with self._router_lock:
-                waiter = self._waiters.get(request_id)
-                if waiter is not None:
-                    waiter.put(message)
+            self._answer_interaction(message)
             return
         if message_type == "permission_set":
             if self._session_opened:
@@ -203,48 +206,106 @@ class Bridge:
 
 
     def _route_shutdown(self) -> None:
-        with self._router_lock:
+        with self._event_lock:
             self._input_closed = True
             self._shutdown_requested = True
-            self.host.stop()
-            waiters = tuple(self._waiters.values())
-        for waiter in waiters:
-            waiter.put(Cancelled())
+            request_ids = tuple(self._interactions)
+        self.host.stop()
+        for request_id in request_ids:
+            self._cancel_interaction(request_id)
 
 
     @contextmanager
-    def _interaction(self, context: ToolExecutionContext):
-        cancellation = context.cancellation
-        while not self._interaction_lock.acquire(timeout=0.1):
-            if cancellation is not None and cancellation.cancelled:
-                raise Cancelled()
-        request_id = None
-        unsubscribe = None
+    def _interaction(self, context: ToolExecutionContext, message: dict[str, object]):
+        waiter: Queue[dict[str, object] | BaseException] = Queue()
+        interaction = self._enqueue_interaction(
+            context, message, on_answer=waiter.put,
+            on_cancel=lambda: waiter.put(Cancelled()),
+        )
         try:
-            if cancellation is not None and cancellation.cancelled:
+            yield interaction.message, waiter
+        finally:
+            self._cancel_interaction(str(interaction.message["request_id"]))
+
+    def _enqueue_interaction(
+        self, context: ToolExecutionContext, message: dict[str, object],
+        on_answer: Callable[[JSONValue], None],
+        *, on_cancel: Callable[[], None] | None = None,
+    ) -> _Interaction:
+        cancellation = context.cancellation
+        with self._event_lock:
+            if self._input_closed or (cancellation is not None and cancellation.cancelled):
                 raise Cancelled()
             turn_id = context.origin_turn_id or context.session.current_turn_id
             request_id = f"{context.job_id or turn_id}:{next(self._interaction_ids)}"
-            waiter: Queue[dict[str, object] | BaseException] = Queue()
-            with self._router_lock:
-                self._waiters[request_id] = waiter
-                if self._input_closed:
-                    waiter.put(Cancelled())
-            if cancellation is not None:
-                unsubscribe = cancellation.subscribe(lambda: waiter.put(Cancelled()))
-            yield {
+            interaction = _Interaction({
+                **message,
                 "request_id": request_id,
                 "turn_id": turn_id,
                 "job_id": context.job_id,
                 "session_id": context.parent_session_id or context.session.session_id,
-            }, waiter
-        finally:
-            if unsubscribe is not None:
-                unsubscribe()
-            if request_id is not None:
-                with self._router_lock:
-                    self._waiters.pop(request_id, None)
-            self._interaction_lock.release()
+            }, context, on_answer, on_cancel)
+            self._interactions[request_id] = interaction
+            if cancellation is not None:
+                interaction.unsubscribe = cancellation.subscribe(lambda: self._cancel_interaction(request_id))
+            if request_id in self._interactions and len(self._interactions) == 1:
+                self._show_interaction(interaction)
+        return interaction
+
+    def _show_interaction(self, interaction: _Interaction) -> None:
+        approval = interaction.message["type"] == "approval_request"
+        self._approval = interaction.message if approval else None
+        self._question = None if approval else interaction.message
+        self._interaction_phase(interaction.context, "waiting_approval" if approval else "waiting_user")
+        self.emit(**interaction.message)
+
+    def _remove_interaction(self, request_id: str) -> _Interaction | None:
+        active = next(iter(self._interactions), None) == request_id
+        interaction = self._interactions.pop(request_id, None)
+        if interaction is None:
+            return None
+        if interaction.unsubscribe is not None:
+            interaction.unsubscribe()
+        if active:
+            self._approval = self._question = None
+            self._interaction_phase(interaction.context)
+            if self._interactions and not self._input_closed:
+                self._show_interaction(next(iter(self._interactions.values())))
+        return interaction
+
+    def _cancel_interaction(self, request_id: str) -> None:
+        with self._event_lock:
+            interaction = self._remove_interaction(request_id)
+            if interaction is not None and interaction.on_cancel is not None:
+                interaction.on_cancel()
+
+    def _answer_interaction(self, message: dict[str, object]) -> None:
+        with self._event_lock:
+            request_id = message.get("request_id")
+            if not isinstance(request_id, str) or request_id != next(iter(self._interactions), None):
+                return
+            interaction = self._interactions[request_id]
+            request = interaction.message
+            if request["type"] == "approval_request":
+                if message["type"] != "approval_response" or not isinstance(message.get("approved"), bool):
+                    return
+                answer = {"approved": message["approved"]}
+            else:
+                if message["type"] != "user_question_response":
+                    return
+                options = {option["id"]: option for option in request["options"]}
+                option_id = message.get("option_id")
+                text = message.get("text")
+                if isinstance(option_id, str) and option_id in options:
+                    answer = {"type": "option", "id": option_id, "label": options[option_id]["label"]}
+                elif request["allow_free_text"] and isinstance(text, str) and text.strip():
+                    answer = {"type": "text", "text": text.strip()}
+                else:
+                    return
+            self._remove_interaction(request_id)
+        # Job completion acquires the JobManager lock, whose updates publish
+        # through this adapter. Never call it while holding the event lock.
+        interaction.on_answer(answer)
 
     @staticmethod
     def _wait_for_interaction(waiter: Queue[dict[str, object] | BaseException]) -> dict[str, object]:
@@ -270,28 +331,11 @@ class Bridge:
         server: str | None = None,
         tool_name: str | None = None,
     ) -> bool:
-        # Serialized so concurrent tool calls queue their prompts instead of
-        # racing for each other's answers; the user still answers one at a time.
-        with self._interaction(context) as (owner, waiter):
-            with self._event_lock:
-                self._approval = {
-                    "type": "approval_request",
-                    **owner,
-                    "command": command,
-                    "kind": kind,
-                    "server": server,
-                    "tool_name": tool_name,
-                }
-                self._question = None
-                self._interaction_phase(context, "waiting_approval")
-                self.emit(**self._approval)
-            try:
-                message = self._wait_for_interaction(waiter)
-                return bool(message.get("approved"))
-            finally:
-                with self._event_lock:
-                    self._approval = None
-                    self._interaction_phase(context)
+        with self._interaction(context, {
+            "type": "approval_request", "command": command, "kind": kind,
+            "server": server, "tool_name": tool_name,
+        }) as (_, waiter):
+            return bool(self._wait_for_interaction(waiter)["approved"])
 
 
     def request_user_choice(
@@ -300,40 +344,17 @@ class Bridge:
         options: list[dict[str, object]],
         allow_free_text: bool,
         *, context: ToolExecutionContext,
-    ) -> object:
-        with self._interaction(context) as (owner, waiter):
-            with self._event_lock:
-                self._approval = None
-                self._question = {
-                    "type": "user_question",
-                    **owner,
-                    "question": question,
-                    "options": options,
-                    "allow_free_text": allow_free_text,
-                }
-                self._interaction_phase(context, "waiting_user")
-                self.emit(**self._question)
-            option_by_id = {
-                str(option["id"]): option for option in options
-            }
-            try:
-                while True:
-                    message = self._wait_for_interaction(waiter)
-                    option_id = message.get("option_id")
-                    text = message.get("text")
-                    if isinstance(option_id, str) and option_id in option_by_id:
-                        option = option_by_id[option_id]
-                        return {
-                            "type": "option",
-                            "id": option_id,
-                            "label": option["label"],
-                        }
-                    if allow_free_text and isinstance(text, str) and text.strip():
-                        return {"type": "text", "text": text.strip()}
-            finally:
-                with self._event_lock:
-                    self._question = None
-                    self._interaction_phase(context)
+        on_answer: Callable[[JSONValue], None] | None = None,
+    ) -> JSONValue:
+        message = {
+            "type": "user_question", "question": question,
+            "options": options, "allow_free_text": allow_free_text,
+        }
+        if on_answer is not None:
+            self._enqueue_interaction(context, message, on_answer)
+            return None
+        with self._interaction(context, message) as (_, waiter):
+            return self._wait_for_interaction(waiter)
 
 
     def _emit_runtime_state(

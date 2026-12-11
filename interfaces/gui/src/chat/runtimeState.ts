@@ -67,5 +67,6 @@ export function userMessagePreview(message: Pick<ThreadMessageLike, "content">, 
 export function jobKindLabel(kind: string): string {
   if (kind === "subagent") return "子代理";
   if (kind === "shell") return "后台命令";
+  if (kind === "ask_user") return "待回答问题";
   return kind;
 }

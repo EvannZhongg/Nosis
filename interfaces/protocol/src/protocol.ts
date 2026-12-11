@@ -148,6 +148,7 @@ export type UserQuestionOption = {
 };
 
 export type UserQuestion = {
+  /** Current question in the Bridge interaction FIFO; answering advances it. */
   type: 'user_question';
   job_id?: string | null;
   session_id?: string;
@@ -160,6 +161,7 @@ export type UserQuestion = {
 
 export type BackgroundJob = {
   job_id: string;
+  /** Built-ins include shell, subagent and ask_user. */
   kind: string;
   status: 'submitted' | 'running' | 'completed' | 'failed' | 'cancelled';
   details: Record<string, string>;

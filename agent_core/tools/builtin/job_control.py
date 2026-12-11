@@ -14,20 +14,16 @@ class JobControlTool(Tool):
         return ToolDefinition(
             name=self.name,
             description=(
-                "Manage background shell and subagent jobs in this session. "
-                "Active job IDs and statuses are provided automatically in the "
-                "[Active Jobs] context. get returns one execution "
-                "snapshot, including terminal jobs; cancel requests cancellation "
-                "and returns the current snapshot (running work may still be stopping). "
-                "wait blocks until this job is terminal when its result is needed "
-                "before answering. Ending or cancelling a turn leaves background jobs running. "
-                "Snapshots include original details, elapsed_seconds excluding queue "
-                "time, bounded progress, error and result_summary, never full output "
-                "or the subagent's final report. completed means execution returned, "
-                "not that a shell command succeeded: check result_summary.exit_code "
-                "and timed_out. Recovered interrupted jobs cannot be cancelled; "
-                "their elapsed_seconds is null when the actual duration is unknown. "
-                "Full results are delivered automatically; do not poll for reports."
+                "Inspect, wait for, or cancel background shell, subagent and ask_user jobs. "
+                "Use a job_id from a background call or [Active Jobs]. "
+                "get returns status, progress, errors and a result summary, not full output. "
+                "wait blocks until the job ends; use it when the result is needed "
+                "before continuing, rather than polling get. cancel requests cancellation; "
+                "running work may still be stopping. For ask_user, wait waits for an answer "
+                "and cancel withdraws the question. Ending or cancelling a turn leaves "
+                "background jobs running; finished results are delivered automatically. "
+                "For shell jobs, completed does not imply success: "
+                "check result_summary.exit_code and timed_out."
             ),
             parameters={
                 "type": "object",

@@ -26,9 +26,8 @@ class ComputerActionTool(Tool):
             name=self.name,
             description=(
                 "Operate the visible desktop. By default the result includes a new "
-                "screenshot. Coordinates are zero-based original-image pixels. For "
-                "the full virtual desktop, the Runtime adds its origin, including "
-                "negative screen origins. Pass the source screenshot path as observation "
+                "screenshot. Coordinates are zero-based original-image pixels. "
+                "Pass the source screenshot path as observation "
                 "to get a best-effort pre-action change signal. screen_changed compares "
                 "the frames immediately before and after the action. Pixel changes "
                 "are clues about visible state. Re-observe after an observation_error "

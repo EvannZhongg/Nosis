@@ -43,6 +43,10 @@ def migrate_journal(path: Path) -> bool:
         payload = event["payload"]
         event_type = event.get("event_type")
         updated = False
+        if event_type in {"job_completed", "job_failed", "job_cancelled", "job_interrupted"}:
+            if "user_interaction" not in payload:
+                payload["user_interaction"] = None
+                updated = True
         if event_type == "model_completed":
             usage = payload["usage"]
             if usage is not None:

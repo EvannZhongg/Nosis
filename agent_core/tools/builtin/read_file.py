@@ -15,7 +15,7 @@ class ReadFileTool(Tool):
             description=(
                 "Read a range of lines from a UTF-8 file with line numbers. "
                 "Paths are relative to the workspace root, except "
-                ".nosis/sessions/... paths, which address Runtime Session "
+                ".nosis/sessions/... paths, which address Session "
                 "artifacts. Refuses files larger than 50 MiB. One call "
                 "returns as much as fits in a tool result; when more "
                 "remains the status line reports the 'offset' to continue "

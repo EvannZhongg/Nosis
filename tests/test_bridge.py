@@ -1079,7 +1079,7 @@ class BridgeCancellationTest(BridgeTestCase):
                         self.assertFalse(thread.is_alive())
                         self.assertEqual(errors, [])
                         self.assertEqual([result.status for result in results], ["cancelled"])
-                        self.assertEqual(bridge._waiters, {})
+                        self.assertEqual(bridge._interactions, {})
                     finally:
                         bridge.close()
                         thread.join(3)
@@ -1092,7 +1092,8 @@ class BridgeCancellationTest(BridgeTestCase):
             bridge.host.turns.control = TurnControl()
         with patch.object(first, "_start_reader"), patch.object(second, "_start_reader"):
             first_context = interaction_context(first)
-            with first._interaction(first_context) as (_, current), second._interaction(interaction_context(second)) as (owner, other_session):
+            request = {"type": "approval_request", "command": "command"}
+            with first._interaction(first_context, request) as (_, current), second._interaction(interaction_context(second), request) as (owner, other_session):
                 first.host.turns.enqueue("queued")
                 first.submit({"type": "cancel", "turn_id": "queued"})
                 first.submit({"type": "cancel", "turn_id": "stale"})
@@ -1105,7 +1106,7 @@ class BridgeCancellationTest(BridgeTestCase):
                     "type": "approval_response", "request_id": owner["request_id"], "approved": True,
                 })
                 self.assertTrue(second._wait_for_interaction(other_session)["approved"])
-            with self.assertRaises(Cancelled), first._interaction(first_context):
+            with self.assertRaises(Cancelled), first._interaction(first_context, request):
                 pass
 
 

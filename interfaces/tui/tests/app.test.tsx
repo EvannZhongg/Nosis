@@ -878,6 +878,42 @@ describe('App', () => {
     await waitFor(() => expect(questionResponse()).toMatchObject({ text: 'Redis' }));
   });
 
+  it('advances background questions while idle and clears a cancelled question draft', async () => {
+    const { stdin, lastFrame } = renderApp();
+    await waitForReady(lastFrame);
+    const first = {
+      type: 'user_question' as const, turn_id: 'old', job_id: 'job-first', request_id: 'job-first:1',
+      question: 'First background question?', options: [{ id: 'yes', label: 'Yes' }], allow_free_text: true,
+    };
+    const second = { ...first, job_id: 'job-second', request_id: 'job-second:2', question: 'Second background question?' };
+    const third = { ...first, job_id: 'job-third', request_id: 'job-third:3', question: 'Third background question?' };
+    const snapshot = stateByChannel.get(activeMockChannel);
+    emit({ ...snapshot, phase: 'idle', question: first });
+    await waitFor(() => expect(lastFrame()).toContain(first.question));
+    stdin.write('\r');
+    await waitFor(() => expect(questionResponse()).toMatchObject({ request_id: first.request_id, option_id: 'yes' }));
+    emit({ ...snapshot, phase: 'idle', question: second });
+    await waitFor(() => expect(lastFrame()).toContain(second.question));
+    stdin.write('\u001b[B');
+    await waitFor(() => expect(lastFrame()).toContain('❯ 其他答案'));
+    await typeDraft(stdin, lastFrame, 'unfinished answer');
+    emit({ ...snapshot, phase: 'idle', question: second });
+    await waitFor(() => expect(lastFrame()).toContain('unfinished answer'));
+    emit({ ...snapshot, phase: 'idle', question: third });
+    await waitFor(() => expect(lastFrame()).toContain(third.question));
+    stdin.write('\u001b[B');
+    await waitFor(() => {
+      expect(lastFrame()).toContain('❯ 其他答案');
+      expect(lastFrame()).not.toContain('unfinished answer');
+    });
+    await typeDraft(stdin, lastFrame, 'third answer');
+    stdin.write('\r');
+    await waitFor(() => expect(sent.filter(message => message.type === 'user_question_response').at(-1)).toMatchObject({
+      request_id: third.request_id, text: 'third answer',
+    }));
+    expect(turns()).toHaveLength(0);
+  });
+
   it('cancels the active turn on escape', async () => {
     const { stdin, lastFrame } = renderApp();
     await waitForReady(lastFrame);

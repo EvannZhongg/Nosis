@@ -45,9 +45,8 @@ class SubagentTool(Tool):
             properties["background"] = {
                 "type": "boolean",
                 "description": (
-                    "Run without blocking this tool batch. The call returns "
-                    "a job handle and the final report is delivered "
-                    "automatically at the next safe point, including a later turn."
+                    "Run in the background and return a job handle immediately. "
+                    "Use job_control to wait or cancel."
                 ),
                 "default": False,
             }

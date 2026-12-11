@@ -42,7 +42,7 @@ python scripts/backfill_metadata.py --sessions-dir /path/to/sessions
 
 ## migrate_sessions.py
 
-Session Journal 是 append-only 的 JSONL 记录。历史日志可能缺少 Job 的 `details`、`elapsed_seconds`、`result_summary`、`progress`，或模型用量的 `cache_read_tokens`、`cache_write_tokens`。当前 Runtime 按新格式直接读取，缺少字段的旧日志必须先迁移。升级后、首次启动 Nosis 之前执行（需要 Python >= 3.11）：
+Session Journal 是 append-only 的 JSONL 记录。历史日志可能缺少 Job 的 `details`、`elapsed_seconds`、`result_summary`、`progress`、`user_interaction`，或模型用量的 `cache_read_tokens`、`cache_write_tokens`。当前 Runtime 按新格式直接读取，缺少字段的旧日志必须先迁移。升级后、首次启动 Nosis 之前执行（需要 Python >= 3.11）：
 
 ```bash
 # 先完全退出 Nosis（TUI、GUI 与 Bridge），再执行
@@ -54,6 +54,7 @@ python scripts/migrate_sessions.py --sessions-dir /path/to/sessions
 
 - 逐行校验 JSON；遇到非法事件立即中止，出错日志不改写。
 - 只处理会话自身的日志（文件名与所在目录同名），Artifact 等其它 `.jsonl` 不受影响。
+- 为 `job_completed`、`job_failed`、`job_cancelled`、`job_interrupted` 补充缺失的 `user_interaction: null`；已有答案保留不变。
 - 为 `model_completed.usage` 补充缺失的缓存读写字段，值为 `null`；已有数值（含 `0`）和 `usage: null` 保持不变。历史缓存命中量无法从总 token 数还原，不纳入会话命中率的分子和分母。
 - 需要改写的日志先保存一份 `<name>.jsonl.bak`（内容是这次迁移前的日志），后续再次需要迁移时会覆盖该备份。
 - 通过同目录临时文件加原子替换写回，并保留原文件权限。

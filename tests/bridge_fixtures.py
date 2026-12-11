@@ -38,8 +38,8 @@ class Bridge(SessionBridge):
         return super().serve()
 
     @contextmanager
-    def _interaction(self, context):
-        with super()._interaction(context) as interaction:
+    def _interaction(self, context, message):
+        with super()._interaction(context, message) as interaction:
             self._start_reader()
             yield interaction
 

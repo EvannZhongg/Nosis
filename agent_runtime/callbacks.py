@@ -4,6 +4,7 @@ from dataclasses import dataclass
 from typing import Callable, TYPE_CHECKING
 
 from agent_core import AgentEvent, PlanSnapshot
+from agent_core.tools.context import AskUserCallback
 if TYPE_CHECKING:
     from agent_core.mcp.manager import McpServerStatus
     from .turn_runner import TurnResult
@@ -21,4 +22,4 @@ class RuntimeCallbacks:
     on_turn_start: Callable[[str, str, str], None] = lambda turn_id, text, source: None
     on_turn_finish: Callable[[str, "TurnResult"], None] = lambda turn_id, result: None
     request_permission: Callable[..., bool] = lambda command, **kwargs: False
-    ask_user: Callable[..., object] | None = None
+    ask_user: AskUserCallback | None = None

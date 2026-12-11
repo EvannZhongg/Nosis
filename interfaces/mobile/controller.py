@@ -572,6 +572,9 @@ class MobileController:
 
     async def _interaction(self, c: Conversation, request: dict) -> None:
         request_id = request["request_id"]
+        for previous in list(c.interactions):
+            if previous != request_id:
+                await self._resolve(c, previous, "请求已结束。")
         if request_id in c.interactions:
             return
         approval = request["type"] == "approval_request"
@@ -728,9 +731,6 @@ class MobileController:
                 text = event["error"]["message"] if event.get("error") else self._status(c)
                 await self._show(c, title, text)
         elif kind == "runtime_state":
-            for request in (event["approval"], event["question"]):
-                if request is not None:
-                    await self._interaction(c, request)
             pending = [
                 value["request_id"]
                 for value in (event["approval"], event["question"])
@@ -739,6 +739,9 @@ class MobileController:
             for request_id in list(c.interactions):
                 if request_id not in pending:
                     await self._resolve(c, request_id, "请求已结束。")
+            for request in (event["approval"], event["question"]):
+                if request is not None:
+                    await self._interaction(c, request)
         elif kind == "user_steer_rejected":
             await self._show(c, "补充指令未接收", "当前执行已经结束，请重新发送。")
         elif kind == "attachment_replaced":

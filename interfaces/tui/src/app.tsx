@@ -57,6 +57,7 @@ export function App(props: AppProps): React.ReactElement {
   const [state, dispatch] = useReducer(reducer, initialState);
   const [draft, setDraft] = useState('');
   const [questionDraft, setQuestionDraft] = useState('');
+  useEffect(() => setQuestionDraft(''), [state.question?.requestId]);
   const [permissionChoice, setPermissionChoice] = useState<PermissionPreset | null>(null);
   const [selection, setSelection] = useState<SessionSelection>(() => ({ workspace: props.workspace, sessionId: null, channelId: randomUUID() }));
   const [settingsMode, setSettingsMode] = useState<'model' | 'provider' | null>(null);

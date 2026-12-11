@@ -57,12 +57,13 @@ export function BackgroundJobs({ jobs, open, disabled, onOpenChange }: {
           <LoaderCircle size={12} className="spin" />
           <span>{jobKindLabel(job.kind)}</span>
           <code title={job.job_id}>{job.job_id}</code>
-          <small>{job.status === "submitted" ? "等待开始" : "运行中"}</small>
+          <small>{job.kind === "ask_user" ? "等待回答" : job.status === "submitted" ? "等待开始" : "运行中"}</small>
         </button>)}
       </div>
       {selectedJob && <div className={`background-job-popover ${detailsSide}`} role="dialog" aria-label={`${jobKindLabel(selectedJob.kind)}详情`}>
         <div className="background-job-popover-title">{jobKindLabel(selectedJob.kind)}</div>
         {selectedJob.kind === "shell" && <pre className="background-job-command">{selectedJob.details.command}</pre>}
+        {selectedJob.kind === "ask_user" && <p>{selectedJob.details.question}</p>}
         {selectedJob.kind === "subagent" && <div className="background-job-task">
           <div className="background-job-role">{selectedJob.details.role}</div>
           <p>{selectedJob.details.task}</p>

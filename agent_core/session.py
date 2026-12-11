@@ -120,6 +120,7 @@ class JobExecution:
     progress: dict[str, JSONValue] | None = None
     result_summary: dict[str, JSONValue] | None = None
     result_content: str | None = None
+    user_interaction: str | None = None
     delivered_turn_id: str | None = None
 
     @property
@@ -179,6 +180,7 @@ class Session:
             for job_id in payload.get("job_ids", ()):
                 self.jobs[job_id].delivered_turn_id = event.turn_id
                 self.jobs[job_id].result_content = None
+                self.jobs[job_id].user_interaction = None
             if event.turn_id is not None and message.is_user_authored:
                 source = payload.get("user_source", "user_input")
                 if source not in {
@@ -320,6 +322,7 @@ class Session:
                 job.elapsed_seconds = payload["elapsed_seconds"]
                 job.result_summary = payload["result_summary"]
                 job.result_content = payload.get("result_content")
+                job.user_interaction = payload["user_interaction"]
                 job.progress = payload["progress"]
                 job.error = (
                     payload.get("error")
@@ -389,6 +392,7 @@ class Session:
                             "result_summary": None,
                             "progress": None,
                             "result_content": '{"ok": false, "error": {"type": "interrupted"}}',
+                            "user_interaction": None,
                         },
                     )
                 )
@@ -545,6 +549,7 @@ class Session:
         progress: dict[str, JSONValue] | None,
         result_content: str,
         error: str | None = None,
+        user_interaction: str | None = None,
     ) -> None:
         payload: dict[str, object] = {
             "job_id": job_id,
@@ -554,6 +559,7 @@ class Session:
             "result_summary": result_summary,
             "progress": progress,
             "result_content": result_content,
+            "user_interaction": user_interaction,
         }
         if error is not None:
             payload["error"] = error
@@ -570,6 +576,7 @@ class Session:
             ]
             if not ready:
                 return False
+            ordinary = [job for job in ready if job.user_interaction is None]
             content = "\n\n".join(
                 "[Background job result]\n"
                 f"job_id: {job.job_id}\n"
@@ -577,12 +584,24 @@ class Session:
                 f"kind: {job.kind}\n"
                 f"status: {job.status}\n"
                 f"result: {job.result_content}"
-                for job in ready
+                for job in ordinary
             )
-            self.add_item(
-                "user", content, timestamp_utc=timestamp_utc, origin="job_result",
-                job_ids=tuple(job.job_id for job in ready),
-            )
+            if ordinary:
+                self.add_item(
+                    "user", content, timestamp_utc=timestamp_utc, origin="job_result",
+                    job_ids=tuple(job.job_id for job in ordinary),
+                )
+            for job in ready:
+                if job.user_interaction is not None:
+                    self.add_item(
+                        "user",
+                        "[Background question answer]\n"
+                        f"job_id: {job.job_id}\n"
+                        f"origin_turn_id: {job.origin_turn_id}\n"
+                        f"{job.user_interaction}",
+                        timestamp_utc=timestamp_utc, origin="user_interaction",
+                        user_source="question_response", job_ids=(job.job_id,),
+                    )
             return True
 
     def set_archived_summary(

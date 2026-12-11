@@ -140,6 +140,31 @@ describe("session connection recovery", () => {
     expect(runtime.questionDraft).toBe("my answer");
   });
 
+  it("advances background questions from snapshots and preserves only the current draft", async () => {
+    const first = {
+      type: "user_question" as const, turn_id: "first", job_id: "job-first", request_id: "job-first:1",
+      question: "First?", options: [{ id: "yes", label: "Yes" }], allow_free_text: true,
+    };
+    const second = { ...first, job_id: "job-second", request_id: "job-second:2", question: "Second?" };
+    const jobs = [first, second].map((question) => ({
+      job_id: question.job_id, kind: "ask_user", status: "running" as const, details: { question: question.question },
+    }));
+    await synchronize({ ...snapshot, question: first, jobs });
+    await act(async () => runtime.setQuestionDraft("keep this"));
+    await act(async () => latest().receive({ ...snapshot, question: first, jobs, event_sequence: 13 }));
+    expect(runtime.questionDraft).toBe("keep this");
+    await act(async () => runtime.answerQuestion({ text: "first answer" }));
+    expect(latest().sent.at(-1)).toEqual({ type: "user_question_response", request_id: first.request_id, text: "first answer" });
+    await act(async () => latest().receive({ ...snapshot, question: second, jobs: jobs.slice(1), event_sequence: 14 }));
+    expect(runtime.question?.question).toBe("Second?");
+    expect(runtime.questionDraft).toBe("");
+    await act(async () => runtime.setQuestionDraft("discard when cancelled"));
+    await act(async () => latest().receive({ ...snapshot, event_sequence: 15 }));
+    expect(runtime.question).toBeNull();
+    expect(runtime.questionDraft).toBe("");
+    expect(runtime.jobs).toEqual([]);
+  });
+
   it("silently drops an expired idle connection and reconnects on the next message", async () => {
     await synchronize();
     await act(async () => latest().fail());

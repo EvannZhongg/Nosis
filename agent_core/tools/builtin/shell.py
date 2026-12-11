@@ -94,7 +94,7 @@ class ShellTool(Tool):
         filesystem_description = (
             "Workspace scope primarily grants writes to the workspace and "
             "private temporary directory; host files remain readable. On "
-            "Windows, the restricted token is a best-effort write boundary: "
+            "Windows, workspace scope is a best-effort write boundary: "
             "locations already writable by Everyone are an exception. "
             if getattr(workspace_policy, "host_filesystem", None)
             is FilesystemAccess.WRITE_RESTRICTED
@@ -156,9 +156,8 @@ class ShellTool(Tool):
             properties["background"] = {
                 "type": "boolean",
                 "description": (
-                    "Run without blocking this tool batch. The call returns "
-                    "a job handle and the completed result is delivered "
-                    "automatically at the next safe point, including a later turn."
+                    "Run in the background and return a job handle immediately. "
+                    "Use job_control to wait or cancel."
                 ),
                 "default": False,
             }

@@ -41,12 +41,11 @@ class WebFetchTool(Tool):
         return ToolDefinition(
             name=self.name,
             description=(
-                "Fetch a public HTTP(S) URL via DeepSeek and return its title "
+                "Fetch a public HTTP(S) URL and return its title "
                 "and bounded Markdown content."
             ) if provider == "deepseek" else (
                 "Fetch a public HTTP(S) URL and return its status, final URL, "
-                "content type, and bounded text content. Redirects and DNS "
-                "targets are checked to prevent access to private networks."
+                "content type, and bounded text content."
             ),
             parameters={
                 "type": "object",

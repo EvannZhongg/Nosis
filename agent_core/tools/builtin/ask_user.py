@@ -1,3 +1,6 @@
+from dataclasses import replace
+from typing import Callable
+
 from ..base import JSONValue, Tool, ToolDefinition
 from ..context import ToolExecutionContext
 
@@ -13,7 +16,9 @@ class AskUserTool(Tool):
             name=self.name,
             description=(
                 "Ask the user to choose from a short list when their input is "
-                "needed to continue. Use this instead of guessing a preference."
+                "needed to continue. Use this instead of guessing a preference. "
+                "Set background=true when independent work can continue while "
+                "the user answers."
             ),
             parameters={
                 "type": "object",
@@ -45,6 +50,11 @@ class AskUserTool(Tool):
                         ),
                         "default": False,
                     },
+                    **({"background": {
+                        "type": "boolean",
+                        "description": "Return a job handle immediately; manage it with job_control.",
+                        "default": False,
+                    }} if context.jobs is not None else {}),
                 },
                 "required": ["question", "options"],
                 "additionalProperties": False,
@@ -60,6 +70,7 @@ class AskUserTool(Tool):
             "question",
             "options",
             "allow_free_text",
+            "background",
         }
         if unknown_arguments:
             fields = ", ".join(sorted(unknown_arguments))
@@ -126,23 +137,48 @@ class AskUserTool(Tool):
         allow_free_text = arguments.get("allow_free_text", False)
         if not isinstance(allow_free_text, bool):
             raise ValueError("'allow_free_text' must be a boolean")
+        background = arguments.get("background", False)
+        if not isinstance(background, bool):
+            raise ValueError("'background' must be a boolean")
         if not context.interactive or context.ask_user is None:
             raise RuntimeError("user interaction is unavailable")
         question = question.strip()
-        result = context.ask_user(question, options, allow_free_text, context=context)
-        if isinstance(result, dict) and result.get("type") == "option":
-            option_id = result.get("id")
-            label = result.get("label")
-            context.session.record_user_interaction(
-                f"Question: {question}\n"
-                f"User selected: {option_id} ({label})",
-                "question_response",
-            )
-        elif isinstance(result, dict) and result.get("type") == "text":
-            answer = result.get("text")
-            if isinstance(answer, str):
-                context.session.record_user_interaction(
-                    f"Question: {question}\nUser answer: {answer}",
-                    "question_response",
+        if background:
+            from ...jobs import JobContext, JobResult
+
+            jobs = context.jobs
+            turn_id = context.session.current_turn_id
+            if jobs is None or turn_id is None:
+                raise ValueError("background ask_user requires an active JobManager turn")
+
+            def start(job: JobContext, complete: Callable[[JobResult], None]) -> None:
+                context.ask_user(
+                    question, options, allow_free_text,
+                    context=replace(
+                        context, job_id=job.job_id, origin_turn_id=job.origin_turn_id,
+                        cancellation=job.cancellation, allow_interaction=context.interactive,
+                    ),
+                    on_answer=lambda answer: complete(JobResult(
+                        output={"question": question, "answer": answer},
+                        result_summary={"answered": True},
+                        user_interaction=_answer_content(question, answer),
+                    )),
                 )
+
+            return jobs.submit_external(
+                "ask_user", turn_id, start, details={"question": question},
+            ).to_dict()
+        result = context.ask_user(question, options, allow_free_text, context=context)
+        content = _answer_content(question, result)
+        if content is not None:
+            context.session.record_user_interaction(content, "question_response")
         return result
+
+
+def _answer_content(question: str, result: JSONValue) -> str | None:
+    if isinstance(result, dict):
+        if result.get("type") == "option":
+            return f"Question: {question}\nUser selected: {result.get('id')} ({result.get('label')})"
+        if result.get("type") == "text" and isinstance(result.get("text"), str):
+            return f"Question: {question}\nUser answer: {result['text']}"
+    return None

@@ -44,8 +44,7 @@ class ListDirectoryTool(Tool):
             description=(
                 "Discover workspace entries with glob filtering, optional "
                 "recursive traversal, and stable lexicographic cursor "
-                "pagination. Each call scans the requested tree but keeps "
-                "only one result page in memory. Symlinks and directory "
+                "pagination. Symlinks and directory "
                 "junctions are listed but never traversed. Listings time out "
                 f"after {DEFAULT_LIST_TIMEOUT_SECONDS} seconds by default."
             ),

@@ -169,7 +169,7 @@ export function Composer({ runtime }: { runtime: SessionRuntime }) {
   return <div className="composer-area">
     {runtime.attachmentReplaced && <div className="attachment-replaced" role="status"><span>此会话由另一个页面控制，可在此页面手动接管。</span><button type="button" onClick={runtime.takeOverAttachment} disabled={runtime.attaching}>{runtime.attaching ? "正在接管…" : "在此页面接管"}</button></div>}
     {!runtime.attachmentReplaced && runtime.approval && <div className="approval-card" role="region" aria-label="工具执行确认"><div className="approval-title"><ShieldCheck size={17} /> 允许执行此工具调用？</div><pre>{runtime.approval.command}</pre><div className="approval-actions"><button onClick={() => runtime.respondToApproval(false)}>拒绝</button><button className="approve-button" onClick={() => runtime.respondToApproval(true)}>允许执行</button></div></div>}
-    {!runtime.attachmentReplaced && runtime.question && <div className="question-card" role="region" aria-label="需要你的选择">
+    {!runtime.attachmentReplaced && runtime.question && <div key={runtime.question.request_id} className="question-card" role="region" aria-label="需要你的选择">
       <div className="question-title"><MessageCircleQuestion size={18} /><span>{runtime.question.question}</span></div>
       <div className="question-options">{runtime.question.options.map((option) => <button type="button" className="question-option" key={option.id} autoFocus={option.id === questionFocusOptionId} onClick={() => runtime.answerQuestion({ option_id: option.id })}>
         <span className="question-option-heading"><span>{option.label}</span>{option.recommended && <span className="recommended-badge">推荐</span>}</span>

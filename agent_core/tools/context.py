@@ -1,6 +1,6 @@
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import TYPE_CHECKING, Callable
+from typing import TYPE_CHECKING, Callable, Protocol
 
 from ..session_paths import default_sessions_directory
 from ..turn_control import TurnControl
@@ -23,6 +23,20 @@ if TYPE_CHECKING:
     from ..jobs import JobManager
     from ..memory import MemoryManager
     from ..image_generation import ImageGenerator
+
+
+class AskUserCallback(Protocol):
+    def __call__(
+        self,
+        question: str,
+        options: list[dict[str, JSONValue]],
+        allow_free_text: bool,
+        *,
+        context: "ToolExecutionContext",
+        on_answer: Callable[[JSONValue], None] | None = None,
+    ) -> JSONValue:
+        """Return the answer, or register on_answer and return immediately."""
+        ...
 
 
 @dataclass(frozen=True)
@@ -84,9 +98,7 @@ class ToolExecutionContext:
     allow_interaction: bool = True
     skills: "SkillRegistry | None" = None
     plan: "PlanManager | None" = None
-    ask_user: (
-        Callable[..., JSONValue] | None
-    ) = None
+    ask_user: AskUserCallback | None = None
     scheduler: object | None = None
     session_permissions: Callable[[str], "AbstractContextManager[PermissionController]"] | None = None
     memory: "MemoryManager | None" = None

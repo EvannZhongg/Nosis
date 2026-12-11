@@ -2,7 +2,14 @@ import tempfile
 import unittest
 from pathlib import Path
 
-from agent_core import ComputerActionTool, ImagePart, Session, ToolExecutionContext, Workspace
+from agent_core import (
+    ComputerActionTool,
+    ComputerScreenshotTool,
+    ImagePart,
+    Session,
+    ToolExecutionContext,
+    Workspace,
+)
 from agent_core.tools.context import DesktopResult, DesktopWindow
 from tests.image_fixtures import png_bytes
 
@@ -20,7 +27,13 @@ class ComputerActionToolTest(unittest.TestCase):
         definition = tool.definition(context)
         actions = definition.parameters["properties"]["action"]["enum"]
 
-        self.assertIn("negative screen origins", definition.description)
+        self.assertIn("zero-based original-image pixels", definition.description)
+        # The shared coordinate space is declared once, on the screenshot tool
+        # whose image is what the model maps back to computer_action pixels.
+        self.assertIn(
+            "negative coordinate",
+            ComputerScreenshotTool().definition(context).description,
+        )
         self.assertEqual(
             set(actions),
             {

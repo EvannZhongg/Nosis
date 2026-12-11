@@ -66,6 +66,7 @@ export function useSessionRuntime({
   const [pendingPermissionPreset, setPendingPermissionPreset] = useState<PermissionPreset | null>(null);
   const [pendingProvider, setPendingProvider] = useState<string | null>(null);
   const [questionDraft, setQuestionDraft] = useState("");
+  useEffect(() => setQuestionDraft(""), [question?.request_id]);
   const [pendingFiles, setPendingFiles] = useState<File[]>([]);
   const [uploadingAttachments, setUploadingAttachments] = useState(false);
   const [initialPromptDraft, setInitialPromptDraft] = useState<string | null>(null);
@@ -428,7 +429,6 @@ export function useSessionRuntime({
         if (applied.approval !== undefined) setApproval(applied.approval);
         if (applied.question !== undefined) {
           setQuestion(applied.question);
-          setQuestionDraft("");
         }
         if (applied.permissionPreset !== undefined) setPermissionPreset(applied.permissionPreset);
         if (applied.finished) endTurn();

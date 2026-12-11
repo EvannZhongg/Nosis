@@ -429,6 +429,53 @@ class MobileTest(unittest.IsolatedAsyncioTestCase):
         await self.settle()
         self.assertNotIn(request["request_id"], c.interactions)
 
+    async def test_background_question_queue_advances_and_invalidates_old_cards(self):
+        c, channel = await self.open()
+        first = {
+            "type": "user_question", "turn_id": "first", "job_id": "job-first",
+            "session_id": c.session_id, "request_id": "job-first:1", "question": "First?",
+            "options": [{"id": "yes", "label": "Yes"}], "allow_free_text": True,
+        }
+        second = dict(first, job_id="job-second", request_id="job-second:2", question="Second?")
+        jobs = [{"job_id": request["job_id"], "kind": "ask_user", "status": "running",
+                 "details": {"question": request["question"]}} for request in (first, second)]
+        channel.emit(dict(channel.state, phase="idle", turn_id=None, question=first, jobs=jobs))
+        await self.settle()
+        card_id = c.interactions[first["request_id"]]
+        token = self.transport.messages[card_id][1].buttons[0].token
+        await self.controller.receive_action("chat", "ou_owner", card_id, token)
+        channel.emit(dict(channel.state, question=second, jobs=jobs[1:]))
+        channel.emit(second)
+        await self.settle()
+        self.assertEqual(list(c.interactions), [second["request_id"]])
+        self.assertFalse(self.transport.messages[card_id][1].buttons)
+        count = len(channel.sent)
+        await self.controller.receive_action("chat", "ou_owner", card_id, token)
+        self.assertEqual(len(channel.sent), count)
+        await self.text("second answer")
+        self.assertEqual(channel.sent[-1], {
+            "type": "user_question_response", "request_id": second["request_id"], "text": "second answer",
+        })
+        channel.emit(dict(channel.state, question=None, jobs=[]))
+        await self.settle()
+        self.assertFalse(c.interactions)
+
+    async def test_question_handoff_closes_previous_card_before_showing_the_next(self):
+        c, channel = await self.open()
+        first = await self.question(c, channel)
+        previous_id = c.interactions[first["request_id"]]
+        second = dict(first, request_id="job-next:2", job_id="job-next", question="Next?")
+        async def show_next(chat_id, card):
+            if card.text.startswith("Next?"):
+                self.assertFalse(self.transport.messages[previous_id][1].buttons)
+            return await original_send(chat_id, card)
+
+        original_send = self.transport.send
+        with patch.object(self.transport, "send", side_effect=show_next):
+            channel.emit(dict(channel.state, question=second))
+            await self.settle()
+        self.assertEqual(list(c.interactions), [second["request_id"]])
+
     async def test_snapshot_restores_an_interaction_after_failed_delivery(self):
         c, channel = await self.open()
         with self.assertLogs("interfaces.mobile", level="ERROR"):

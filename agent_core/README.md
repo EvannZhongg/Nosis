@@ -209,7 +209,11 @@ Responses 工具参数从 `response.completed` 的完整 output 读取，推理�
 
 `JobManager` 管理可取消的后台任务和状态事件，供子 Agent 等长任务使用。Job 快照（原始详情、耗时、progress、错误与结果摘要）随 Journal 持久化，Turn 恢复后仍可由 `job_control` 查询；已恢复的中断 Job 不能再取消。
 
-Turn 取消和 JobManager 关闭最多等待 10 秒回收后台任务。任务未停止或进程回收失败时，Turn 记录失败，执行面禁止继续执行、重建或切换 Session，须重启该 Session Runtime；不会把仍运行的任务伪装为已取消并放行下一轮。取消订阅者在管理器锁外调用；取消后才返回的普通结果不再作为成功结果交付。
+`ask_user(background=true)` 注册由外部回答完成的 Job，立即返回句柄，等待用户时不占用工作线程。`job_control` 的 get、wait、cancel 分别查询、等待和撤销问题；Turn 结束或取消不会撤销后台问题。回答先保存为 Job 终态，Agent 在既有安全点将其作为 `question_response` 用户输入锚点写入上下文，并在同一 Journal 事件中标记已交付。空闲时到达的回答留待下一个 Turn，不自动发起模型调用；重启前未回答的问题按未完成 Job 恢复为 interrupted。
+
+Runtime 注入的 `AskUserCallback` 在没有 `on_answer` 时同步返回答案；提供 `on_answer` 时注册回调并立即返回，由 `context.cancellation` 撤销尚未回答的请求。两种模式共用同一交互通道。
+
+执行面重建和 JobManager 关闭最多等待 10 秒回收后台任务。任务未停止或进程回收失败时，执行面禁止继续执行、重建或切换 Session，须重启该 Session Runtime；不会把仍运行的任务伪装为已取消并放行下一轮。取消订阅者在管理器锁外调用；取消后才返回的普通结果不再作为成功结果交付。
 
 `SchedulerService` 定义 one-shot、interval、cron trigger，以及任务、运行记录、错过执行的处理和 JSONL 持久化。它通过注入的 runner 发起 Agent Turn，但不负责组装应用 Runtime。领导权锁争用时继续轮询；其他文件系统错误会记录异常与调度数据路径，结束调度循环并释放领导权锁。
 

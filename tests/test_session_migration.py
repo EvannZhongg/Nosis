@@ -180,6 +180,7 @@ class SessionMigrationTest(unittest.TestCase):
                 event(2, "job_completed", {
                     "job_id": "job-1", "kind": "shell", "status": "completed",
                     "elapsed_seconds": 1.0, "result_summary": {"exit_code": 0}, "progress": None, "result_content": "hi",
+                    "user_interaction": None,
                 }),
             ])
 
@@ -188,6 +189,53 @@ class SessionMigrationTest(unittest.TestCase):
             self.assertIn("Migrated 0 Session journal(s), skipped 1", result.stdout)
             self.assertEqual(path.read_bytes(), body)
             self.assertFalse(path.with_name(path.name + ".bak").exists())
+
+    def test_job_interactions_migrate_preserve_answers_and_replay(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            path = root / "s" / "s.jsonl"
+            records = [event(1, "turn_started", {"status": "running"})]
+            statuses = ("completed", "failed", "cancelled", "interrupted")
+            for status in statuses:
+                records.append(event(len(records) + 1, f"job_{status}", {
+                    "job_id": status, "kind": "shell", "status": status,
+                    "elapsed_seconds": 0, "result_summary": {}, "progress": None,
+                    "result_content": "result",
+                }))
+            answer = "Question: 存储？\nUser answer: SQLite"
+            records.append(event(len(records) + 1, "job_completed", {
+                "job_id": "answered", "kind": "ask_user", "status": "completed",
+                "elapsed_seconds": 1.0, "result_summary": {"answered": True},
+                "progress": None, "result_content": "answer", "user_interaction": answer,
+            }))
+            original = write_journal(path, records)
+            with self.assertRaisesRegex(KeyError, "user_interaction"):
+                JsonlSessionStore(root, group_by_workspace=False).load("s", recover=False)
+
+            first = run_migration(root)
+
+            self.assertIn("Migrated 1 Session journal(s)", first.stdout)
+            backup = path.with_name(path.name + ".bak")
+            self.assertEqual(backup.read_bytes(), original)
+            with path.open(encoding="utf-8") as file:
+                migrated = [json.loads(line) for line in file]
+            self.assertEqual(migrated[0], records[0])
+            self.assertEqual(migrated[-1], records[-1])
+            for record in migrated[1:-1]:
+                self.assertIsNone(record["payload"]["user_interaction"])
+                self.assertEqual(record["payload"]["elapsed_seconds"], 0)
+                self.assertEqual(record["payload"]["result_summary"], {})
+            restored = JsonlSessionStore(root, group_by_workspace=False).load("s", recover=False)
+            for status in statuses:
+                self.assertEqual(restored.jobs[status].status, status)
+                self.assertIsNone(restored.jobs[status].user_interaction)
+            self.assertEqual(restored.jobs["answered"].user_interaction, answer)
+
+            after_first = path.read_bytes()
+            second = run_migration(root)
+            self.assertIn("Migrated 0 Session journal(s)", second.stdout)
+            self.assertEqual(path.read_bytes(), after_first)
+            self.assertEqual(backup.read_bytes(), original)
 
     def test_rerun_overwrites_a_stale_backup(self) -> None:
         with tempfile.TemporaryDirectory() as directory:

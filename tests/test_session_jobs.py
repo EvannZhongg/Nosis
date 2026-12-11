@@ -284,7 +284,7 @@ class SessionJobRuntimeTest(BridgeTestCase):
                 self.assertEqual(self.jobs.get(handle.job_id).status, "cancelled")
                 self.assertIsNone(self.bridge._approval)
                 self.assertIsNone(self.bridge._question)
-                self.assertEqual(self.bridge._waiters, {})
+                self.assertEqual(self.bridge._interactions, {})
 
     def test_cancelled_queued_interaction_does_not_wait_for_another_jobs_approval(self):
         first = self.submit_interaction()
