@@ -114,7 +114,7 @@ def load_tool_settings(path: Path) -> ToolSettings:
 def _load_tool_provider(
     value: object, tool: str, choices: tuple[str, ...],
 ) -> tuple[str, str | None]:
-    """Resolve one tool's provider and key; the first choice is keyless."""
+    """Resolve one tool's provider and key; the first choice has no settings."""
     if not isinstance(value, dict):
         raise ValueError(f"config field '{tool}' must be an object")
     provider = value.get("provider")

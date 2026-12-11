@@ -20,8 +20,6 @@ KEENABLE_SEARCH_URL = "https://api.keenable.ai/v1/search"
 # to the public endpoint and name the app in X-Keenable-Title.
 KEENABLE_PUBLIC_SEARCH_URL = "https://api.keenable.ai/v1/search/public"
 KEENABLE_APP_TITLE = "Nosis"
-# Providers that work without an API key, so a missing key is not a fallback.
-KEYLESS_PROVIDERS = ("duckduckgo", "keenable")
 
 
 class WebSearchTool(Tool):
@@ -138,7 +136,7 @@ class WebSearchTool(Tool):
                 )
 
         fallback_reason = None
-        if provider not in KEYLESS_PROVIDERS and not config.api_key:
+        if provider in ("exa", "deepseek") and not config.api_key:
             fallback_reason = "missing_api_key"
         else:
             try:
@@ -281,7 +279,8 @@ def _search_keenable(
     if api_key:
         url, headers = KEENABLE_SEARCH_URL, {"X-API-Key": api_key}
     else:
-        url, headers = KEENABLE_PUBLIC_SEARCH_URL, {"X-Keenable-Title": KEENABLE_APP_TITLE}
+        url = KEENABLE_PUBLIC_SEARCH_URL
+        headers = {"X-Keenable-Title": KEENABLE_APP_TITLE}
     with httpx.Client(timeout=20.0) as client:
         response = client.post(
             url,
@@ -297,9 +296,7 @@ def _search_keenable(
 
     results: list[JSONValue] = []
     for item in items[:num_results]:
-        snippet = (item.get("snippet") or item.get("description") or "")[
-            :MAX_HIGHLIGHT_CHARACTERS
-        ]
+        snippet = item.get("snippet") or ""
         results.append({
             "title": item.get("title"),
             "url": item.get("url"),

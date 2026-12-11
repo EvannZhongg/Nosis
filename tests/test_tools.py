@@ -1387,9 +1387,9 @@ class KeenableSearchToolTest(unittest.TestCase):
     def test_keyless_search_uses_public_endpoint_without_fallback(self) -> None:
         self.request.return_value = httpx.Response(200, json={"query": "asyncio", "results": [
             {"title": "Coroutines and Tasks", "url": "https://docs.python.org/3/library/asyncio-task.html",
-             "description": "", "snippet": "x" * 1200, "published_at": "2025-01-02T00:00:00Z"},
+             "snippet": "x" * 1000, "published_at": "2025-01-02T00:00:00Z"},
             {"title": "asyncio", "url": "https://docs.python.org/3/library/asyncio.html",
-             "description": "Asynchronous I/O", "snippet": ""},
+             "acquired_at": "2025-01-03T00:00:00Z"},
         ]})
         with patch("ddgs.DDGS") as ddgs:
             result = self.tool().execute({"query": "asyncio taskgroup", "num_results": 2})
@@ -1408,7 +1408,7 @@ class KeenableSearchToolTest(unittest.TestCase):
                  "url": "https://docs.python.org/3/library/asyncio-task.html",
                  "published_date": "2025-01-02T00:00:00Z", "highlights": ["x" * 1000]},
                 {"title": "asyncio", "url": "https://docs.python.org/3/library/asyncio.html",
-                 "published_date": None, "highlights": ["Asynchronous I/O"]},
+                 "published_date": None, "highlights": None},
             ],
         })
 
