@@ -1,0 +1,12 @@
+{
+  "floo": {
+    "type": "http",
+    "url": "https://api.getfloo.com/mcp",
+    "headers": {
+      "Authorization": "${FLOO_KEY}"
+    },
+    "tools": {
+      "approval": "always"
+    }
+  }
+}

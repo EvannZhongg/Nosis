@@ -1,0 +1,13 @@
+{
+  "name": "floo",
+  "version": "0.1.0",
+  "description": "Build and run production web apps through the Floo MCP server",
+  "capabilities": [
+    "mcp"
+  ],
+  "components": {
+    "mcp": [
+      ".mcp.json"
+    ]
+  }
+}
