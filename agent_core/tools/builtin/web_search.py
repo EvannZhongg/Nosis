@@ -15,6 +15,13 @@ MAX_HIGHLIGHT_CHARACTERS = 1000
 DEEPSEEK_MAX_QUERY_CHARACTERS = 128
 DEEPSEEK_SEARCH_URL = "https://api.deepseek.com/v1/tools/search"
 EXA_SEARCH_URL = "https://api.exa.ai/search"
+KEENABLE_SEARCH_URL = "https://api.keenable.ai/v1/search"
+# Keenable also answers without a key (rate-limited by IP); keyless calls go
+# to the public endpoint and name the app in X-Keenable-Title.
+KEENABLE_PUBLIC_SEARCH_URL = "https://api.keenable.ai/v1/search/public"
+KEENABLE_APP_TITLE = "Nosis"
+# Providers that work without an API key, so a missing key is not a fallback.
+KEYLESS_PROVIDERS = ("duckduckgo", "keenable")
 
 
 class WebSearchTool(Tool):
@@ -131,7 +138,7 @@ class WebSearchTool(Tool):
                 )
 
         fallback_reason = None
-        if provider != "duckduckgo" and not config.api_key:
+        if provider not in KEYLESS_PROVIDERS and not config.api_key:
             fallback_reason = "missing_api_key"
         else:
             try:
@@ -144,6 +151,8 @@ class WebSearchTool(Tool):
                     results = _search_deepseek(
                         query, num_results, cast(str, config.api_key),
                     )
+                elif provider == "keenable":
+                    results = _search_keenable(query, num_results, config.api_key)
                 else:
                     results = _search_duckduckgo(query, num_results)
             except httpx.HTTPStatusError as error:
@@ -262,6 +271,40 @@ def _search_deepseek(query: str, num_results: int, api_key: str) -> list[JSONVal
             "url": item["url"],
             "published_date": item["date"],
             "highlights": [summary] if summary else None,
+        })
+    return results
+
+
+def _search_keenable(
+    query: str, num_results: int, api_key: str | None,
+) -> list[JSONValue]:
+    if api_key:
+        url, headers = KEENABLE_SEARCH_URL, {"X-API-Key": api_key}
+    else:
+        url, headers = KEENABLE_PUBLIC_SEARCH_URL, {"X-Keenable-Title": KEENABLE_APP_TITLE}
+    with httpx.Client(timeout=20.0) as client:
+        response = client.post(
+            url,
+            headers=headers,
+            json={
+                "query": query,
+                "max_results": num_results,
+                "snippet_max_length": MAX_HIGHLIGHT_CHARACTERS,
+            },
+        )
+        response.raise_for_status()
+        items = response.json()["results"]
+
+    results: list[JSONValue] = []
+    for item in items[:num_results]:
+        snippet = (item.get("snippet") or item.get("description") or "")[
+            :MAX_HIGHLIGHT_CHARACTERS
+        ]
+        results.append({
+            "title": item.get("title"),
+            "url": item.get("url"),
+            "published_date": item.get("published_at"),
+            "highlights": [snippet] if snippet else None,
         })
     return results
 

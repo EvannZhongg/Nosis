@@ -141,7 +141,7 @@ Workspace 与 Session 元数据的首次登记由 Core 持久化层负责，已�
 
 仓库内的 [`defaults/`](defaults) 是首次初始化时的安装源。已有配置、Prompt、Skill 或 Plugin 目录不会被默认资源覆盖。
 
-`tool_config.json` 提供 `web_search` 和 `web_fetch` 两个配置段。搜索默认使用无需密钥的 `duckduckgo`，也可选择 `exa` 或 `deepseek`；抓取默认使用 `direct`，也可选择 `deepseek`：
+`tool_config.json` 提供 `web_search` 和 `web_fetch` 两个配置段。搜索默认使用无需密钥的 `duckduckgo`，也可选择 `exa`、`deepseek` 或 `keenable`（不填密钥也可使用，填写后走带密钥的接口）；抓取默认使用 `direct`，也可选择 `deepseek`：
 
 ```json
 {
@@ -149,7 +149,8 @@ Workspace 与 Session 元数据的首次登记由 Core 持久化层负责，已�
     "provider": "duckduckgo",
     "providers": {
       "exa": {"key": "${EXA_API_KEY}"},
-      "deepseek": {"key": "${DEEPSEEK_API_KEY}"}
+      "deepseek": {"key": "${DEEPSEEK_API_KEY}"},
+      "keenable": {"key": "${KEENABLE_API_KEY}"}
     }
   },
   "web_fetch": {

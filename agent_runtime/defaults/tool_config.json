@@ -7,6 +7,9 @@
       },
       "deepseek": {
         "key": "${DEEPSEEK_API_KEY}"
+      },
+      "keenable": {
+        "key": "${KEENABLE_API_KEY}"
       }
     }
   },

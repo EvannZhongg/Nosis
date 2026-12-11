@@ -1,7 +1,7 @@
 from dataclasses import dataclass, field
 
 
-WEB_SEARCH_PROVIDERS = ("duckduckgo", "exa", "deepseek")
+WEB_SEARCH_PROVIDERS = ("duckduckgo", "exa", "deepseek", "keenable")
 WEB_FETCH_PROVIDERS = ("direct", "deepseek")
 
 
