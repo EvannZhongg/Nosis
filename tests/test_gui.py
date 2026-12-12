@@ -1480,6 +1480,28 @@ class GuiTest(unittest.TestCase):
 
         self.assertTrue((self.root / "README.md").is_file())
 
+    def test_question_cancellation_is_relayed_without_cancelling_a_turn(self) -> None:
+        bridge = FakeBridge(
+            replies={
+                "open_session": [{"type": "session_ready", "session_id": "shared"}],
+                "user_question_cancel": [
+                    {"type": "runtime_state", "phase": "idle", "question": None}
+                ],
+            }
+        )
+        with self.client(bridge) as client:
+            with client.websocket_connect("/api/session") as websocket:
+                websocket.send_json({"type": "open_session", "session_id": "shared", "attachment_id": "page"})
+                self.assertEqual(websocket.receive_json()["type"], "session_ready")
+                websocket.send_json(
+                    {"type": "user_question_cancel", "request_id": "job:1"}
+                )
+                self.assertEqual(websocket.receive_json()["type"], "runtime_state")
+        self.assertIn(
+            {"type": "user_question_cancel", "request_id": "job:1"}, bridge.sent
+        )
+        self.assertFalse(any(message["type"] == "cancel" for message in bridge.sent))
+
     def test_reconnect_restores_a_user_question(self) -> None:
         question = {
             "type": "user_question",

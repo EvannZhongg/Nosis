@@ -591,6 +591,11 @@ export function useSessionRuntime({
     setQuestion(null);
   }
 
+  function cancelQuestion() {
+    if (!question) return;
+    socketRef.current?.send({ type: "user_question_cancel", request_id: question.request_id });
+  }
+
   async function saveWorkspace(value = workspaceDraft) {
     const nextWorkspace = value.trim();
     if (!nextWorkspace || nextWorkspace === session.workspace) return;
@@ -688,6 +693,7 @@ export function useSessionRuntime({
     takeOverAttachment,
     respondToApproval,
     answerQuestion,
+    cancelQuestion,
     changePermissionPreset,
     changeProvider,
     refreshRuntime,

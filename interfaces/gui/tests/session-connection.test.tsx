@@ -138,6 +138,19 @@ describe("session connection recovery", () => {
     expect(runtime.question?.request_id).toBe(question.request_id);
   });
 
+  it("cancels a background batch and waits for the authoritative snapshot", async () => {
+    const question = {
+      type: "user_question" as const, turn_id: "old", job_id: "job", request_id: "job:1",
+      questions: [{ id: "q1", question: "Continue?", multiple: false, allow_free_text: true, options: [{ id: "yes", label: "Yes" }] }],
+    };
+    await synchronize({ ...snapshot, question });
+    await act(async () => runtime.cancelQuestion());
+    expect(latest().sent.at(-1)).toEqual({ type: "user_question_cancel", request_id: question.request_id });
+    expect(runtime.question?.request_id).toBe(question.request_id);
+    await act(async () => latest().receive({ ...snapshot, event_sequence: 13 }));
+    expect(runtime.question).toBeNull();
+  });
+
   it("advances background questions from snapshots and submits the whole answer set", async () => {
     const first = {
       type: "user_question" as const, turn_id: "first", job_id: "job-first", request_id: "job-first:1",

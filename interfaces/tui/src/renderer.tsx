@@ -513,8 +513,9 @@ export function UserQuestionPrompt({
   const choices = [
     ...item.options,
     ...(item.allow_free_text
-      ? [{ id: '__free_text__', label: '其他答案', description: '输入自定义答案' }]
+      ? [{ id: '__free_text__', label: '补充文字或自定义答案', description: '可与已选项一起提交' }]
       : []),
+    { id: '__confirm__', label: '确认本题', description: '' },
   ];
   return (
     <Box
@@ -524,14 +525,14 @@ export function UserQuestionPrompt({
       borderColor="cyan"
       paddingX={1}
     >
-      <Text color="cyan" bold>{question.questionIndex + 1}/{question.questions.length} {item.question}{item.multiple ? "（可多选）" : ""}</Text>
+      <Text color="cyan" bold>{question.questionIndex + 1}/{question.questions.length} {item.question}{item.multiple ? "（可多选）" : "（单选）"}</Text>
       <Box marginTop={1} flexDirection="column">
         {choices.map((option, index) => {
           const selected = question.selectedIndex === index;
           return (
-            <Box key={option.id} flexDirection="column">
+            <Box key={index} flexDirection="column">
               <Text color={selected ? 'cyan' : undefined} dimColor={!selected} bold={selected}>
-                {selected ? '❯ ' : '  '}{item.multiple ? (question.selectedOptionIds.includes(option.id) ? '[x] ' : '[ ] ') : ''}{option.label}
+                {selected ? '❯ ' : '  '}{index < item.options.length ? (question.selectedOptionIds.includes(option.id) ? '[x] ' : '[ ] ') : ''}{option.label}
                 {'recommended' in option && option.recommended ? '  推荐' : ''}
               </Text>
               {option.description ? <Text dimColor>    {option.description}</Text> : null}
@@ -539,7 +540,8 @@ export function UserQuestionPrompt({
           );
         })}
       </Box>
-      <Text dimColor>↑/↓ select · space toggle multiple · enter confirm</Text>
+      {question.textDraft && <Text dimColor>补充文字：{question.textDraft}</Text>}
+      <Text dimColor>↑/↓ 移动 · space/enter 选择 · 确认本题提交 · esc 取消本批</Text>
     </Box>
   );
 }

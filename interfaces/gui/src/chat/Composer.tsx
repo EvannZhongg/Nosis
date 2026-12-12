@@ -168,7 +168,7 @@ export function Composer({ runtime }: { runtime: SessionRuntime }) {
   return <div className="composer-area">
     {runtime.attachmentReplaced && <div className="attachment-replaced" role="status"><span>此会话由另一个页面控制，可在此页面手动接管。</span><button type="button" onClick={runtime.takeOverAttachment} disabled={runtime.attaching}>{runtime.attaching ? "正在接管…" : "在此页面接管"}</button></div>}
     {!runtime.attachmentReplaced && runtime.approval && <div className="approval-card" role="region" aria-label="工具执行确认"><div className="approval-title"><ShieldCheck size={17} /> 允许执行此工具调用？</div><pre>{runtime.approval.command}</pre><div className="approval-actions"><button onClick={() => runtime.respondToApproval(false)}>拒绝</button><button className="approve-button" onClick={() => runtime.respondToApproval(true)}>允许执行</button></div></div>}
-    {!runtime.attachmentReplaced && runtime.question && <QuestionForm key={runtime.question.request_id} request={runtime.question} onSubmit={runtime.answerQuestion} />}
+    {!runtime.attachmentReplaced && runtime.question && <QuestionForm key={runtime.question.request_id} request={runtime.question} onSubmit={runtime.answerQuestion} onCancel={runtime.cancelQuestion} />}
     <div ref={feedbackRef} className="composer-feedback">
       {runtime.alerts.length > 0 && <div className="feedback-alerts">{runtime.alerts.map((item) => <div className={`feedback-alert ${item.level}`} role="alert" key={item.id}><AlertTriangle size={15} /><span>{item.text}</span><button type="button" aria-label="关闭提示" onClick={() => runtime.dismissAlert(item.id)}><X size={13} /></button></div>)}</div>}
       {runtime.toast && <div className={`feedback-toast ${runtime.toast.level}`} role="status">{runtime.toast.text}</div>}

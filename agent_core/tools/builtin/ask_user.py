@@ -47,7 +47,7 @@ class AskUserTool(Tool):
                                 "allow_free_text": {
                                     "type": "boolean",
                                     "default": False,
-                                    "description": "Allow a custom text answer instead of selecting options.",
+                                    "description": "Allow a text answer or additional text alongside selected options.",
                                 },
                                 "options": {
                                     "type": "array",

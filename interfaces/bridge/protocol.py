@@ -44,7 +44,7 @@ class SessionAlreadyOpenError(ProtocolError):
 
 COMMAND_TYPES = frozenset({
     "open_session", "user_turn", "user_steer", "cancel", "approval_response",
-    "user_question_response", "permission_set", "provider_set", "workspace_set",
+    "user_question_response", "user_question_cancel", "permission_set", "provider_set", "workspace_set",
     "list_sessions", "list_workspaces", "load_session", "session_snapshot", "settings_get",
     "settings_provider_save", "settings_agent_save", "settings_routing_save",
     "runtime_refresh",

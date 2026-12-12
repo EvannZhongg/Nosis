@@ -493,12 +493,15 @@ class MobileTest(unittest.IsolatedAsyncioTestCase):
         await self.controller.receive_action("chat", "ou_owner", card_id, token)
         self.assertEqual(len(channel.sent), count)
         await self.text("second answer")
+        await self.click(1, c.interactions[second["request_id"]])
         self.assertEqual(
             channel.sent[-1],
             {
                 "type": "user_question_response",
                 "request_id": second["request_id"],
-                "answers": [{"question_id": "q1", "text": "second answer"}],
+                "answers": [
+                    {"question_id": "q1", "option_ids": [], "text": "second answer"}
+                ],
             },
         )
         channel.emit(dict(channel.state, question=None, jobs=[]))
@@ -638,6 +641,7 @@ class MobileTest(unittest.IsolatedAsyncioTestCase):
         card_id = c.interactions[request["request_id"]]
         old_token = self.transport.messages[card_id][1].buttons[0].token
         await self.click(0, card_id)
+        await self.click(1, card_id)
         self.assertIn("2/2", self.transport.messages[card_id][1].title)
         self.assertFalse(
             any(message["type"] == "user_question_response" for message in channel.sent)
@@ -672,6 +676,112 @@ class MobileTest(unittest.IsolatedAsyncioTestCase):
         self.assertFalse(c.question_drafts)
         self.assertFalse(self.transport.messages[card_id][1].buttons)
 
+    async def test_question_card_keeps_text_and_selection_until_explicit_confirmation(
+        self,
+    ):
+        c, channel = await self.open()
+        request = await self.question(c, channel)
+        card_id = c.interactions[request["request_id"]]
+        await self.click(1, card_id)
+        self.assertFalse(
+            any(message["type"] == "user_question_response" for message in channel.sent)
+        )
+        await self.text("补充细节")
+        await self.click(0, card_id)
+        card = self.transport.messages[card_id][1]
+        self.assertIn("补充细节", card.text)
+        self.assertTrue(card.buttons[0].label.startswith("☑"))
+        self.assertFalse(
+            any(message["type"] == "user_question_response" for message in channel.sent)
+        )
+        await self.click(2, card_id)
+        self.assertNotIn("补充细节", self.transport.messages[card_id][1].text)
+        await self.text("补充细节")
+        self.assertTrue(
+            self.transport.messages[card_id][1].buttons[0].label.startswith("☑")
+        )
+        await self.click(1, card_id)
+        self.assertEqual(
+            channel.sent[-1],
+            {
+                "type": "user_question_response",
+                "request_id": request["request_id"],
+                "answers": [
+                    {"question_id": "q1", "option_ids": ["a"], "text": "补充细节"}
+                ],
+            },
+        )
+
+    async def test_question_text_recovery_stays_a_draft_and_never_starts_a_turn(self):
+        c, channel = await self.open()
+        request = await self.question(c, channel)
+        record = self.bindings.receive(
+            "feishu", "chat", "ou_owner", "details", "draft-text", ()
+        )
+        self.bindings.prepare_control(
+            record,
+            c.session_id,
+            {
+                "type": "question_text",
+                "request_id": request["request_id"],
+                "question_id": "q1",
+                "text": "details",
+            },
+        )
+        self.controller.bindings = Bindings(self.bindings.path)
+        count = len(channel.sent)
+        await self.controller.recover()
+        self.assertEqual(len(channel.sent), count)
+        self.assertEqual(c.question_drafts[request["request_id"]]["text"], "details")
+        self.assertEqual(
+            self.controller.bindings.messages[json.dumps(["feishu", "draft-text"])][
+                "status"
+            ],
+            "completed",
+        )
+        record = self.controller.bindings.receive(
+            "feishu", "chat", "ou_owner", "late", "stale-text", ()
+        )
+        self.controller.bindings.prepare_control(
+            record,
+            c.session_id,
+            {
+                "type": "question_text",
+                "request_id": "ended",
+                "question_id": "q1",
+                "text": "late",
+            },
+        )
+        await self.controller.recover()
+        self.assertEqual(len(channel.sent), count)
+        self.assertEqual(c.question_drafts[request["request_id"]]["text"], "details")
+
+    async def test_question_can_be_cancelled_from_the_card_or_command_while_idle(self):
+        c, channel = await self.open()
+        for via_command in (False, True):
+            with self.subTest(via_command=via_command):
+                request = await self.question(c, channel)
+                card_id = c.interactions[request["request_id"]]
+                await self.text("unfinished")
+                if via_command:
+                    await self.text("/cancel")
+                else:
+                    await self.click(3, card_id)
+                self.assertEqual(
+                    channel.sent[-1],
+                    {
+                        "type": "user_question_cancel",
+                        "request_id": request["request_id"],
+                    },
+                )
+                self.assertFalse(c.question_drafts)
+                self.assertFalse(self.transport.messages[card_id][1].buttons)
+                self.assertFalse(
+                    any(message["type"] == "cancel" for message in channel.sent)
+                )
+                channel.emit(dict(channel.state, question=None))
+                await self.settle()
+
     async def test_question_button_uses_bridge_and_is_single_use(self):
         c, channel = await self.open()
         await self.question(c, channel)
@@ -679,6 +789,7 @@ class MobileTest(unittest.IsolatedAsyncioTestCase):
         token = self.transport.messages[card_id][1].buttons[0].token
         await self.controller.receive_action("chat", "ou_owner", card_id, token)
         await self.controller.receive_action("chat", "ou_owner", card_id, token)
+        await self.click(1, card_id)
         responses = [
             message for message in channel.sent if message["type"] == "user_question_response"
         ]
@@ -698,6 +809,7 @@ class MobileTest(unittest.IsolatedAsyncioTestCase):
         c, channel = await self.open()
         await self.question(c, channel)
         await self.text("我自己的方案")
+        await self.click(1, c.interactions["turn:q1"])
         self.assertEqual(channel.sent[-1]["answers"][0]["text"], "我自己的方案")
         self.assertEqual(channel.sent[-1]["type"], "user_question_response")
         channel.emit(dict(channel.state, type="runtime_state", question=None, phase="running"))

@@ -90,33 +90,29 @@ def validate_answers(
     for question in questions:
         answer = by_id[question["id"]]
         result = {"question_id": question["id"]}
-        if "text" in answer:
-            text = answer["text"]
-            if (
-                "option_ids" in answer
-                or not question["allow_free_text"]
-                or not isinstance(text, str)
-                or not text.strip()
-            ):
-                raise ValueError("invalid free text answer")
-            result["text"] = text.strip()
-        else:
-            selected = answer.get("option_ids")
-            if (
-                not isinstance(selected, list)
-                or not selected
-                or not all(isinstance(value, str) for value in selected)
-            ):
-                raise ValueError("select at least one option")
-            options = {option["id"]: option for option in question["options"]}
-            if (
-                len(set(selected)) != len(selected)
-                or set(selected) - options.keys()
-                or (not question["multiple"] and len(selected) != 1)
-            ):
-                raise ValueError("invalid option selection")
+        selected = answer.get("option_ids", [])
+        if not isinstance(selected, list) or not all(
+            isinstance(value, str) for value in selected
+        ):
+            raise ValueError("option_ids must be an array of strings")
+        options = {option["id"]: option for option in question["options"]}
+        if (
+            len(set(selected)) != len(selected)
+            or set(selected) - options.keys()
+            or (not question["multiple"] and len(selected) > 1)
+        ):
+            raise ValueError("invalid option selection")
+        if selected:
             result["options"] = [
                 {"id": value, "label": options[value]["label"]} for value in selected
             ]
+        if "text" in answer:
+            text = answer["text"]
+            if not question["allow_free_text"] or not isinstance(text, str):
+                raise ValueError("invalid free text answer")
+            if text.strip():
+                result["text"] = text.strip()
+        if "options" not in result and "text" not in result:
+            raise ValueError("select an option or provide nonblank text")
         answers.append(result)
     return answers

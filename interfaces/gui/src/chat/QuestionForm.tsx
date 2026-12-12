@@ -2,14 +2,20 @@ import { useState } from "react";
 import { MessageCircleQuestion } from "lucide-react";
 import type { UserQuestion, UserQuestionAnswer } from "@nosis/protocol";
 
-export function QuestionForm({ request, onSubmit }: {
+export function QuestionForm({ request, onSubmit, onCancel }: {
   request: UserQuestion;
   onSubmit: (answers: UserQuestionAnswer[]) => void;
+  onCancel: () => void;
 }) {
   const [answers, setAnswers] = useState<Map<string, UserQuestionAnswer>>(() => new Map());
+  const updateAnswer = (questionId: string, change: { option_ids: string[] } | { text: string }) => {
+    setAnswers((current) => new Map(current).set(questionId, {
+      ...current.get(questionId), question_id: questionId, ...change,
+    }));
+  };
   const ready = request.questions.every((question) => {
     const answer = answers.get(question.id);
-    return answer && (answer.text !== undefined ? Boolean(answer.text.trim()) : answer.option_ids.length > 0);
+    return Boolean(answer?.option_ids?.length || answer?.text?.trim());
   });
   return <form className="question-card" aria-label="需要你的选择" onSubmit={(event) => {
     event.preventDefault();
@@ -25,21 +31,22 @@ export function QuestionForm({ request, onSubmit }: {
           <span className="question-option-heading"><input
             type={question.multiple ? "checkbox" : "radio"} name={question.id}
             autoFocus={index === 0 && option.id === focusId} checked={selected.includes(option.id)}
-            onChange={() => setAnswers((current) => new Map(current).set(question.id, {
-              question_id: question.id,
+            onChange={() => updateAnswer(question.id, {
               option_ids: question.multiple
                 ? selected.includes(option.id) ? selected.filter((id) => id !== option.id) : [...selected, option.id]
                 : [option.id],
-            }))}
+            })}
           /><span>{option.label}</span>{option.recommended && <span className="recommended-badge">推荐</span>}</span>
           {option.description && <span className="question-option-description">{option.description}</span>}
         </label>)}</div>
+        {selected.length > 0 && <button type="button" onClick={() => updateAnswer(question.id, { option_ids: [] })}>清除选择</button>}
         {question.allow_free_text && <div className="question-free-text"><input
-          value={answer?.text ?? ""} aria-label={`${question.question}：其他答案`} placeholder="输入其他答案…"
-          onChange={(event) => setAnswers((current) => new Map(current).set(question.id, { question_id: question.id, text: event.target.value }))}
+          value={answer?.text ?? ""} aria-label={`${question.question}：补充文字或自定义答案`} placeholder="补充文字或自定义答案…"
+          onChange={(event) => updateAnswer(question.id, { text: event.target.value })}
         /></div>}
       </fieldset>;
     })}
     <button type="submit" disabled={!ready}>提交回答</button>
+    <button type="button" onClick={onCancel}>取消本批问题</button>
   </form>;
 }

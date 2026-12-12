@@ -324,8 +324,9 @@ pre { overflow: auto; white-space: pre-wrap; overflow-wrap: anywhere; font-famil
 .question-free-text { display: flex; gap: 7px; margin: 8px 8px 0 28px; }
 .question-free-text input { flex: 1; min-width: 0; padding: 7px 1px; border: 0; border-bottom: 1px solid #d8dde6; outline: none; background: transparent; color: #3e485a; font-size: 11px; }
 .question-free-text input:focus { border-color: #8190aa; }
-.question-card > button { padding: 6px 10px; border: 0; border-radius: 5px; background: transparent; color: #627496; font-size: 11px; }
-.question-card > button:hover:not(:disabled) { background: #f1f3f7; }
+.question-card > button + button { margin-left: 8px; }
+.question-card > button, .question-fieldset > button { padding: 6px 10px; border: 0; border-radius: 5px; background: transparent; color: #627496; font-size: 11px; }
+.question-card > button:hover:not(:disabled), .question-fieldset > button:hover:not(:disabled) { background: #f1f3f7; }
 .error-banner { color: #a45151; background: #fcf2f1; border-radius: 6px; padding: 10px 14px; margin: 8px 0 12px; font-size: 12px; overflow-wrap: anywhere; }
 .feedback-toast { color: #6f7b90; padding: 8px 12px; margin: 6px 0 10px; font-size: 11px; overflow-wrap: anywhere; }
 .feedback-alerts { display: grid; gap: 6px; margin: 8px 0 12px; }

@@ -78,12 +78,54 @@ class UserQuestionsTest(unittest.TestCase):
             {"question_id": "clients", "option_ids": ["a", "a"]},
             {"question_id": "clients", "option_ids": [{}]},
             {"question_id": "clients", "text": " "},
-            {"question_id": "clients", "text": "IM", "option_ids": ["a"]},
+            {"question_id": "clients", "text": "IM", "option_ids": ["unknown"]},
+            {"question_id": "clients", "text": "IM", "option_ids": ["a", "a"]},
+            {"question_id": "clients", "text": "IM", "option_ids": "a"},
+            {"question_id": "clients", "text": 123, "option_ids": ["a"]},
+            {"question_id": "clients"},
         ):
             invalid.append([valid[0], answer])
         for answers in invalid:
             with self.subTest(answers=answers), self.assertRaises(ValueError):
                 validate_answers(self.questions, answers)
+
+    def test_options_and_text_are_validated_independently_and_both_retained(self):
+        for selected in ([], ["a"], ["a", "b"]):
+            with self.subTest(selected=selected):
+                result = validate_answers(
+                    self.questions,
+                    [
+                        {"question_id": "store", "option_ids": ["a"]},
+                        {
+                            "question_id": "clients",
+                            "option_ids": selected,
+                            "text": "  include IM  ",
+                        },
+                    ],
+                )[1]
+                self.assertEqual(result["text"], "include IM")
+                self.assertEqual(
+                    [option["id"] for option in result.get("options", [])], selected
+                )
+        result = validate_answers(
+            self.questions,
+            [
+                {"question_id": "store", "option_ids": ["a"]},
+                {"question_id": "clients", "option_ids": ["a"], "text": "  "},
+            ],
+        )[1]
+        self.assertNotIn("text", result)
+        self.assertEqual(result["options"], [{"id": "a", "label": "GUI"}])
+        questions = deepcopy(self.questions)
+        questions[0]["allow_free_text"] = True
+        with self.assertRaises(ValueError):
+            validate_answers(
+                questions,
+                [
+                    {"question_id": "store", "option_ids": ["a", "b"], "text": "IM"},
+                    {"question_id": "clients", "text": "IM"},
+                ],
+            )
 
     def test_question_ids_are_unique_and_selection_flags_are_booleans(self):
         invalid = [[], None, [self.questions[0], self.questions[0]]]

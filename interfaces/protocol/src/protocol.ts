@@ -156,8 +156,8 @@ export type UserQuestionItem = {
 };
 
 export type UserQuestionAnswer = { question_id: string } & (
-  | { option_ids: string[]; text?: never }
-  | { text: string; option_ids?: never }
+  | { option_ids: string[]; text?: string }
+  | { text: string; option_ids?: string[] }
 );
 
 export type UserQuestion = {
@@ -357,6 +357,7 @@ export type Outgoing =
   | { type: 'workspace_set'; workspace: string }
   | { type: 'runtime_refresh' }
   | { type: 'cancel'; turn_id: string }
+  | { type: 'user_question_cancel'; request_id: string }
   | { type: 'user_question_response'; request_id: string; answers: UserQuestionAnswer[] }
   // List stored conversations; control-plane-only Sessions can be absent.
   | { type: 'list_sessions' }

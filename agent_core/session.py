@@ -144,7 +144,7 @@ def _job_result_message(job: JobExecution) -> str:
                     for option in answer["options"]
                 )
                 parts.append(f"User selected: {selected}")
-            else:
+            if "text" in answer:
                 parts.append(f"User answer: {answer['text']}")
         result = "\n".join(parts)
     return (

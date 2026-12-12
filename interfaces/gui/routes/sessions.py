@@ -42,6 +42,7 @@ RELAYED_MESSAGE_TYPES = frozenset(
         "workspace_set",
         "runtime_refresh",
         "user_question_response",
+        "user_question_cancel",
     }
 )
 

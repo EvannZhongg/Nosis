@@ -12,6 +12,10 @@ const settings: Outgoing = { type: 'settings_get' };
 // @ts-expect-error GUI notifications are not Bridge process events.
 const replaced: Incoming = { type: 'attachment_replaced', phase: 'idle', event_sequence: 1 };
 
+const combinedAnswer: Outgoing = { type: 'user_question_response', request_id: 'job:1',
+  answers: [{ question_id: 'q1', option_ids: ['a'], text: 'additional details' }] };
+const cancelQuestion: Outgoing = { type: 'user_question_cancel', request_id: 'job:1' };
+
 const hostOpen: HostOutgoing = { ...open, attachment_id: 'page' };
 const hostReplaced: HostIncoming = { type: 'attachment_replaced', phase: 'idle' };
 function inspect(message: Incoming): void {
@@ -24,4 +28,4 @@ function inspect(message: Incoming): void {
     console.log(major);
   }
 }
-void [initial, open, attachment, settings, replaced, hostOpen, hostReplaced, inspect];
+void [initial, open, attachment, settings, replaced, hostOpen, hostReplaced, inspect, combinedAnswer, cancelQuestion];

@@ -187,6 +187,7 @@ turn: it is emitted before the terminal event. The process may have queued input
 | `user_steer` | Target `turn_id`, `steer_id`, `text`; received/rejected then applied if consumed. |
 | `cancel` | Target `turn_id`; matching queued/active turn is cancelled cooperatively. No immediate acknowledgment. |
 | `approval_response` | Outstanding `request_id`, boolean `approved`. |
+| `user_question_cancel` | Outstanding `request_id`; cancel the entire question Job without cancelling its Turn. |
 | `user_question_response` | Outstanding `request_id` and `answers: [{question_id, option_ids? , text?}]` for every question. |
 | `permission_set` | `preset`; `permission_changed` with complete `runtime`. Can run during a turn. |
 | `provider_set` | Configured `provider`; `provider_changed` with `provider`, `model`, `runtime`. |
@@ -258,23 +259,33 @@ The same request is in `runtime.approval`; avoid rendering it twice.
 Submit the entire batch together, keyed by question ID:
 
 ```json
-{"type":"user_question_response","request_id":"job-1:1","answers":[{"question_id":"storage","text":"Redis"},{"question_id":"clients","option_ids":["gui","tui"]}]}
+{"type":"user_question_response","request_id":"job-1:1","answers":[{"question_id":"storage","option_ids":["sqlite"],"text":"Use a local database file"},{"question_id":"clients","option_ids":["gui","tui"]}]}
 ```
 
-Every question must have exactly one answer. Use either a nonempty list of unique
-listed option IDs (exactly one when `multiple` is false), or nonblank `text` when
-`allow_free_text` is true. Free text replaces option selection for that question.
+Every question must have exactly one answer. `option_ids` and `text` may be
+provided together and are validated independently. Option IDs must be unique and
+listed for that question, with at most one when `multiple` is false. `text` must
+be a string and is only allowed when `allow_free_text` is true. An answer needs at
+least one selected option or nonblank text; empty arrays and whitespace text are
+omitted from the normalized result. Both selections and text reach the Agent.
 Option IDs are local to each question; question IDs are unique within the batch.
 Labels, descriptions and recommendation badges are presentation data; recommendations
 never submit an answer automatically. Invalid or incomplete answers leave the entire
 batch outstanding; there is no validation error response. Each batch occupies one
 position in the channel's shared question/approval FIFO and one `ask_user` Job.
-Cancelling that Job retracts the entire batch; ending its originating Turn does not.
+Send `user_question_cancel` with the batch's `request_id` to retract it through
+Core's existing Job cancellation. Drafts are discarded, waiting `job_control`
+calls are released, and the next FIFO item becomes visible. A cancellation is
+reported as a cancelled Job, never an answered user interaction. Unknown, already
+finished or approval request IDs are ignored. This control remains available
+while the Agent is waiting or idle; ending the originating Turn does not cancel
+the batch. Existing attachment ownership checks apply to both answers and cancellation.
 Shutdown cancels outstanding interactions through existing Runtime cancellation.
 
 Major 7 replaces the single-question payload and scalar answer with these batch
 structures. Clients and stored completed `ask_user` results must use the new shape;
-there is no compatibility layer or data conversion.
+migrate older journals offline with `scripts/migrate_sessions.py`. Runtime does
+not convert historical data.
 
 Workspace file writes (`apply_patch`, `edit_file`, `write_file`) request approval
 under `ask_for_approval`; `workspace_access` and `full_access` allow them without
@@ -301,7 +312,8 @@ Major 6 changes completion and cancellation semantics: background jobs belong to
 Session Runtime and can outlive their originating turn. `turn_completed` does not
 imply that `runtime.jobs` is empty. `cancel` stops only the addressed turn and its
 foreground work. Background jobs are cancelled through the existing
-`job_control` Tool or by closing the Session Runtime. Its `wait` action explicitly
+`job_control` Tool, the `user_question_cancel` command for question batches, or by
+closing the Session Runtime. The Tool's `wait` action explicitly
 waits for one job when that result is required before answering.
 
 Job completion persists the normalized result without changing conversation

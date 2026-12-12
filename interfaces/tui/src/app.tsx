@@ -56,8 +56,7 @@ export function App(props: AppProps): React.ReactElement {
   const { rows } = useWindowSize();
   const [state, dispatch] = useReducer(reducer, initialState);
   const [draft, setDraft] = useState('');
-  const [questionDraft, setQuestionDraft] = useState('');
-  useEffect(() => setQuestionDraft(''), [state.question?.requestId]);
+  const questionDraft = state.question?.textDraft ?? '';
   const currentQuestion = state.question?.questions[state.question.questionIndex];
   const [permissionChoice, setPermissionChoice] = useState<PermissionPreset | null>(null);
   const [selection, setSelection] = useState<SessionSelection>(() => ({ workspace: props.workspace, sessionId: null, channelId: randomUUID() }));
@@ -186,22 +185,23 @@ export function App(props: AppProps): React.ReactElement {
     dispatch({ type: 'approval_resolved' });
   };
 
-  const answerQuestion = (answer: { option_ids: string[] } | { text: string }): void => {
+  const answerQuestion = (text = questionDraft): void => {
     if (!state.question || !currentQuestion) return;
-    const response = { question_id: currentQuestion.id, ...answer };
+    const option_ids = state.question.selectedOptionIds;
+    text = text.trim();
+    if (!option_ids.length && !text) return;
+    const response = { question_id: currentQuestion.id, option_ids, ...(text ? { text } : {}) };
     if (state.question.questionIndex + 1 < state.question.questions.length) {
       dispatch({ type: 'question_next', answer: response });
-      setQuestionDraft('');
       return;
     }
     send({ type: 'user_question_response', request_id: state.question.requestId,
       answers: [...state.question.answers, response] });
-    setQuestionDraft('');
     dispatch({ type: 'question_resolved' });
   };
 
   const questionChoiceCount = currentQuestion
-    ? currentQuestion.options.length + (currentQuestion.allow_free_text ? 1 : 0)
+    ? currentQuestion.options.length + (currentQuestion.allow_free_text ? 1 : 0) + 1
     : 0;
   const freeTextSelected = Boolean(currentQuestion?.allow_free_text
     && state.question?.selectedIndex === currentQuestion.options.length);
@@ -216,8 +216,7 @@ export function App(props: AppProps): React.ReactElement {
     (_input, key) => {
       if (!state.question || !currentQuestion) return;
       if ((key.ctrl && _input === 'c') || key.escape) {
-        if (state.turnId) bridgeRef.current?.cancel(state.turnId, activeChannel.current);
-        dispatch({ type: 'cancelling' });
+        send({ type: 'user_question_cancel', request_id: state.question.requestId });
         return;
       }
       if (key.upArrow || (key.tab && key.shift)) {
@@ -236,13 +235,11 @@ export function App(props: AppProps): React.ReactElement {
         return;
       }
       const option = currentQuestion.options[state.question.selectedIndex];
-      if (_input === ' ' && currentQuestion.multiple && option && !freeTextSelected) {
+      if (option && !freeTextSelected && (_input === ' ' || key.return)) {
         dispatch({ type: 'question_toggle', optionId: option.id });
       }
-      if (key.return && !freeTextSelected) {
-        if (currentQuestion.multiple) {
-          if (state.question.selectedOptionIds.length) answerQuestion({ option_ids: state.question.selectedOptionIds });
-        } else if (option) answerQuestion({ option_ids: [option.id] });
+      if (key.return && state.question.selectedIndex === questionChoiceCount - 1) {
+        answerQuestion();
       }
     },
     { isActive: state.question !== null },
@@ -498,15 +495,14 @@ export function App(props: AppProps): React.ReactElement {
       ) : permissionChoice || state.picker || settingsMode ? null : state.question && freeTextSelected ? (
         <Prompt
           value={questionDraft}
-          onChange={setQuestionDraft}
+          onChange={(text) => dispatch({ type: 'question_text', text })}
           onSubmit={(value) => {
-            const text = value.trim();
-            if (text) answerQuestion({ text });
+            answerQuestion(value);
           }}
           focus
           busy={false}
           docked
-          placeholder="输入自定义答案…"
+          placeholder="补充文字或自定义答案…"
         />
       ) : state.question ? null : (
         <Prompt

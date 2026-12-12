@@ -53,6 +53,7 @@ export type UserQuestionState = {
   questionIndex: number;
   answers: UserQuestionAnswer[];
   selectedOptionIds: string[];
+  textDraft: string;
   selectedIndex: number;
 };
 
@@ -102,6 +103,7 @@ export type Action =
   | { type: 'question_choice'; selectedIndex: number }
   | { type: 'question_next'; answer: UserQuestionAnswer }
   | { type: 'question_toggle'; optionId: string }
+  | { type: 'question_text'; text: string }
   | { type: 'question_resolved' }
   | { type: 'picker_opened'; kind: NavigationPicker['kind'] }
   | { type: 'picker_choice'; selectedIndex: number }
@@ -149,6 +151,7 @@ function questionState(question: UserQuestion): UserQuestionState {
     questionIndex: 0,
     answers: [],
     selectedOptionIds: [],
+    textDraft: '',
     selectedIndex: recommendedIndex >= 0 ? recommendedIndex : 0,
   };
 }
@@ -409,6 +412,10 @@ function reduceAction(state: State, action: Action): State {
             question: { ...state.question, selectedIndex: action.selectedIndex },
           };
 
+    case 'question_text':
+      return state.question === null ? state
+        : { ...state, question: { ...state.question, textDraft: action.text } };
+
     case 'question_toggle': {
       if (!state.question) return state;
       const ids = state.question.selectedOptionIds;
@@ -418,7 +425,8 @@ function reduceAction(state: State, action: Action): State {
           ...state.question,
           selectedOptionIds: ids.includes(action.optionId)
             ? ids.filter(id => id !== action.optionId)
-            : [...ids, action.optionId],
+            : state.question.questions[state.question.questionIndex]!.multiple
+              ? [...ids, action.optionId] : [action.optionId],
         },
       };
     }
@@ -434,6 +442,7 @@ function reduceAction(state: State, action: Action): State {
           questionIndex,
           answers: [...state.question.answers, action.answer],
           selectedOptionIds: [],
+          textDraft: '',
           selectedIndex: Math.max(0, next.options.findIndex(option => option.recommended)),
         },
       };

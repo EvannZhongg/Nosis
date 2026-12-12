@@ -159,6 +159,9 @@ class Bridge:
         if message_type in {"approval_response", "user_question_response"}:
             self._answer_interaction(message)
             return
+        if message_type == "user_question_cancel":
+            self._cancel_question(message)
+            return
         if message_type == "permission_set":
             if self._session_opened:
                 self._set_permission_preset(message)
@@ -205,6 +208,19 @@ class Bridge:
         if isinstance(turn_id, str):
             self.host.turns.cancel(turn_id)
 
+    def _cancel_question(self, message: dict[str, object]) -> None:
+        request_id = message.get("request_id")
+        if not isinstance(request_id, str):
+            return
+        with self._event_lock:
+            interaction = self._interactions.get(request_id)
+            if interaction is None or interaction.message["type"] != "user_question":
+                return
+            context = interaction.context
+        # Job cancellation retracts the interaction and wakes job_control.wait.
+        # Its callbacks acquire the event lock, so invoke it outside that lock.
+        if context.jobs is not None and context.job_id is not None:
+            context.jobs.cancel(context.job_id)
 
     def _route_shutdown(self) -> None:
         with self._event_lock:

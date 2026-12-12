@@ -111,6 +111,45 @@ class BackgroundQuestionsTest(BridgeTestCase):
         for text in ("Store?", "Clients?", "a (SQLite)", "a (GUI), b (TUI)"):
             self.assertIn(text, content)
 
+    def test_user_can_cancel_a_background_batch_without_cancelling_the_turn(self):
+        first, second = self.ask("first"), self.ask("second")
+        request_id = self.bridge._question["request_id"]
+        self.bridge.host.turns.turn_id = "first"
+        self.bridge.host.turns.control = self.control
+        self.bridge.submit({"type": "user_question_cancel", "request_id": request_id})
+        self.assertEqual(self.jobs.get(first["job_id"]).status, "cancelled")
+        self.assertEqual(self.jobs.get(second["job_id"]).status, "running")
+        self.assertEqual(self.bridge._question["job_id"], second["job_id"])
+        self.assertFalse(self.bridge.host.turns.control.cancelled)
+        self.bridge.submit({"type": "user_question_cancel", "request_id": request_id})
+        self.bridge.submit({"type": "user_question_cancel", "request_id": "unknown"})
+        self.assertEqual(self.jobs.get(second["job_id"]).status, "running")
+        self.assertTrue(self.drain())
+        self.assertFalse(self.session.user_anchors)
+        self.assertIn("status: cancelled", self.session.items[-1].content)
+
+    def test_combined_answer_is_persisted_and_both_parts_reach_the_agent(self):
+        handle = self.ask()
+        self.bridge.submit(
+            {
+                "type": "user_question_response",
+                "request_id": self.bridge._question["request_id"],
+                "answers": [
+                    {"question_id": "q1", "option_ids": ["yes"], "text": "with details"}
+                ],
+            }
+        )
+        self.assertEqual(self.jobs.get(handle["job_id"]).status, "completed")
+        restored = Session(self.session.session_id)
+        for event in self.session.journal:
+            restored.apply_event(event)
+        restored.begin_turn("next")
+        self.assertTrue(restored.deliver_job_results(datetime.now(timezone.utc)))
+        self.assertIn(
+            "User selected: yes (Yes)\nUser answer: with details",
+            restored.user_anchors[0].content,
+        )
+
     def test_fifo_answers_use_no_workers_and_are_delivered_once_as_user_anchors(self):
         with patch.object(self.jobs._executor, "submit", side_effect=AssertionError("question occupied a worker")):
             handles = [self.ask(f"Question {index}?") for index in range(12)]
@@ -209,6 +248,10 @@ class BackgroundQuestionsTest(BridgeTestCase):
         approval = self.bridge._approval
         self.assertIsNotNone(approval)
         self.assertIsNone(self.bridge._question)
+        self.bridge.submit(
+            {"type": "user_question_cancel", "request_id": approval["request_id"]}
+        )
+        self.assertIsNotNone(self.bridge._approval)
         self.bridge.submit(
             {
                 "type": "user_question_response",

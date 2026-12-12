@@ -857,10 +857,16 @@ describe('App', () => {
     const { stdin, lastFrame } = renderApp();
     await waitForReady(lastFrame);
     requestQuestion(false);
-    await waitFor(() => expect(lastFrame()).toContain('❯ SQLite'));
+    await waitFor(() => expect(lastFrame()).toContain('❯ [ ] SQLite'));
 
     stdin.write('\u001b[A');
-    await waitFor(() => expect(lastFrame()).toContain('❯ Memory'));
+    await waitFor(() => expect(lastFrame()).toContain('❯ [ ] Memory'));
+    stdin.write(' ');
+    await waitFor(() => expect(lastFrame()).toContain('[x] Memory'));
+    stdin.write('\u001b[B');
+    await waitFor(() => expect(lastFrame()).toContain('❯ [ ] SQLite'));
+    stdin.write('\u001b[B');
+    await waitFor(() => expect(lastFrame()).toContain('❯ 确认本题'));
     stdin.write('\r');
     await waitFor(() => expect(questionResponse()).toMatchObject({ answers: [{ question_id: 'q1', option_ids: ['memory'] }] }));
   });
@@ -879,10 +885,12 @@ describe('App', () => {
     };
     emit(request);
     await waitFor(() => expect(lastFrame()).toContain('1/2 Store?'));
+    stdin.write(' ');
+    await waitFor(() => expect(lastFrame()).toContain('[x] SQLite'));
+    stdin.write('\u001b[B');
+    await waitFor(() => expect(lastFrame()).toContain('❯ 确认本题'));
     stdin.write('\r');
     await waitFor(() => expect(lastFrame()).toContain('2/2 Clients?'));
-    expect(questionResponse()).toBeUndefined();
-    stdin.write('\r');
     expect(questionResponse()).toBeUndefined();
     stdin.write(' ');
     await waitFor(() => expect(lastFrame()).toContain('[x] GUI'));
@@ -892,10 +900,13 @@ describe('App', () => {
     await waitFor(() => expect(lastFrame()).toContain('❯ [ ] TUI'));
     stdin.write(' ');
     await waitFor(() => expect(lastFrame()).toContain('[x] TUI'));
+    stdin.write('\u001b[B');
+    await waitFor(() => expect(lastFrame()).toContain('❯ 补充文字或自定义答案'));
+    await typeDraft(stdin, lastFrame, 'also IM');
     stdin.write('\r');
     await waitFor(() => expect(questionResponse()).toMatchObject({
       request_id: request.request_id,
-      answers: [{ question_id: 'store', option_ids: ['a'] }, { question_id: 'clients', option_ids: ['a', 'b'] }],
+      answers: [{ question_id: 'store', option_ids: ['a'] }, { question_id: 'clients', option_ids: ['a', 'b'], text: 'also IM' }],
     }));
   });
 
@@ -906,7 +917,7 @@ describe('App', () => {
     await waitFor(() => expect(lastFrame()).toContain('Which cache?'));
 
     stdin.write('\u001b[B');
-    await waitFor(() => expect(lastFrame()).toContain('❯ 其他答案'));
+    await waitFor(() => expect(lastFrame()).toContain('❯ 补充文字或自定义答案'));
     await typeDraft(stdin, lastFrame, 'Redis');
     stdin.write('\r');
     await waitFor(() => expect(questionResponse()).toMatchObject({ answers: [{ question_id: 'q1', text: 'Redis' }] }));
@@ -924,12 +935,18 @@ describe('App', () => {
     const snapshot = stateByChannel.get(activeMockChannel);
     emit({ ...snapshot, phase: 'idle', question: first });
     await waitFor(() => expect(lastFrame()).toContain(first.questions[0].question));
+    stdin.write(' ');
+    await waitFor(() => expect(lastFrame()).toContain('[x] Yes'));
+    stdin.write('\u001b[B');
+    await waitFor(() => expect(lastFrame()).toContain('❯ 补充文字或自定义答案'));
+    stdin.write('\u001b[B');
+    await waitFor(() => expect(lastFrame()).toContain('❯ 确认本题'));
     stdin.write('\r');
     await waitFor(() => expect(questionResponse()).toMatchObject({ request_id: first.request_id, answers: [{ question_id: 'q1', option_ids: ['yes'] }] }));
     emit({ ...snapshot, phase: 'idle', question: second });
     await waitFor(() => expect(lastFrame()).toContain(second.questions[0].question));
     stdin.write('\u001b[B');
-    await waitFor(() => expect(lastFrame()).toContain('❯ 其他答案'));
+    await waitFor(() => expect(lastFrame()).toContain('❯ 补充文字或自定义答案'));
     await typeDraft(stdin, lastFrame, 'unfinished answer');
     emit({ ...snapshot, phase: 'idle', question: second });
     await waitFor(() => expect(lastFrame()).toContain('unfinished answer'));
@@ -937,7 +954,7 @@ describe('App', () => {
     await waitFor(() => expect(lastFrame()).toContain(third.questions[0].question));
     stdin.write('\u001b[B');
     await waitFor(() => {
-      expect(lastFrame()).toContain('❯ 其他答案');
+      expect(lastFrame()).toContain('❯ 补充文字或自定义答案');
       expect(lastFrame()).not.toContain('unfinished answer');
     });
     await typeDraft(stdin, lastFrame, 'third answer');
@@ -946,6 +963,18 @@ describe('App', () => {
       request_id: third.request_id, answers: [{ question_id: 'q1', text: 'third answer' }],
     }));
     expect(turns()).toHaveLength(0);
+  });
+
+  it('cancels the background batch on Escape without cancelling a turn', async () => {
+    const { stdin, lastFrame } = renderApp();
+    await waitForReady(lastFrame);
+    requestQuestion(true);
+    await waitFor(() => expect(lastFrame()).toContain('Which cache?'));
+    stdin.write('\u001b');
+    await waitFor(() => expect(sent).toContainEqual({ type: 'user_question_cancel', request_id: 't1:1' }));
+    expect(sent.filter(message => message.type === 'cancel')).toHaveLength(0);
+    emit({ ...stateByChannel.get(activeMockChannel), question: null });
+    await waitFor(() => expect(lastFrame()).not.toContain('Which cache?'));
   });
 
   it('cancels the active turn on escape', async () => {
