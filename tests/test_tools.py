@@ -1478,6 +1478,44 @@ class KeenableSearchToolTest(unittest.TestCase):
                     self.request.assert_called_once()
             ddgs.assert_not_called()
 
+    def test_objective_is_sent_only_when_given(self) -> None:
+        tool = self.tool()
+        for arguments in ({"query": "python"}, {"query": "python", "objective": ""},
+                          {"query": "python", "objective": " \n "}):
+            with self.subTest(arguments=arguments):
+                self.request.reset_mock()
+                tool.execute(arguments)
+                self.assertEqual(json.loads(self.request.call_args.args[0].content), {
+                    "query": "python", "max_results": 5, "snippet_max_length": 1000,
+                })
+
+        self.request.reset_mock()
+        tool.execute({"query": "python", "objective": "  Find the 3.13 release date.  "})
+        self.assertEqual(json.loads(self.request.call_args.args[0].content), {
+            "query": "python", "max_results": 5, "snippet_max_length": 1000,
+            "objective": "Find the 3.13 release date.",
+        })
+
+    def test_objective_is_capped_at_1000_characters(self) -> None:
+        self.tool("keenable-key").execute({"query": "python", "objective": "x" * 1500})
+        self.assertEqual(json.loads(self.request.call_args.args[0].content)["objective"], "x" * 1000)
+
+    def test_rejects_non_string_objective_before_request(self) -> None:
+        with self.assertRaises(ValueError):
+            self.tool().execute({"query": "python", "objective": ["a"]})
+        self.request.assert_not_called()
+
+    def test_objective_is_not_accepted_by_other_providers(self) -> None:
+        for provider in ("duckduckgo", "exa", "deepseek"):
+            with self.subTest(provider=provider):
+                tool = _Bound(WebSearchTool(), _TMP_WORKSPACE, tool_settings=ToolSettings(
+                    web_search=WebSearchConfig(provider=provider, api_key="key"),
+                ))
+                self.assertNotIn("objective", tool.definition.parameters["properties"])
+                with self.assertRaises(ValueError):
+                    tool.execute({"query": "python", "objective": "anything"})
+        self.request.assert_not_called()
+
     def test_rejects_domain_parameters_before_request(self) -> None:
         for arguments in ({"query": "python", "include_domains": ["python.org"]},
                           {"query": "python", "num_results": 11}):
@@ -1525,7 +1563,8 @@ class DuckDuckGoSearchToolTest(unittest.TestCase):
                 definition = tool.definition
                 properties = definition.parameters["properties"]
                 self.assertEqual(set(properties), {"query", "num_results"} | (
-                    {"include_domains", "exclude_domains"} if provider == "exa" else set()
+                    {"include_domains", "exclude_domains"} if provider == "exa"
+                    else {"objective"} if provider == "keenable" else set()
                 ))
                 self.assertEqual(definition.parameters["required"], ["query"])
                 self.assertFalse(definition.parameters["additionalProperties"])
