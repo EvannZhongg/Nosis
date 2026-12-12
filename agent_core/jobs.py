@@ -288,7 +288,14 @@ class JobManager:
         summary = output.result_summary if isinstance(output, JobResult) else None
         output = output.output if isinstance(output, JobResult) else output
         try:
-            normalized = self._normalize_output(job, output)
+            # Question outcomes have already been published individually.
+            content = None
+            if job.kind != "ask_user":
+                normalized = self._normalize_output(job, output)
+                content = (
+                    normalized if isinstance(normalized, str)
+                    else json.dumps(normalized, ensure_ascii=False)
+                )
         except BaseException as error:
             with self._condition:
                 if job.job_id not in self._jobs:
@@ -304,7 +311,7 @@ class JobManager:
             with self._condition:
                 if job.job_id in self._jobs:
                     self._finish_locked(
-                        job, "completed", output=normalized, result_summary=summary,
+                        job, "completed", content=content, result_summary=summary,
                     )
 
     def _publish_result(self, job: _Job, result_id: str, output: JSONValue) -> bool:
@@ -343,9 +350,7 @@ class JobManager:
                 output.artifact_cleanup()
             raise JobCancelled
         normalizer = self._normalizer
-        # Question answers are user input: retain them losslessly for delivery
-        # and context compression rather than spilling them as tool output.
-        if normalizer is None or job.kind == "ask_user":
+        if normalizer is None:
             if isinstance(output, ToolOutput):
                 cleanup = output.artifact_cleanup
                 if cleanup is not None:
@@ -379,13 +384,12 @@ class JobManager:
         job: _Job,
         status: Literal["completed", "failed", "cancelled"],
         *,
-        output: JobOutput = None,
+        content: str | None = None,
         error: ToolError | None = None,
         result_summary: dict[str, JSONValue] | None = None,
     ) -> None:
         if job.token.cancelled and status == "completed":
             status = "cancelled"
-            output = None
             error = None
             result_summary = None
         with job.progress_lock:
@@ -395,8 +399,6 @@ class JobManager:
             content = ToolResult(job.job_id, job.kind, error=error).to_content()
         elif status == "cancelled":
             content = json.dumps({"ok": False, "error": {"type": "cancelled"}})
-        else:
-            content = output if isinstance(output, str) else json.dumps(output, ensure_ascii=False)
         try:
             self._session.job_finished(
                 job.job_id,

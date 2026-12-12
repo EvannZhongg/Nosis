@@ -157,11 +157,8 @@ class Bridge:
             else:
                 self.host.submit(partial(self._handle_command, message, allow_existing_open=allow_existing_open))
             return
-        if message_type in {"approval_response", "user_question_response"}:
+        if message_type in {"approval_response", "user_question_response", "user_question_cancel"}:
             self._answer_interaction(message)
-            return
-        if message_type == "user_question_cancel":
-            self._cancel_question(message)
             return
         if message_type == "permission_set":
             if self._session_opened:
@@ -208,18 +205,6 @@ class Bridge:
         turn_id = message.get("turn_id")
         if isinstance(turn_id, str):
             self.host.turns.cancel(turn_id)
-
-    def _cancel_question(self, message: dict[str, object]) -> None:
-        request_id = message.get("request_id")
-        if not isinstance(request_id, str):
-            return
-        with self._event_lock:
-            interaction = self._interactions.get(request_id)
-            if interaction is None or interaction.message["type"] != "user_question":
-                return
-            self._remove_interaction(request_id)
-        if interaction.on_skip is not None:
-            interaction.on_skip()
 
     def _route_shutdown(self) -> None:
         with self._event_lock:
@@ -316,7 +301,11 @@ class Bridge:
             if request["type"] == "approval_request":
                 if message["type"] != "approval_response" or not isinstance(message.get("approved"), bool):
                     return
-                answer = {"approved": message["approved"]}
+                respond = partial(interaction.on_answer, {"approved": message["approved"]})
+            elif message["type"] == "user_question_cancel":
+                respond = interaction.on_skip
+                if respond is None:
+                    return
             else:
                 if message["type"] != "user_question_response":
                     return
@@ -324,10 +313,11 @@ class Bridge:
                     answer = validate_answer(request["question"], message.get("answer"))
                 except ValueError:
                     return
+                respond = partial(interaction.on_answer, answer)
             self._remove_interaction(request_id)
         # Job completion acquires the JobManager lock, whose updates publish
         # through this adapter. Never call it while holding the event lock.
-        interaction.on_answer(answer)
+        respond()
 
     @staticmethod
     def _wait_for_interaction(waiter: Queue[dict[str, object] | BaseException]) -> dict[str, object]:

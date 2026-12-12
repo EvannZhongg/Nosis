@@ -280,8 +280,8 @@ the next question has a new `request_id`, even when its `job_id` is unchanged.
 Clients must reset their draft by request ID and render the supplied progress.
 Answering or cancelling a question advances the position without reducing the
 total. Different Jobs have independent progress; reconnect snapshots include the
-current question and its progress so clients do not count events locally. Unknown,
-finished and approval request IDs are ignored. Attachment ownership applies to both commands.
+current question and its progress so clients do not count events locally. Both commands
+ignore unknown, queued, finished and approval request IDs. Attachment ownership applies to both commands.
 
 Each question's outcome is persisted as a `job_result_available` Journal event.
 Agent safe points deliver it as a `question_response` user anchor, including while
@@ -291,8 +291,8 @@ the same event as their context message, so replay and repeated safe points do n
 duplicate answers. Idle answers wait for the next Turn without starting a model call.
 
 The group Job completes after every question has been answered or cancelled. Its
-summary counts `answered`, `cancelled` and `total`; final delivery is marked without
-repeating the individual question outcomes. `job_control.cancel` still cancels the
+summary counts `answered`, `cancelled` and `total`. Completion emits no additional
+result or delivery marker. `job_control.cancel` still cancels the
 entire Job and withdraws all remaining questions. Ending a Turn leaves the Job alive;
 shutdown or a runtime rebuild cancels its remaining interactions.
 

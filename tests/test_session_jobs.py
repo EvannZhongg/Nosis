@@ -7,7 +7,7 @@ from pathlib import Path
 from unittest.mock import patch
 
 from agent_core import (
-    Agent, AgentCancelled, JobControlTool, JobManager, JobResult, JsonlSessionStore,
+    Agent, AgentCancelled, AskUserTool, JobControlTool, JobManager, JsonlSessionStore,
     LLMResponse, Session, ToolCatalog, ToolExecutionContext, TurnControl, Workspace,
 )
 from tests.test_jobs import CONFIG, CONSOLIDATOR_PROMPT, SequencedProvider
@@ -232,38 +232,14 @@ class SessionJobRuntimeTest(BridgeTestCase):
             return self.bridge.request_permission("background command", context=context)
 
         if kind == "question":
-            handle = self.jobs.submit_external(
-                "ask_user",
-                turn_id,
-                lambda job, complete: self.bridge.request_user_choice(
-                    [
-                        {
-                            "id": "q1",
-                            "question": "Continue?",
-                            "options": [],
-                            "allow_free_text": True,
-                            "multiple": False,
-                        }
-                    ],
-                    on_cancel=lambda question_id: None,
-                    context=replace(
-                        self.context,
-                        job_id=job.job_id,
-                        origin_turn_id=job.origin_turn_id,
-                        cancellation=job.cancellation,
-                    ),
-                    on_answer=lambda answer: complete(
-                        JobResult(
-                            {
-                                "questions": [{"id": "q1", "question": "Continue?"}],
-                                "answers": [answer],
-                            },
-                            {"answered": True},
-                        )
-                    ),
-                ),
-                details={},
+            result = AskUserTool().execute(
+                {"questions": [{
+                    "id": "q1", "question": "Continue?",
+                    "options": [{"id": "yes", "label": "Yes"}],
+                }]},
+                self.context,
             )
+            handle = self.jobs.get(result["job_id"])
         else:
             handle = self.jobs.submit("subagent", turn_id, run, details={})
         self.assertTrue(self.requested.wait(2))

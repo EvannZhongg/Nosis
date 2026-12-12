@@ -1,4 +1,3 @@
-import json
 import threading
 from dataclasses import replace
 from datetime import datetime, timezone
@@ -92,6 +91,7 @@ class BackgroundQuestionsTest(BridgeTestCase):
         )
         self.assertEqual(self.jobs.wait(handle["job_id"]).status, "running")
         self.assertTrue(self.drain())
+        self.assertFalse(self.session.jobs[handle["job_id"]].delivered)
         self.assertEqual(len(self.session.user_anchors), 1)
         self.assertIn("first?", self.session.user_anchors[0].content)
         self.assertNotIn("second?", self.session.user_anchors[0].content)
@@ -142,6 +142,7 @@ class BackgroundQuestionsTest(BridgeTestCase):
         self.assertIsNone(self.bridge._question)
         self.assertTrue(self.drain())
         self.assertFalse(self.drain())
+        self.assertTrue(self.session.jobs[handle["job_id"]].delivered)
         self.assertEqual(len(self.session.user_anchors), 3)
         self.assertEqual(
             sum(
@@ -186,6 +187,22 @@ class BackgroundQuestionsTest(BridgeTestCase):
         self.assertEqual(len(restored.user_anchors), 1)
         self.assertIn("Question [first]", restored.user_anchors[0].content)
         self.assertFalse(restored.deliver_job_results(datetime.now(timezone.utc)))
+
+    def test_cancel_cannot_skip_a_question_before_it_is_displayed(self):
+        handle = AskUserTool().execute(
+            {"questions": [
+                {"id": name, "question": name, "options": [{"id": "a", "label": "A"}]}
+                for name in ("first", "second")
+            ]},
+            self.context,
+        )
+        first, second = self.bridge._interactions
+        self.bridge.submit({"type": "user_question_cancel", "request_id": second})
+        self.assertEqual(self.bridge._question["request_id"], first)
+        self.assertFalse(self.drain())
+        self.bridge.submit({"type": "user_question_cancel", "request_id": first})
+        self.assertEqual(self.bridge._question["request_id"], second)
+        self.assertEqual(self.jobs.get(handle["job_id"]).progress["cancelled"], 1)
 
     def test_user_can_cancel_a_question_without_cancelling_the_turn(self):
         first, second = self.ask("first"), self.ask("second")
@@ -535,7 +552,7 @@ class BackgroundQuestionsTest(BridgeTestCase):
         self.assertIn("User answer: use SQLite", str(provider.requests[2]))
         self.assertEqual(len([anchor for anchor in self.session.user_anchors if anchor.source == "question_response"]), 1)
 
-    def test_long_answer_is_retained_in_result_content_and_survives_compression(self):
+    def test_long_answer_is_only_stored_per_question_and_survives_compression(self):
         from tests.test_user_anchor_window import UserAnchorWindowTest
 
         self.jobs.set_result_normalizer(ToolResultNormalizer(
@@ -545,25 +562,15 @@ class BackgroundQuestionsTest(BridgeTestCase):
         handle = self.ask("Detailed preference?")
         answer = "完整回答\n" * 3000
         self.answer(text=answer)
+        job = self.session.jobs[handle["job_id"]]
+        self.assertEqual(job.pending_results["q1"]["answers"][0]["text"], answer.strip())
         terminal = next(event for event in self.session.journal if event.event_type == "job_completed")
-        self.assertEqual(
-            json.loads(terminal.payload["result_content"]),
-            {
-                "questions": [
-                    {
-                        "id": "q1",
-                        "question": "Detailed preference?",
-                        "options": [{"id": "yes", "label": "Yes"}],
-                        "multiple": False,
-                        "allow_free_text": True,
-                    }
-                ],
-                "answers": [{"question_id": "q1", "text": answer.strip()}],
-            },
-        )
-        self.assertNotIn("user_interaction", terminal.payload)
+        self.assertNotIn("result_content", terminal.payload)
+        self.assertFalse(job.delivered)
         self.assertTrue(self.drain())
-        self.assertTrue(self.session.jobs[handle["job_id"]].delivered)
+        self.assertTrue(job.delivered)
+        self.assertFalse(job.pending_results)
+        self.assertEqual(self.session.journal[-1].event_type, "message_appended")
         self.session.set_archived_summary("checkpoint", len(self.session.items))
         context, _ = UserAnchorWindowTest().context(self.session)
         rendered = "\n".join(message.content or "" for message in context.build_request().messages)
@@ -616,8 +623,10 @@ class ExternalJobFailureTest(unittest.TestCase):
         self.assertEqual(jobs.wait(handle.job_id).status, "running")
         self.assertTrue(jobs.drain_terminal_state(datetime.now(timezone.utc)))
         self.assertFalse(context.publish_result("q1", output))
-        complete(JobResult(output, {"answered": 1, "cancelled": 0, "total": 1}))
+        complete(JobResult(None, {"answered": 1, "cancelled": 0, "total": 1}))
+        event_count = len(session.journal)
         self.assertFalse(jobs.drain_terminal_state(datetime.now(timezone.utc)))
+        self.assertEqual(len(session.journal), event_count)
         self.assertTrue(session.jobs[handle.job_id].delivered)
         self.assertEqual(len(session.user_anchors), 1)
         replayed = Session()
@@ -657,7 +666,7 @@ class ExternalJobFailureTest(unittest.TestCase):
         jobs.submit_external("ask_user", "first", lambda job, complete: completions.append(complete), details={})
         with patch.object(session, "job_finished", side_effect=OSError("journal unavailable")):
             with self.assertRaisesRegex(OSError, "journal unavailable"):
-                completions[0](JobResult({"answer": "yes"}, {"answered": True}))
+                completions[0](JobResult(None, {"answered": 1, "cancelled": 0, "total": 1}))
         with self.assertRaisesRegex(OSError, "journal unavailable"):
             jobs.ensure_available()
         with self.assertRaisesRegex(OSError, "journal unavailable"):

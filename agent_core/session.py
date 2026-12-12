@@ -127,32 +127,34 @@ class JobExecution:
 
     @property
     def delivered(self) -> bool:
-        return self.delivered_turn_id is not None
+        return (
+            self.delivered_turn_id is not None
+            and self.status not in {"submitted", "running"}
+            and not self.pending_results
+            and self.result_content is None
+        )
 
 
-def _job_result_message(job: JobExecution, result_content: str | None = None) -> str:
-    result = job.result_content if result_content is None else result_content
-    if job.kind == "ask_user" and (
-        result_content is not None or job.status == "completed"
-    ):
-        output = json.loads(result)
-        questions = {question["id"]: question for question in output["questions"]}
-        parts = []
-        for answer in output["answers"]:
-            parts.append(
-                f"Question [{answer['question_id']}]: {questions[answer['question_id']]['question']}"
+def _job_result_message(job: JobExecution, result_id: str | None = None) -> str:
+    if result_id is None:
+        result = job.result_content
+    elif job.kind == "ask_user":
+        output = job.pending_results[result_id]
+        (question,) = output["questions"]
+        (answer,) = output["answers"]
+        parts = [f"Question [{answer['question_id']}]: {question['question']}"]
+        if answer.get("cancelled"):
+            parts.append("User cancelled this question.")
+        if "options" in answer:
+            selected = ", ".join(
+                f"{option['id']} ({option['label']})" for option in answer["options"]
             )
-            if answer.get("cancelled"):
-                parts.append("User cancelled this question.")
-            if "options" in answer:
-                selected = ", ".join(
-                    f"{option['id']} ({option['label']})"
-                    for option in answer["options"]
-                )
-                parts.append(f"User selected: {selected}")
-            if "text" in answer:
-                parts.append(f"User answer: {answer['text']}")
+            parts.append(f"User selected: {selected}")
+        if "text" in answer:
+            parts.append(f"User answer: {answer['text']}")
         result = "\n".join(parts)
+    else:
+        result = json.dumps(job.pending_results[result_id], ensure_ascii=False)
     return (
         "[Background job result]\n"
         f"job_id: {job.job_id}\n"
@@ -219,6 +221,7 @@ class Session:
                 job = self.jobs[result["job_id"]]
                 job.pending_results.pop(result["result_id"])
                 job.delivered_result_ids.add(result["result_id"])
+                job.delivered_turn_id = event.turn_id
             if event.turn_id is not None and message.is_user_authored:
                 source = payload.get("user_source", "user_input")
                 if source not in get_args(UserAnchorSource):
@@ -313,10 +316,6 @@ class Session:
                     submitted_at=event.timestamp_utc,
                     details=dict(payload["details"]),
                 )
-        elif event.event_type == "job_result_delivered":
-            job = self.jobs[payload["job_id"]]
-            job.delivered_turn_id = event.turn_id
-            job.result_content = None
         elif event.event_type == "job_result_available":
             self.jobs[payload["job_id"]].pending_results[payload["result_id"]] = (
                 payload["output"]
@@ -362,7 +361,8 @@ class Session:
                 job.completed_at = event.timestamp_utc
                 job.elapsed_seconds = payload["elapsed_seconds"]
                 job.result_summary = payload["result_summary"]
-                job.result_content = payload.get("result_content")
+                if job.kind != "ask_user" or job.status != "completed":
+                    job.result_content = payload.get("result_content")
                 job.progress = payload["progress"]
                 job.error = (
                     payload.get("error")
@@ -599,7 +599,7 @@ class Session:
         elapsed_seconds: float,
         result_summary: dict[str, JSONValue] | None,
         progress: dict[str, JSONValue] | None,
-        result_content: str,
+        result_content: str | None,
         error: str | None = None,
     ) -> None:
         payload: dict[str, object] = {
@@ -609,8 +609,9 @@ class Session:
             "elapsed_seconds": elapsed_seconds,
             "result_summary": result_summary,
             "progress": progress,
-            "result_content": result_content,
         }
+        if result_content is not None:
+            payload["result_content"] = result_content
         if error is not None:
             payload["error"] = error
         self._event(f"job_{status}", turn_id, payload)
@@ -622,41 +623,23 @@ class Session:
                 return False
             ready = [
                 job for job in self.jobs.values()
-                if job.result_content is not None and not job.delivered
+                if job.result_content is not None
             ]
             updates = [
-                (job, result_id, output)
+                (job, result_id)
                 for job in self.jobs.values()
-                for result_id, output in job.pending_results.items()
+                for result_id in job.pending_results
             ]
-            incremental_finished = [
-                job
-                for job in ready
-                if job.kind == "ask_user"
-                and job.status == "completed"
-                and (job.pending_results or job.delivered_result_ids)
-            ]
-            ready = [job for job in ready if job not in incremental_finished]
-            if not ready and not updates and not incremental_finished:
-                return False
-            answers = [job for job in ready if job.kind == "ask_user" and job.status == "completed"]
-            ordinary = [job for job in ready if job not in answers]
-            if ordinary:
+            if ready:
                 self.add_item(
-                    "user", "\n\n".join(_job_result_message(job) for job in ordinary),
+                    "user", "\n\n".join(_job_result_message(job) for job in ready),
                     timestamp_utc=timestamp_utc, origin="job_result",
-                    job_ids=tuple(job.job_id for job in ordinary),
+                    job_ids=tuple(job.job_id for job in ready),
                 )
-            for job in answers:
-                self.add_item(
-                    "user", _job_result_message(job),
-                    timestamp_utc=timestamp_utc, origin="user_interaction",
-                    user_source="question_response", job_ids=(job.job_id,),
-                )
-            for job, result_id, output in updates:
+            for job, result_id in updates:
                 self.add_item(
                     "user",
-                    _job_result_message(job, json.dumps(output, ensure_ascii=False)),
+                    _job_result_message(job, result_id),
                     timestamp_utc=timestamp_utc,
                     origin=(
                         "user_interaction" if job.kind == "ask_user" else "job_result"
@@ -665,12 +648,6 @@ class Session:
                         "question_response" if job.kind == "ask_user" else "user_input"
                     ),
                     job_result_ids=((job.job_id, result_id),),
-                )
-            for job in incremental_finished:
-                self._event(
-                    "job_result_delivered",
-                    self._current_turn_id,
-                    {"job_id": job.job_id},
                 )
             return bool(ready or updates)
 

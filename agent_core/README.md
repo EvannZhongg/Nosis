@@ -213,7 +213,7 @@ Responses 工具参数从 `response.completed` 的完整 output 读取，推理�
 
 `JobContext.publish_result` 按结果 ID 写入 `job_result_available`，在 Job 运行期间提供持久化的增量结果。Agent 在既有安全点逐条投递为 `question_response` 用户输入锚点，并在同一个 `message_appended` 事件中记录交付的结果 ID。重复安全点与 Journal 回放不会再次交付；发布结果后 `job_control.wait` 可返回运行中的 Job，让 Agent 消费当前题答案后继续工作。
 
-全部题目处理后 Job 完成，最终 `result_content` 保存完整问答及取消记录，summary 统计 `answered`、`cancelled`、`total`。已逐题交付的内容不在终态重复回灌，以 `job_result_delivered` 标记最终交付。Turn 结束或取消不撤销后台问题；空闲时到达的答案留待下一个 Turn，不自动调用模型。重启前未完成 Job 恢复为 interrupted，但已经持久化的单题结果仍可独立交付。
+全部题目处理后 Job 完成，`job_completed` 只记录完成状态与 `answered`、`cancelled`、`total` 汇总。每题的回答或取消记录由对应的 `job_result_available` 独立交付。Turn 结束或取消不撤销后台问题；空闲时到达的答案留待下一个 Turn，不自动调用模型。重启前未完成 Job 恢复为 interrupted，但已经持久化的单题结果仍可独立交付。
 
 Runtime 注入的 `AskUserCallback` 注册整组问题及逐题 `on_answer` / `on_cancel` 回调后立即返回。Job 的取消信号仅撤下未处理交互，不会把整组取消伪装成逐题回答。Jobs 或交互不可用时隐藏整个工具。
 

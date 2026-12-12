@@ -5,7 +5,7 @@ Run with Python 3.11+ on Windows, macOS, or Linux after stopping Nosis:
     python scripts/migrate_sessions.py --sessions-dir /path/to/sessions
 
 Missing historical cache counts remain unknown (null), not cache misses (0).
-Single-question ask_user calls and answers become question/answer batches.
+Pending ask_user answers become individual job results.
 """
 
 import argparse
@@ -15,6 +15,7 @@ import os
 import tempfile
 import sys
 from pathlib import Path
+from uuid import uuid4
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
@@ -75,6 +76,8 @@ def migrate_journal(path: Path) -> bool:
     changed = False
     questions_by_call: dict[str, list[dict]] = {}
     questions_by_job: dict[str, list[dict]] = {}
+    incremental_jobs: set[str] = set()
+    pending_answers: dict[str, tuple[dict, dict]] = {}
 
     for number, line in enumerate(lines, 1):
         if not line.strip():
@@ -109,7 +112,12 @@ def migrate_journal(path: Path) -> bool:
             if isinstance(arguments, dict) and "questions" in arguments:
                 questions_by_call[event["tool_call_id"]] = arguments["questions"]
 
+        if event_type == "job_result_available":
+            incremental_jobs.add(payload["job_id"])
+
         if event_type == "message_appended":
+            for job_id in payload.get("job_ids", ()):
+                pending_answers.pop(job_id, None)
             message = payload["message"]
             for call in message.get("tool_calls", []):
                 if call["name"] == "ask_user":
@@ -132,16 +140,28 @@ def migrate_journal(path: Path) -> bool:
                             result["output"] = migrated_output
                             message["content"] = json.dumps(result, ensure_ascii=False)
 
-        if event_type == "job_completed" and payload.get("kind") == "ask_user":
-            result = json.loads(payload["result_content"])
-            output = result["output"] if result.get("ok") is True else result
-            migrated_output = migrate_question_result(
-                output, questions_by_job.get(payload["job_id"])
-            )
-            if migrated_output != result:
-                payload["result_content"] = json.dumps(
-                    migrated_output, ensure_ascii=False
-                )
+        if (
+            event_type == "job_completed"
+            and payload.get("kind") == "ask_user"
+            and "result_content" in payload
+        ):
+            job_id = payload["job_id"]
+            result = json.loads(payload.pop("result_content"))
+            if job_id not in incremental_jobs:
+                output = result["output"] if result.get("ok") is True else result
+                batch = migrate_question_result(output, questions_by_job.get(job_id))
+                answers = batch.get("answers")
+                # A cancelled or failed call keeps its error result and no answers.
+                if answers is not None:
+                    pending_answers[job_id] = event, batch
+                    cancelled = sum(
+                        bool(answer.get("cancelled")) for answer in answers
+                    )
+                    payload["result_summary"] = {
+                        "answered": len(answers) - cancelled,
+                        "cancelled": cancelled,
+                        "total": len(answers),
+                    }
 
         if json.dumps(event, ensure_ascii=False) != before:
             ending = (
@@ -154,6 +174,29 @@ def migrate_journal(path: Path) -> bool:
 
     if not changed:
         return False
+
+    # Append only undelivered outcomes, keeping existing event sequence numbers.
+    if pending_answers:
+        seq = event["seq"]
+        if not migrated[-1].endswith("\n"):
+            migrated.append("\n")
+        for job_id, (terminal, batch) in pending_answers.items():
+            questions = {question["id"]: question for question in batch["questions"]}
+            for answer in batch["answers"]:
+                seq += 1
+                result_id = answer["question_id"]
+                update = {
+                    **terminal,
+                    "seq": seq,
+                    "event_id": str(uuid4()),
+                    "event_type": "job_result_available",
+                    "payload": {
+                        "job_id": job_id,
+                        "result_id": result_id,
+                        "output": {"questions": [questions[result_id]], "answers": [answer]},
+                    },
+                }
+                migrated.append(json.dumps(update, ensure_ascii=False) + "\n")
 
     backup = path.with_name(path.name + ".bak")
     # Reruns overwrite the backup: a journal migrated by an older revision of

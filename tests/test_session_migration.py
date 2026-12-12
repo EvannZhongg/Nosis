@@ -206,7 +206,9 @@ class SessionMigrationTest(unittest.TestCase):
                 restored = JsonlSessionStore(root, group_by_workspace=False).load(
                     "s", recover=False
                 )
-                result = json.loads(restored.jobs["answer"].result_content)
+                job = restored.jobs["answer"]
+                self.assertIsNone(job.result_content)
+                result = job.pending_results["q1"]
                 self.assertEqual(
                     result["questions"][0]["options"], arguments["options"]
                 )
@@ -278,7 +280,7 @@ class SessionMigrationTest(unittest.TestCase):
                 "s", recover=False
             )
             self.assertEqual(
-                json.loads(restored.jobs["answer"].result_content),
+                restored.jobs["answer"].pending_results["q1"],
                 {
                     "questions": [{"id": "q1", "question": "Which store?"}],
                     "answers": [{"question_id": "q1", "text": "Redis"}],
@@ -287,6 +289,73 @@ class SessionMigrationTest(unittest.TestCase):
             restored.begin_turn("next")
             self.assertTrue(restored.deliver_job_results(datetime.now(timezone.utc)))
             self.assertIn("User answer: Redis", restored.user_anchors[0].content)
+
+    def test_migration_does_not_republish_delivered_or_incremental_answers(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            path = root / "s" / "s.jsonl"
+            batch = {
+                "questions": [{"id": "q1", "question": "Store?"}],
+                "answers": [{"question_id": "q1", "text": "Redis"}],
+            }
+            terminal = {
+                "kind": "ask_user", "status": "completed", "elapsed_seconds": 1.0,
+                "result_summary": {"answered": 1, "cancelled": 0, "total": 1},
+                "progress": None, "result_content": json.dumps(batch),
+            }
+            grouped = {
+                "questions": [*batch["questions"], {"id": "q2", "question": "Client?"}],
+                "answers": [*batch["answers"], {"question_id": "q2", "cancelled": True}],
+            }
+            write_journal(path, [
+                event(1, "job_completed", {**terminal, "job_id": "delivered"}),
+                event(2, "message_appended", {
+                    "message": {"role": "user", "content": "Redis", "origin": "user_interaction"},
+                    "job_ids": ["delivered"], "user_source": "question_response",
+                }),
+                event(3, "job_submitted", {"job_id": "pending", "kind": "ask_user", "details": {}}),
+                event(4, "job_result_available", {"job_id": "pending", "result_id": "q1", "output": batch}),
+                event(5, "job_completed", {**terminal, "job_id": "pending"}),
+                event(6, "job_completed", {**terminal, "job_id": "group", "result_content": json.dumps(grouped)}),
+            ])
+            run_migration(root)
+            self.assertIn("Migrated 0 Session journal(s)", run_migration(root).stdout)
+            restored = JsonlSessionStore(root, group_by_workspace=False).load("s", recover=False)
+            self.assertEqual([e.seq for e in restored.journal], list(range(1, 9)))
+            self.assertEqual(restored.jobs["group"].result_summary, {"answered": 1, "cancelled": 1, "total": 2})
+            restored.begin_turn("next")
+            self.assertTrue(restored.deliver_job_results(datetime.now(timezone.utc)))
+            self.assertEqual(len(restored.user_anchors), 4)
+            self.assertIn("job_id: pending", restored.user_anchors[1].content)
+            self.assertIn("Question [q1]: Store?", restored.user_anchors[2].content)
+            self.assertIn("Question [q2]: Client?\nUser cancelled", restored.user_anchors[3].content)
+            self.assertFalse(restored.deliver_job_results(datetime.now(timezone.utc)))
+
+    def test_migration_strips_a_cancelled_question_result_without_publishing_it(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            path = root / "s" / "s.jsonl"
+            write_journal(path, [
+                event(1, "job_submitted", {
+                    "job_id": "cancelled", "kind": "ask_user", "details": {},
+                }),
+                event(2, "job_completed", {
+                    "job_id": "cancelled", "kind": "ask_user", "status": "cancelled",
+                    "elapsed_seconds": 1.0, "result_summary": None, "progress": None,
+                    "result_content": json.dumps(
+                        {"ok": False, "error": {"type": "cancelled"}}
+                    ),
+                }),
+            ])
+            run_migration(root)
+            restored = JsonlSessionStore(root, group_by_workspace=False).load(
+                "s", recover=False
+            )
+            job = restored.jobs["cancelled"]
+            self.assertEqual(job.status, "cancelled")
+            self.assertIsNone(job.result_content)
+            self.assertIsNone(job.result_summary)
+            self.assertFalse(job.pending_results)
 
     def test_invalid_raw_arguments_and_failed_question_results_are_preserved(
         self,
@@ -507,13 +576,18 @@ class SessionMigrationTest(unittest.TestCase):
                     "job_id": "job-1", "kind": "shell", "status": "completed",
                     "elapsed_seconds": 1.0, "result_summary": {"exit_code": 0}, "progress": None, "result_content": "hi",
                 }),
-                event(3, "job_completed", {
-                    "job_id": "answer", "kind": "ask_user", "status": "completed",
-                    "elapsed_seconds": 1.0, "result_summary": {"answered": True}, "progress": None,
-                    "result_content": json.dumps({
+                event(3, "job_submitted", {"job_id": "answer", "kind": "ask_user", "details": {}}),
+                event(4, "job_result_available", {
+                    "job_id": "answer", "result_id": "q1",
+                    "output": {
                         "questions": [{"id": "q1", "question": "存储？"}],
                         "answers": [{"question_id": "q1", "text": "SQLite"}],
-                    }, ensure_ascii=False),
+                    },
+                }),
+                event(5, "job_completed", {
+                    "job_id": "answer", "kind": "ask_user", "status": "completed",
+                    "elapsed_seconds": 1.0, "progress": None,
+                    "result_summary": {"answered": 1, "cancelled": 0, "total": 1},
                 }),
             ])
 

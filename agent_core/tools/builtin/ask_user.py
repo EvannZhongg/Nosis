@@ -1,6 +1,6 @@
 from dataclasses import replace
-from typing import Callable
 from threading import Lock
+from typing import Callable
 
 from ...user_questions import validate_questions
 
@@ -97,44 +97,23 @@ class AskUserTool(Tool):
             raise ValueError("ask_user requires an active JobManager turn")
 
         def start(job: JobContext, complete: Callable[[JobResult], None]) -> None:
-            outcomes: dict[str, dict[str, JSONValue]] = {}
             question_by_id = {question["id"]: question for question in questions}
+            summary = {"answered": 0, "cancelled": 0, "total": len(questions)}
             outcome_lock = Lock()
 
             def record(answer: dict[str, JSONValue]) -> None:
                 question_id = answer["question_id"]
                 with outcome_lock:
-                    if question_id in outcomes:
-                        return
                     output = {
                         "questions": [question_by_id[question_id]],
                         "answers": [answer],
                     }
                     if not job.publish_result(question_id, output):
                         return
-                    outcomes[question_id] = answer
-                    summary = {
-                        "answered": sum(
-                            not outcome.get("cancelled", False)
-                            for outcome in outcomes.values()
-                        ),
-                        "cancelled": sum(
-                            bool(outcome.get("cancelled"))
-                            for outcome in outcomes.values()
-                        ),
-                        "total": len(questions),
-                    }
+                    summary["cancelled" if answer.get("cancelled") else "answered"] += 1
                     job.report_progress(summary)
-                    if len(outcomes) == len(questions):
-                        complete(
-                            JobResult(
-                                output={
-                                    "questions": questions,
-                                    "answers": [outcomes[q["id"]] for q in questions],
-                                },
-                                result_summary=summary,
-                            )
-                        )
+                    if summary["answered"] + summary["cancelled"] == summary["total"]:
+                        complete(JobResult(output=None, result_summary=summary))
 
             context.ask_user(
                 questions,
