@@ -122,7 +122,7 @@ Runtime 通过 `JsonlSessionStore.open_journal()` 持有当前 Session 的写入
 
 后端同时决定 Tool schema 暴露的参数，例如 Exa 的 `include_domains`。DeepSeek 使用 [Search API](https://api-docs.deepseek.com/zh-cn/api/search/)（`POST https://api.deepseek.com/v1/tools/search`），将 `num_results` 映射为 `count`，沿用工具的 1～10 条结果上限；查询限制为 1～128 个 Unicode 字符且不能全为空白，支持 `site:`、`-site:`、引号、`lang:`、`after:`、`before:` 等语法。结果保持统一的 `title`、`url`、`published_date`、`highlights` 格式，其中 `summary` 用作摘要，不请求网页正文。Keenable 使用 [Search API](https://docs.keenable.ai/api-reference/search)：配置密钥时请求 `POST https://api.keenable.ai/v1/search`（`X-API-Key`），未配置密钥时请求按 IP 限流的 `POST https://api.keenable.ai/v1/search/public`（`X-Keenable-Title: Nosis`），因此密钥缺失不会降级；`num_results` 映射为 `max_results`，`snippet` 用作摘要，`published_at` 映射为 `published_date`。Exa、DeepSeek 和配置了密钥的 Keenable 使用 HTTP 状态码识别鉴权错误；Exa、DeepSeek 缺少密钥或返回 401，以及配置了密钥的 Keenable 返回 401 时，仅该次调用降级到 DuckDuckGo，并返回结构化的降级原因；其他错误通过现有 Tool 错误路径返回。
 
-`search_files` 与 `list_directory` 默认 60 秒超时并响应取消。`search_files` 跳过符号链接、junction 以及常见依赖、缓存和构建目录；`list_directory` 可传 `timeout_seconds`，递归只进入真实目录，符号链接与 junction 只列出、不展开目标。
+`search_files` 与 `list_directory` 默认 60 秒超时并响应取消。`search_files` 跳过符号链接、junction 以及常见依赖、缓存和构建目录；两者都可传 `timeout_seconds`，`list_directory` 递归只进入真实目录，符号链接与 junction 只列出、不展开目标。
 
 `tools/` 内的主要分工：
 
@@ -135,7 +135,7 @@ Runtime 通过 `JsonlSessionStore.open_journal()` 持有当前 Session 的写入
 | `paths.py` | 读取路径解析与 Workspace 包含校验 |
 | `globs.py` | 文件路径 glob 匹配 |
 | `policy.py` | Shell、文件写入、桌面自动化与 MCP 的授权策略组合 |
-| `files.py` | Workspace 写入的共享落盘与路径校验 |
+| `../files.py` | Workspace 写入的共享落盘与路径校验（模块位于 `agent_core/` 根，由内置 Tool 复用） |
 | `budget.py` | Tool 结果大小预算 |
 | `builtin/` | 内置 Tool 实现 |
 

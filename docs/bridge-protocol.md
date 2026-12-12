@@ -25,11 +25,12 @@ for a new Session. Use the stored Session ID to resume one.
 
 ## Process transport
 
-The process initializes configuration and warms the default provider SDK, tokenizer
-and TLS trust context once, without resolving credentials or calling a model. It
-then emits `{"type":"bridge_ready","protocol_version":9}`. With a resident
-`nosis-server` for the same configuration directory, stdio relays protocol
-messages to that host over its authenticated local endpoint.
+A standalone owner initializes configuration and warms the default provider SDK,
+tokenizer and TLS trust context once, without resolving credentials or calling a
+model, then emits `{"type":"bridge_ready","protocol_version":9}`. With a resident
+`nosis-server` for the same configuration directory, the process instead relays
+protocol messages to that host over its authenticated local endpoint; the host owns
+configuration initialization, warmup and `bridge_ready`.
 
 Create a channel by sending its first command:
 
@@ -196,6 +197,7 @@ turn: it is emitted before the terminal event. The process may have queued input
 | `list_workspaces` | `workspaces_listed.workspaces`: absolute workspace paths with stored conversation history, most recently active first. |
 | `load_session` | `session_items.items`: currently bound conversation. |
 | `session_snapshot` | `session_ready` then `runtime_state` for the existing Runtime; preserves its execution plane, Jobs, MCP and Journal writer. |
+| `runtime_refresh` | Idle-only forced re-assembly; `runtime_refreshed` or `runtime_refresh_failed` carrying the current `runtime` snapshot. |
 
 Permission presets are `ask_for_approval`, `workspace_access`, `full_access`.
 Responses confirm the Runtime's actual changes. Changing provider/workspace may
@@ -298,8 +300,9 @@ shutdown or a runtime rebuild cancels its remaining interactions.
 
 Major 8 introduced individual outcomes within the same Job. Major 9 replaces the
 single-item `questions` / `answers` protocol arrays with `question` / `answer`
-objects and requires Job-scoped `progress`. The `ask_user` Tool input still accepts
-a real `questions` array for the group. No runtime compatibility layer is provided.
+objects and requires Job-scoped `progress`. The `ask_user` Tool input and the Job's
+internal result still use a real `questions` array; neither appears on the wire.
+No runtime compatibility layer is provided.
 
 Workspace file writes (`apply_patch`, `edit_file`, `write_file`) request approval
 under `ask_for_approval`; `workspace_access` and `full_access` allow them without
@@ -352,10 +355,13 @@ resource boundary.
 
 ## Events, order and transcript checkpoints
 
-All Bridge events have a positive `event_sequence`, strictly increasing in stdout
-emission order for the lifetime of that process. It starts at 1 in a new process;
-it is not a journal offset or globally unique Session cursor. Do not reuse it after
-restarting Bridge. Nested Runtime snapshots need not have a sequence of their own.
+Each channel numbers its own events with a positive `event_sequence`, strictly
+increasing within that channel's stdout stream. It starts at 1 at the channel's
+first event, and channels in one process count independently, so the number is
+neither a process-wide order nor a journal offset or Session cursor. Replayed
+events keep their original numbers; an opening failure delivered before the channel
+has any event can report `0`. Nested Runtime snapshots need not carry a sequence of
+their own.
 
 | Event family | Meaning / correlation |
 | --- | --- |

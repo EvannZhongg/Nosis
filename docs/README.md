@@ -30,3 +30,10 @@ Index of Nosis documentation. Install and quick-start instructions live in the
 | [`interfaces/tui`](../interfaces/tui/README.md) | The Ink terminal interface, commands, input state, and Bridge subprocess attachment |
 | [`interfaces/gui`](../interfaces/gui/README.md) | The FastAPI service, React interface, multi-session connections, HTTP / WebSocket API, and media access |
 | [`interfaces/mobile`](../interfaces/mobile/README.md) | Feishu transport, workspace and session selection, streaming text, questions, approvals, and shared-host setup |
+
+## Maintenance
+
+| Document | Scope |
+| --- | --- |
+| [`scripts`](../scripts/README.md) | Source installation, Session / Workspace metadata backfill, journal migration, and the Bridge startup benchmark |
+| [`tests/nosis-plugin-testkit`](../tests/nosis-plugin-testkit/README.md) | Third-party plugin testkit covering Skills, agents, MCP servers, and command hooks |

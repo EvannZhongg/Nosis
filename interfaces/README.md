@@ -17,7 +17,7 @@ nosis-server 承载 GUI / IM 适配器、Session Host 与共享 Bridge；
 
 | 模块 | 职责 |
 | --- | --- |
-| `launch.py` | `nosis` 启动器：初始化配置目录、定位 Node 与 TUI bundle、处理 `--temporary`、以子进程运行 Ink UI |
+| `launch.py` | `nosis` 启动器：定位 Node 与 TUI bundle、处理 `--temporary`（配置缺失时一并初始化配置目录）、以子进程运行 Ink UI |
 | `application_host.py` | 常驻应用宿主：配置目录进程锁、共享 Session Host、并列 HTTP / IM 适配器与整体生命周期 |
 | `bridge_process.py` | 一个前端持有的 Bridge 子进程及其通道收发 |
 | `local_bridge.py` | TUI 与常驻宿主之间的本地 Bridge 协议 |
@@ -62,7 +62,7 @@ nosis-server 承载 GUI / IM 适配器、Session Host 与共享 Bridge；
 
 ## Core 复用边界
 
-前端宿主允许直接复用 Core 的只读能力：`JsonlSessionStore` 的 Session 读取与列表、`Workspace` 路径解析与包含校验、`SettingsStore` 的配置快照与写入。前端只有两处直接写 Session，都不经过 Bridge：GUI 的 fork 复制锚点所在 Turn 之前的 Journal 生成新 Session，不改写源 Session；GUI 的 delete 删除已有 Session。
+前端宿主允许直接复用 Core 的只读能力：`JsonlSessionStore` 的 Session 读取与列表、`Workspace` 路径解析与包含校验、`SettingsStore` 的配置快照与写入。前端只有两处直接写 Session，都不经过 Bridge：GUI 的 fork 复制锚点所在 Turn 之前的 Journal 生成新 Session，不改写源 Session；GUI 的 delete 删除已有 Session，并在该 scratch Workspace 只剩它时一并回收。
 
 其余会改变 Session 或 Workspace 执行状态的 Agent 操作必须经 Bridge 协议完成；前端不得自行创建 Agent、执行 Tool 或维护另一套授权状态。
 

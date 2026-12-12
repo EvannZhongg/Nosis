@@ -14,14 +14,14 @@ queue, and the Bridge projects Runtime callbacks onto attached channels.
 
 | Surface | Current owner | Lifecycle / decision |
 | --- | --- | --- |
-| `bridge_ready`, `channel_command`, `channel_event`, `channel_closed`, `close_channel`, `shutdown` | BridgeServer | Process startup initializes configuration and warms the default provider, then advertises the protocol major. Every session command and event names its channel; a channel ID is reused only after `channel_closed`. `shutdown` or stdin EOF cancels all channels and exits. Public. |
-| `open_session`, `session_ready`, `session_open_failed` | Channel Bridge + SessionRuntimeController | Open a lightweight control plane, acquire the journal writer, restore workspace/provider/permissions, publish ready then the initial runtime snapshot. Writer conflicts come back as recoverable `SessionInUseError`. Public. |
-| `session_snapshot` | Channel Bridge | Re-publish an already open channel's ready/snapshot pair without rebinding the Session, rebuilding the Agent or disconnecting MCP. Public. |
+| `bridge_ready`, `channel_command`, `channel_event`, `channel_closed`, `close_channel`, `shutdown` | BridgeServer | Process envelopes; startup, channel-ID reuse and shutdown rules are in the [protocol reference](bridge-protocol.md#process-transport). Public. |
+| `open_session`, `session_ready`, `session_open_failed` | Channel Bridge + SessionRuntimeController | Lightweight control plane; writer conflicts return recoverable `SessionInUseError`. Public. |
+| `session_snapshot` | Channel Bridge | Re-publishes the ready/snapshot pair without rebinding the Session or rebuilding the Agent. Public. |
 | `runtime_state`, embedded `runtime` | Channel Bridge projection of Runtime callbacks | Authoritative state; the initial standalone snapshot is the synchronization barrier. Public. |
-| `user_turn`, `user_turn_received`, `scheduled_turn_started`, model/tool/context/plan/job events, terminal events | Channel Bridge + TurnRunner/Core | Each Session queue serializes accepted interactive and scheduled turns in arrival order. Session-owned jobs continue across turn boundaries; job events retain their originating turn ID. Public. |
-| `session_channel` | Managed Bridge and Session Host | Register a Session opened by Scheduler. Internal. |
-| `idle_only`, `channel_busy` | BridgeServer and resident Session Host | Atomically reject an idle-only release while turns or Session jobs are pending. Public. |
-| `user_steer`, `cancel`, interaction responses, `permission_set` | Channel Bridge routing → existing Runtime controls | Routed while a turn runs; IDs address turns or outstanding interactions and are unique only within their channel. Public. |
+| `user_turn`, `user_turn_received`, `scheduled_turn_started`, model/tool/context/plan/job events, terminal events | Channel Bridge + TurnRunner/Core | One Session queue serializes accepted turns; Session jobs survive turn boundaries. Public. |
+| `session_channel` | Managed Bridge and Session Host | Registers a Session opened by Scheduler. Internal. |
+| `idle_only`, `channel_busy` | BridgeServer and resident Session Host | Idle-only release is refused while turns or Session jobs are pending. Public. |
+| `user_steer`, `cancel`, interaction responses, `permission_set` | Channel Bridge routing → existing Runtime controls | Routed while a turn runs; IDs are unique only within their channel. Public. |
 | `provider_set`, `workspace_set`, session listing/history | Channel serve loop → Runtime | Serialized with turns. Public. |
 | `settings_*` | Channel Bridge → Runtime SettingsStore | First-party configuration editor schema. Internal; not a stable configuration API. |
 | event sequence and transcript checkpoint | Channel Bridge EventStream | Per-channel sequence, authoritative transcript replacement. Public. |

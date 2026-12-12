@@ -7,6 +7,7 @@
 | `install.py` | 按锁文件创建项目环境并注册全局命令 |
 | `migrate_sessions.py` | 迁移历史缓存用量、ask_user 问答结构及 Session 元数据 |
 | `backfill_metadata.py` | 统一补全 Workspace 与 Session 元数据 |
+| `benchmark_bridge_startup.py` | 手动基准：对比每会话独立进程与常驻 Bridge 的模型调用开销 |
 
 ## install.py
 

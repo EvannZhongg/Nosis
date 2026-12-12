@@ -150,11 +150,13 @@ the ordinary host command environment and authority semantics.
 ExecutionPlane owns immutable Hook definitions; Session/Turn state, rejection counts
 and feedback are not retained in the shared runner. `hook_started` and `hook_finished`
 Journal records retain invocation identity, source, outcome, timing and diagnostic
-references. Bridge publishes `hook_completed` with structured identity and outcome.
+references, and `hook_input_rejected` records the rejected input with its reason.
+Bridge publishes `hook_completed` with structured identity and outcome.
 Recovering a Session replays facts and feedback, not Hook side effects.
 
-Use `/refresh` while idle to reload Hook declarations, installation or enablement.
-There is no new file watcher or global configuration switch. A Plugin may independently
+Use `/refresh` while idle to reload Hook declarations, installation or enablement;
+the reload rules are [shared with the other Plugin components](plugin-interop.md#文件变更与重新装配).
+A Plugin may independently
 read its own project-rule files at each invocation, as the native `tests/nosis-plugin-testkit`
 fixture does.
 

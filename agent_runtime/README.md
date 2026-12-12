@@ -131,9 +131,9 @@ Workspace 与 Session 元数据的首次登记由 Core 持久化层负责，已�
 | `provider_config.json` | Provider 定义，主 Agent、视觉、图片生成和角色路由 |
 | `agent_config.json` | Tool、上下文、记忆、Skill 路径、子 Agent、MCP、Instructions、新 Session 默认权限与 scratch Workspace |
 | `tool_config.json` | Web Search、Web Fetch 的 provider 与密钥配置 |
-| `im_channels.json` | 移动端 / IM 通道配置，默认提供禁用的飞书模板；由对应前端读取 |
+| `im_channels.json` | 移动端 / IM 通道配置，默认提供禁用的飞书模板；由 `interfaces/mobile` 读取 |
 | `.env` | `${ENV_NAME}` 引用的密钥，由 `settings.py` 读写 |
-| `prompts/` | `Soul.md`、`SubAgent.md`、`Consolidator.md`、`GlobalMemory.md`、`WorkspaceMemory.md` |
+| `prompts/` | `Soul.md`、`SubAgent.md`、`Consolidator.md`、`GlobalMemory.md`、`WorkspaceMemory.md`、`SessionTitle.md` |
 | `skills/` | standalone Skill |
 | `plugins/` | Plugin 安装目录 |
 | `AGENTS.md` | 用户级全局 Workspace Instruction |
@@ -235,7 +235,7 @@ GUI HTTP API 和 Bridge 设置消息都复用该服务。
 - Agent component 使用 YAML frontmatter 声明 `name`、`description`，可选 `tools` 和 `model`；注册为 `<plugin>:<agent>`。
 - Agent 的 `tools` 保留内置角色工具，并可显式选择完整 MCP 工具名（例如
   `mcp__example_analyzer__analyze_code`）；省略时仍只使用原有内置角色工具。
-  Runtime 在 MCP 发现与 allowlist 过滤后校验引用，缺失工具仅跳过受影响角色并报告来源。
+  校验与缺失引用的处理见 [Plugin 组件互通](../docs/plugin-interop.md#声明与执行)。
 - Hook component 声明命令检查点，注册为 `<plugin>:<hook>`；Runtime 只负责解析和装配，
   检查点、决策、命令执行与 Journal 由 Core 负责。
 

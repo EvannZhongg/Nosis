@@ -17,7 +17,7 @@ GUI ── HTTP / WebSocket ──────┼── Bridge ── agent_runt
 - `agent_core` 提供与前端无关的 Agent 机制。
 - `agent_runtime` 读取应用配置并把 Core 组装成可运行实例。
 - Bridge 作为独立进程，是前端驱动 Runtime 的唯一通道。
-- TUI、GUI 与移动端宿主通过 Bridge 协议共享执行状态和交互语义；Bridge 子进程通道使用 newline-delimited JSON。
+- TUI、GUI 与飞书适配器通过共享 Session Host 与 Bridge 协议共享执行状态和交互语义；Bridge 子进程通道使用 newline-delimited JSON。
 
 ## 主要能力
 
@@ -80,7 +80,7 @@ nosis-server
 
 GUI 默认监听 <http://127.0.0.1:8737>。
 
-飞书移动端支持工作区与会话选择、普通文本流式对话、提问和审批卡片；配置与启动见 [移动端接入](interfaces/mobile/README.md)。`nosis-server` 统一管理并列运行的 HTTP 与 IM 适配器，共享活动 Session 和 Bridge。`nosis-server --no-http` 不加载 HTTP 依赖，也不监听本地端口。同一配置目录通过进程锁保证单实例，重复启动会明确报错。
+飞书接入的配置与启动见 [移动端接入](interfaces/mobile/README.md)。`nosis-server` 统一管理并列运行的 HTTP 与 IM 适配器，共享活动 Session 和 Bridge。`nosis-server --no-http` 不加载 HTTP 依赖，也不监听本地端口。同一配置目录通过进程锁保证单实例，重复启动会明确报错。
 
 ## 模块文档
 
@@ -130,7 +130,7 @@ uv run --no-sync python -m pytest --durations=20
 
 Pytest 默认用 4 个独立进程按测试类并行运行；串行调试使用 `-n 0`，资源较少时使用 `-n 2`。完整测试包含安装包验证及真实本地 MCP/沙箱进程；日常迭代可用 `--ignore=tests/test_bridge_client.py` 跳过安装包验证。独立插件测试包的运行方式见 [docs/plugin-interop.md](docs/plugin-interop.md)。
 
-server extra 包含 FastAPI、Uvicorn、WebSocket 后端和 multipart 支持；Windows、macOS 与 Linux 使用相同的安装方式。TUI 与 `nosis-server --no-http` 无需安装该可选依赖。
+server extra 包含 FastAPI、Uvicorn、WebSocket 后端和 multipart 支持；Windows、macOS 与 Linux 使用相同的安装方式。
 
 前端构建、类型检查和测试：
 
@@ -144,17 +144,7 @@ Linux 沙箱集成测试需要可用的 bubblewrap 和 user namespace；未满�
 
 运行 `cargo test --locked --manifest-path nosis-sandbox/Cargo.toml` 检查原生 helper 协议及沙箱权限。`Cargo.lock` 锁定原生依赖；Windows 专属沙箱库仅在对应平台编译，其他平台的 `tempfile` 仅用于测试。`build-platform-wheels` 工作流覆盖 Windows x64、macOS 11+（Apple Silicon）与 Linux（glibc 2.28+）x86-64 / aarch64。每个 `py3-none-<platform>` wheel 支持 Python 3.11+，包含原生 helper 以及构建后的 TUI、GUI 和 IM 资源，并在安装后实际执行 helper 验证打包与协议。
 
-内部 helper 协议先输出一行 JSON `protocol_version` 问候，再接收一条以换行结束的 JSON 请求，最后返回一条携带相同版本号的 JSON 结果。Python 在发送命令前校验问候；helper 在解析执行字段或初始化沙箱前校验请求版本。修改契约时，需同步更新并递增 `agent_core/execution/process.py` 的 `HELPER_PROTOCOL_VERSION`、`nosis-sandbox/src/main.rs` 的 `PROTOCOL_VERSION` 与 `tests/smoke_wheel.py` 中的请求。请求之后 stdin 是取消通道：任一字节或 EOF 都会取消命令，需保持打开直到执行结束。
-
-Windows 上 Shell Tool 使用 PowerShell 7，因此需要另外安装 PowerShell 7。
-
-## Contributors
-
-- [AKArrok](https://github.com/AKArrok)：提出并验证 Session Journal 尾记录追加问题（[#2](https://github.com/EvannZhongg/Nosis/pull/2)）。
-- [George Pickett](https://github.com/georgeatparallel)：贡献 Parallel Search MCP 集成（[#4](https://github.com/EvannZhongg/Nosis/pull/4)）。
-- [Pocket99](https://github.com/Pocket99)：贡献最初的 GUI，含会话、Workspace 浏览与模型切换（[#1](https://github.com/EvannZhongg/Nosis/pull/1)）。
-- [Guillermo Prieto Rodriguez](https://github.com/guillermop2002)：报告了文件 Tool 的路径竞态问题：沙箱内的 Shell 可借此把 Workspace 的读写重定向到 Workspace 之外。
-- [Karl-Gustav Kallasmaa](https://github.com/KGKallasmaa)：贡献 Keenable `web_search` provider（[#6](https://github.com/EvannZhongg/Nosis/pull/6)）。
+内部 helper 协议先输出一行 JSON `protocol_version` 问候，再接收一条以换行结束的 JSON 请求，最后返回一条携带相同版本号的 JSON 结果。Python 在发送命令前校验问候；helper 在解析执行字段或初始化沙箱前校验请求版本。修改契约时，需同步更新并递增 `agent_core/execution/process.py` 的 `HELPER_PROTOCOL_VERSION`、`nosis-sandbox/src/main.rs` 的 `PROTOCOL_VERSION` 与 `tests/smoke_wheel.py` 中的请求。请求之后 stdin 是控制通道：字节 `0` 或 EOF 取消命令，字节 `1` 表示超时并保留已捕获输出，需保持打开直到执行结束。
 
 ## 许可
 

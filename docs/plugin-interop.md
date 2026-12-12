@@ -64,13 +64,14 @@ Skill/Agent 文件变化不会单独触发自动重建，重新打开 Session �
 
 Plane 持有独立的 MCP Manager；关闭或重新装配时关闭其连接与 stdio 子进程。
 重新装配会重新启动 MCP Server 并发现工具，其他 Runtime 的连接不受影响。
-禁用或删除角色时，还需删除 `provider_config.json` 中指向该角色的显式路由。
+删除角色（含卸载提供该角色的插件）后，`provider_config.json` 中指向它的显式路由会成为未知角色并在装配时报错，需一并删除；禁用角色不影响路由解析。
 
 ## 验证
 
 `tests/test_plugin_contract.py` 检查独立校验器与 Runtime 契约；
 `tests/test_plugin_interop.py` 复用 unittest、MockProvider、Fake MCP Server 与 Bridge，
-覆盖 Skill → Reviewer → MCP、子 Agent 工具选择与审批、禁用/过滤/启动失败、冲突隔离和重新装配。
+覆盖 Skill → Reviewer → MCP、子 Agent 工具选择与审批、禁用/过滤、冲突隔离和重新装配；
+MCP Server 启动失败时的可用性处理见 `tests/test_bridge.py`。
 `tests/test_hooks.py` 与 `tests/test_hook_interop.py` 覆盖 Hook 决策、审批、取消、Journal、
 子 Agent、定时执行和重新装配。
 第三方示例包位于 `tests/nosis-plugin-testkit/`，统一验证 Skill、Agent、MCP 与 Hook，

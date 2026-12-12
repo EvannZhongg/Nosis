@@ -20,7 +20,7 @@
 5. 执行 `/refresh` 重新装配插件，再要求使用 `repo-review-kit:code-review` 检查 Python 文件。
 
 `/refresh` 不负责复制或安装文件。修改组件声明、代码或 `enabled` 后也用它重新加载。
-静态校验：`python <plugin-creator目录>/scripts/validate_plugin.py <本插件目录>`。
+静态校验：`python <plugin-creator目录>/scripts/validate_plugin.py <本插件目录>`。`plugin-creator` 是内置 Skill，仓库内位于 `agent_runtime/defaults/skills/plugin-creator`，安装后位于 `~/.nosis/skills/plugin-creator`。
 
 将 `examples/` 中的规则复制到 Workspace 的 `.nosis/hookify.<name>.json` 即可启用；
 每次 Hook 都重新读取规则，无需刷新。规则格式见 `skills/writing-rules/SKILL.md`。

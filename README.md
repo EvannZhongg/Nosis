@@ -17,7 +17,7 @@ Feishu ── IM adapter ─────────┘
 - `agent_core` provides frontend-agnostic agent mechanisms.
 - `agent_runtime` reads application configuration and assembles the Core into a runnable instance.
 - Bridge runs as a standalone process and is the only channel through which a frontend drives the Runtime.
-- The TUI, GUI, and messaging hosts share execution state and interaction semantics through the Bridge protocol; the Bridge subprocess channel uses newline-delimited JSON.
+- The TUI, GUI, and Feishu adapter share execution state and interaction semantics through the shared Session Host and the Bridge protocol; the Bridge subprocess channel uses newline-delimited JSON.
 
 ## Key capabilities
 
@@ -102,7 +102,7 @@ public contracts, the two runtime layers, and every frontend / SDK document.
 | `~/.nosis/im_channels.json` | Messaging channels, credentials, and authorized Feishu users |
 | `~/.nosis/tool_config.json` | Web Search and Web Fetch provider selection and API keys |
 | `~/.nosis/.env` | The secrets and environment variables referenced by the configuration |
-| `~/.nosis/prompts/` | Main agent, subagent, compaction, and memory prompts |
+| `~/.nosis/prompts/` | Main agent, subagent, compaction, memory, and session-title prompts |
 | `~/.nosis/skills/` | Standalone skills |
 | `~/.nosis/plugins/` | Plugin capability packages |
 | `~/.nosis/AGENTS.md` | User-level global workspace instruction |
@@ -131,7 +131,7 @@ The installer's `--dev` option keeps the default `uv sync` development dependenc
 
 Pytest distributes test classes across four isolated worker processes. Use `-n 0` for a serial run or `-n 2` on smaller machines. The full suite includes package installation and real local MCP/sandbox processes; `--ignore=tests/test_bridge_client.py` omits the package installation check during iteration. The standalone plugin testkit has its own command in [docs/plugin-interop.md](docs/plugin-interop.md).
 
-The server extra includes FastAPI, Uvicorn, the WebSocket backend, and multipart support; Windows, macOS, and Linux use the same installation. The TUI and `nosis-server --no-http` do not require this extra.
+The server extra includes FastAPI, Uvicorn, the WebSocket backend, and multipart support; Windows, macOS, and Linux use the same installation.
 
 Frontend build, type checking, and tests:
 
@@ -148,16 +148,6 @@ Run the native helper and sandbox permission tests with `cargo test --locked --m
 The wheel matrix covers Windows x64, macOS 11+ on Apple Silicon, and Linux with glibc 2.28+ on x86-64 and aarch64. Each `py3-none-<platform>` wheel supports Python 3.11+ and includes the native helper and the built TUI, GUI, and IM assets. The workflow installs each wheel and executes its helper to check the package and protocol.
 
 The internal helper protocol is version 2: a JSON `protocol_version` greeting, followed by one newline-terminated JSON request and one JSON result carrying the same version. Python validates the greeting before sending a command; the helper validates the request version before decoding execution fields or initializing the sandbox. Keep `HELPER_PROTOCOL_VERSION` in `agent_core/execution/process.py` and `tests/smoke_wheel.py`, and `PROTOCOL_VERSION` in `nosis-sandbox/src/main.rs` aligned, and increment them together when changing the contract. After the request, stdin is a control channel: byte `0` or EOF cancels the command; byte `1` signals a timeout and preserves captured output in the result. Keep it open until execution finishes. Version 1 helpers are rejected before any command is sent.
-
-On Windows the shell tool uses PowerShell 7, so PowerShell 7 has to be installed separately.
-
-## Contributors
-
-- [AKArrok](https://github.com/AKArrok): reported and verified the append-only journal tail-append issue ([#2](https://github.com/EvannZhongg/Nosis/pull/2)).
-- [George Pickett](https://github.com/georgeatparallel): contributed the Parallel Search MCP integration ([#4](https://github.com/EvannZhongg/Nosis/pull/4)).
-- [Pocket99](https://github.com/Pocket99): contributed the initial GUI, with sessions, workspace browsing, and model switching ([#1](https://github.com/EvannZhongg/Nosis/pull/1)).
-- [Guillermo Prieto Rodriguez](https://github.com/guillermop2002): reported the file-tool path race that let a sandboxed shell redirect workspace reads and writes outside the workspace.
-- [Karl-Gustav Kallasmaa](https://github.com/KGKallasmaa): contributed the Keenable `web_search` provider ([#6](https://github.com/EvannZhongg/Nosis/pull/6)).
 
 ## License
 

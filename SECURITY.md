@@ -40,6 +40,6 @@ We will acknowledge the report, say whether we consider it in scope, and keep
 you updated until a fix ships. Fixes land as ordinary commits on `main`; there
 are no long-term support branches to backport to.
 
-If you want credit, tell us the name or account to use. We add it to the
-Contributors section of the README when the fix ships; otherwise the fix is
+If you want credit, tell us the name or account to use. We add it to
+[CONTRIBUTING.md](CONTRIBUTING.md) when the fix ships; otherwise the fix is
 published without attribution.
