@@ -525,7 +525,7 @@ export function UserQuestionPrompt({
       borderColor="cyan"
       paddingX={1}
     >
-      <Text color="cyan" bold>{item.question}{item.multiple ? "（可多选）" : "（单选）"}</Text>
+      <Text color="cyan" bold>第 {question.progress.current}/{question.progress.total} 题 · {item.question}{item.multiple ? "（可多选）" : "（单选）"}</Text>
       <Box marginTop={1} flexDirection="column">
         {choices.map((option, index) => {
           const selected = question.selectedIndex === index;

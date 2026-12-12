@@ -1,6 +1,6 @@
-// Public stdio Bridge protocol, major 8. Keep Python senders and the reference in sync.
+// Public stdio Bridge protocol, major 9. Keep Python senders and the reference in sync.
 
-export const PROTOCOL_VERSION = 8;
+export const PROTOCOL_VERSION = 9;
 
 export type JSONValue =
   | string
@@ -167,8 +167,9 @@ export type UserQuestion = {
   session_id?: string;
   turn_id: string | null;
   request_id: string;
-  /** Contains the single question owned by this request and Job. */
-  questions: UserQuestionItem[];
+  question: UserQuestionItem;
+  /** One-based position within the question group identified by job_id. */
+  progress: { current: number; total: number };
 };
 
 export type BackgroundJob = {
@@ -238,7 +239,7 @@ export type Incoming = (
   | RuntimeState
   | {
       type: 'session_ready';
-      protocol_version: 8;
+      protocol_version: 9;
       session_id: string;
       workspace: string;
       provider: string;
@@ -359,7 +360,7 @@ export type Outgoing =
   | { type: 'runtime_refresh' }
   | { type: 'cancel'; turn_id: string }
   | { type: 'user_question_cancel'; request_id: string }
-  | { type: 'user_question_response'; request_id: string; answers: UserQuestionAnswer[] }
+  | { type: 'user_question_response'; request_id: string; answer: UserQuestionAnswer }
   // List stored conversations; control-plane-only Sessions can be absent.
   | { type: 'list_sessions' }
   | { type: 'list_workspaces' }

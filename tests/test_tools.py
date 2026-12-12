@@ -1027,12 +1027,10 @@ class AskUserToolTest(unittest.TestCase):
             ask_user=lambda questions, **kwargs: (
                 requests.append(questions)
                 or kwargs["on_answer"](
-                    [
-                        {
-                            "question_id": "q1",
-                            "options": [{"id": "sqlite", "label": "SQLite"}],
-                        }
-                    ]
+                    {
+                        "question_id": "q1",
+                        "options": [{"id": "sqlite", "label": "SQLite"}],
+                    }
                 )
             ),
         )
@@ -1108,7 +1106,7 @@ class AskUserToolTest(unittest.TestCase):
             session=session,
             jobs=jobs,
             ask_user=lambda *_args, **kwargs: kwargs["on_answer"](
-                [{"question_id": "q1", "text": "Redis"}]
+                {"question_id": "q1", "text": "Redis"}
             ),
         )
 

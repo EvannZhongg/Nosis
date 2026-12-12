@@ -49,6 +49,7 @@ export type ApprovalChoice = 'deny' | 'allow';
 export type UserQuestionState = {
   requestId: string;
   question: UserQuestionItem;
+  progress: UserQuestion['progress'];
   selectedOptionIds: string[];
   textDraft: string;
   selectedIndex: number;
@@ -140,10 +141,11 @@ function nextId(prefix: string): string {
 }
 
 function questionState(question: UserQuestion): UserQuestionState {
-  const recommendedIndex = question.questions[0]!.options.findIndex((option) => option.recommended);
+  const recommendedIndex = question.question.options.findIndex((option) => option.recommended);
   return {
     requestId: question.request_id,
-    question: question.questions[0]!,
+    question: question.question,
+    progress: question.progress,
     selectedOptionIds: [],
     textDraft: '',
     selectedIndex: recommendedIndex >= 0 ? recommendedIndex : 0,

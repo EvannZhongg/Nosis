@@ -176,15 +176,14 @@ class MobileTest(unittest.IsolatedAsyncioTestCase):
             "type": "user_question",
             "request_id": "turn:q1",
             "turn_id": "turn",
-            "questions": [
-                {
-                    "id": "q1",
-                    "multiple": False,
-                    "question": "选择方案",
-                    "options": [{"id": "a", "label": "方案 A"}],
-                    "allow_free_text": free_text,
-                }
-            ],
+            "question": {
+                "id": "q1",
+                "multiple": False,
+                "question": "选择方案",
+                "options": [{"id": "a", "label": "方案 A"}],
+                "allow_free_text": free_text,
+            },
+            "progress": {"current": 1, "total": 1},
         }
         channel.emit(
             dict(channel.state, type="runtime_state", phase="waiting_user", question=request)
@@ -422,15 +421,14 @@ class MobileTest(unittest.IsolatedAsyncioTestCase):
             "job_id": "job-first",
             "session_id": c.session_id,
             "request_id": "job-first:1",
-            "questions": [
-                {
-                    "id": "q1",
-                    "multiple": False,
-                    "question": "Continue?",
-                    "options": [{"id": "yes", "label": "Yes"}],
-                    "allow_free_text": True,
-                }
-            ],
+            "question": {
+                "id": "q1",
+                "multiple": False,
+                "question": "Continue?",
+                "options": [{"id": "yes", "label": "Yes"}],
+                "allow_free_text": True,
+            },
+            "progress": {"current": 1, "total": 1},
         }
         job = {"job_id": "job-first", "kind": "subagent", "status": "running", "details": {}}
         channel.emit(dict(channel.state, phase="idle", turn_id=None, question=request, jobs=[job]))
@@ -454,28 +452,27 @@ class MobileTest(unittest.IsolatedAsyncioTestCase):
             "job_id": "job-first",
             "session_id": c.session_id,
             "request_id": "job-first:1",
-            "questions": [
-                {
-                    "id": "q1",
-                    "multiple": False,
-                    "question": "First?",
-                    "options": [{"id": "yes", "label": "Yes"}],
-                    "allow_free_text": True,
-                }
-            ],
+            "question": {
+                "id": "q1",
+                "multiple": False,
+                "question": "First?",
+                "options": [{"id": "yes", "label": "Yes"}],
+                "allow_free_text": True,
+            },
+            "progress": {"current": 1, "total": 1},
         }
         second = dict(
             first,
             job_id="job-second",
             request_id="job-second:2",
-            questions=[dict(first["questions"][0], question="Second?")],
+            question=dict(first["question"], question="Second?"),
         )
         jobs = [
             {
                 "job_id": request["job_id"],
                 "kind": "ask_user",
                 "status": "running",
-                "details": {"question": request["questions"][0]["question"]},
+                "details": {"question": request["question"]["question"]},
             }
             for request in (first, second)
         ]
@@ -499,9 +496,11 @@ class MobileTest(unittest.IsolatedAsyncioTestCase):
             {
                 "type": "user_question_response",
                 "request_id": second["request_id"],
-                "answers": [
-                    {"question_id": "q1", "option_ids": [], "text": "second answer"}
-                ],
+                "answer": {
+                    "question_id": "q1",
+                    "option_ids": [],
+                    "text": "second answer",
+                },
             },
         )
         channel.emit(dict(channel.state, question=None, jobs=[]))
@@ -516,7 +515,7 @@ class MobileTest(unittest.IsolatedAsyncioTestCase):
             first,
             request_id="job-next:2",
             job_id="job-next",
-            questions=[dict(first["questions"][0], question="Next?")],
+            question=dict(first["question"], question="Next?"),
         )
         async def show_next(chat_id, card):
             if card.text.startswith("Next?"):
@@ -617,31 +616,29 @@ class MobileTest(unittest.IsolatedAsyncioTestCase):
             "job_id": "group",
             "request_id": "group:1",
             "turn_id": "turn",
-            "questions": [
-                {
-                    "id": "store",
-                    "question": "Store?",
-                    "multiple": False,
-                    "allow_free_text": False,
-                    "options": [{"id": "a", "label": "SQLite"}],
-                }
-            ],
+            "question": {
+                "id": "store",
+                "question": "Store?",
+                "multiple": False,
+                "allow_free_text": False,
+                "options": [{"id": "a", "label": "SQLite"}],
+            },
+            "progress": {"current": 1, "total": 2},
         }
         second = dict(
             first,
             request_id="group:2",
-            questions=[
-                {
-                    "id": "clients",
-                    "question": "Clients?",
-                    "multiple": True,
-                    "allow_free_text": True,
-                    "options": [
-                        {"id": "a", "label": "GUI"},
-                        {"id": "b", "label": "TUI"},
-                    ],
-                }
-            ],
+            progress={"current": 2, "total": 2},
+            question={
+                "id": "clients",
+                "question": "Clients?",
+                "multiple": True,
+                "allow_free_text": True,
+                "options": [
+                    {"id": "a", "label": "GUI"},
+                    {"id": "b", "label": "TUI"},
+                ],
+            },
         )
         channel.emit(dict(channel.state, question=first))
         await self.settle()
@@ -654,12 +651,13 @@ class MobileTest(unittest.IsolatedAsyncioTestCase):
             {
                 "type": "user_question_response",
                 "request_id": "group:1",
-                "answers": [{"question_id": "store", "option_ids": ["a"]}],
+                "answer": {"question_id": "store", "option_ids": ["a"]},
             },
         )
         channel.emit(dict(channel.state, question=second))
         await self.settle()
         card_id = c.interactions[second["request_id"]]
+        self.assertIn("第 2/2 题", self.transport.messages[card_id][1].title)
         await self.click(0, card_id)
         await self.click(1, card_id)
         channel.emit(dict(channel.state, question=second))
@@ -674,7 +672,7 @@ class MobileTest(unittest.IsolatedAsyncioTestCase):
             {
                 "type": "user_question_response",
                 "request_id": "group:2",
-                "answers": [{"question_id": "clients", "option_ids": ["a", "b"]}],
+                "answer": {"question_id": "clients", "option_ids": ["a", "b"]},
             },
         )
         self.assertFalse(c.question_drafts)
@@ -710,9 +708,11 @@ class MobileTest(unittest.IsolatedAsyncioTestCase):
             {
                 "type": "user_question_response",
                 "request_id": request["request_id"],
-                "answers": [
-                    {"question_id": "q1", "option_ids": ["a"], "text": "补充细节"}
-                ],
+                "answer": {
+                    "question_id": "q1",
+                    "option_ids": ["a"],
+                    "text": "补充细节",
+                },
             },
         )
 
@@ -805,7 +805,7 @@ class MobileTest(unittest.IsolatedAsyncioTestCase):
                 {
                     "type": "user_question_response",
                     "request_id": "turn:q1",
-                    "answers": [{"question_id": "q1", "option_ids": ["a"]}],
+                    "answer": {"question_id": "q1", "option_ids": ["a"]},
                 }
             ],
         )
@@ -816,7 +816,7 @@ class MobileTest(unittest.IsolatedAsyncioTestCase):
         await self.question(c, channel)
         await self.text("我自己的方案")
         await self.click(1, c.interactions["turn:q1"])
-        self.assertEqual(channel.sent[-1]["answers"][0]["text"], "我自己的方案")
+        self.assertEqual(channel.sent[-1]["answer"]["text"], "我自己的方案")
         self.assertEqual(channel.sent[-1]["type"], "user_question_response")
         channel.emit(dict(channel.state, type="runtime_state", question=None, phase="running"))
         await self.settle()
@@ -1017,11 +1017,15 @@ class MobileTest(unittest.IsolatedAsyncioTestCase):
 
     async def test_reconnect_renders_pending_question_from_runtime_snapshot(self):
         c, channel = await self.open()
-        await self.question(c, channel)
+        request = await self.question(c, channel)
+        request["progress"] = {"current": 2, "total": 3}
+        channel.emit(dict(channel.state, question=request))
+        await self.settle()
         await self.controller._detach(c)
         await self.controller._open(c, c.session_id)
         self.assertEqual(
-            next(reversed(self.transport.messages.values()))[1].title, "请做选择"
+            next(reversed(self.transport.messages.values()))[1].title,
+            "请做选择（第 2/3 题）",
         )
 
     async def test_terminal_event_clears_receipt_and_delivers_assistant_output(self):

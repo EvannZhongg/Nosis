@@ -256,7 +256,7 @@ class SessionJobRuntimeTest(BridgeTestCase):
                         JobResult(
                             {
                                 "questions": [{"id": "q1", "question": "Continue?"}],
-                                "answers": answer,
+                                "answers": [answer],
                             },
                             {"answered": True},
                         )

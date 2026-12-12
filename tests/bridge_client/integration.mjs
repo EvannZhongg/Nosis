@@ -45,7 +45,7 @@ function handleMessage(message) {
   if (message.type === 'user_question') {
     if (stage === 'complete') {
       client.send({ type: 'user_steer', turn_id: 'complete', steer_id: 'steer-1', text: 'Use this answer' }, 'main');
-      client.send({ type: 'user_question_response', request_id: message.request_id, answers: [{ question_id: 'q1', option_ids: ['yes'] }] }, 'main');
+      client.send({ type: 'user_question_response', request_id: message.request_id, answer: { question_id: 'q1', option_ids: ['yes'] } }, 'main');
     } else if (stage === 'cancel') client.cancel('cancel', 'main');
   }
   if (message.type === 'turn_completed') {

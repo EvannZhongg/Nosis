@@ -193,7 +193,7 @@ class MobileController:
             draft = c.question_drafts.get(message["request_id"])
             current = (
                 draft is not None
-                and question["questions"][0]["id"] == message["question_id"]
+                and question["question"]["id"] == message["question_id"]
             )
         if runtime is None or runtime.done or c.session_id != control["session_id"] or not current:
             self.bindings.mark(record, "completed")
@@ -408,7 +408,7 @@ class MobileController:
         question = runtime.state["question"]
         if question is not None:
             draft = c.question_drafts[question["request_id"]]
-            item = question["questions"][0]
+            item = question["question"]
             if not item["allow_free_text"]:
                 raise ValueError("请点击当前提问卡片中的选项。")
             await self._edit_question_text(c, question, text)
@@ -531,7 +531,7 @@ class MobileController:
                 raise ValueError("该请求已结束，请查看当前状态。")
             if kind == "question":
                 draft = c.question_drafts[request["request_id"]]
-                item = request["questions"][0]
+                item = request["question"]
                 if action["question_id"] != item["id"]:
                     raise ValueError("该问题已回答，请使用当前卡片。")
                 operation = action["operation"]
@@ -664,7 +664,7 @@ class MobileController:
     async def _render_question(self, c: Conversation, request: dict) -> None:
         request_id = request["request_id"]
         draft = c.question_drafts[request_id]
-        item = request["questions"][0]
+        item = request["question"]
         actions = []
         for option in item["options"]:
             label = option["label"]
@@ -700,7 +700,7 @@ class MobileController:
         text += "\n点击确认本题继续。"
         c.interactions[request_id] = await self._show(
             c,
-            "请做选择",
+            f"请做选择（第 {request['progress']['current']}/{request['progress']['total']} 题）",
             text,
             actions,
             message_id=c.interactions.get(request_id),
@@ -710,7 +710,7 @@ class MobileController:
         self, c: Conversation, request: dict, text: str
     ) -> None:
         draft = c.question_drafts[request["request_id"]]
-        item = request["questions"][0]
+        item = request["question"]
         if c.inbound:
             self.bindings.prepare_control(
                 c.inbound,
@@ -736,7 +736,7 @@ class MobileController:
             {
                 "type": "user_question_response",
                 "request_id": request["request_id"],
-                "answers": [answer],
+                "answer": answer,
             },
         )
         await self._resolve(c, request["request_id"], "回答已提交。")

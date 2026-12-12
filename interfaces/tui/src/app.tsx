@@ -192,7 +192,7 @@ export function App(props: AppProps): React.ReactElement {
     if (!option_ids.length && !text) return;
     const response = { question_id: currentQuestion.id, option_ids, ...(text ? { text } : {}) };
     send({ type: 'user_question_response', request_id: state.question.requestId,
-      answers: [response] });
+      answer: response });
     dispatch({ type: 'question_resolved' });
   };
 

@@ -1507,15 +1507,14 @@ class GuiTest(unittest.TestCase):
             "type": "user_question",
             "turn_id": "t1",
             "request_id": "t1:1",
-            "questions": [
-                {
-                    "id": "q1",
-                    "multiple": False,
-                    "question": "Which cache?",
-                    "options": [{"id": "sqlite", "label": "SQLite"}],
-                    "allow_free_text": False,
-                }
-            ],
+            "question": {
+                "id": "q1",
+                "multiple": False,
+                "question": "Which cache?",
+                "options": [{"id": "sqlite", "label": "SQLite"}],
+                "allow_free_text": False,
+            },
+            "progress": {"current": 1, "total": 1},
         }
         bridge = FakeBridge(
             replies={
@@ -1554,12 +1553,12 @@ class GuiTest(unittest.TestCase):
                     {
                         "type": "user_question_response",
                         "request_id": "t1:1",
-                        "answers": [{"question_id": "q1", "option_ids": ["sqlite"]}],
+                        "answer": {"question_id": "q1", "option_ids": ["sqlite"]},
                     }
                 )
                 self.assertEqual(second.receive_json()["type"], "turn_completed")
 
-        self.assertEqual(bridge.sent[-1]["answers"][0]["option_ids"], ["sqlite"])
+        self.assertEqual(bridge.sent[-1]["answer"]["option_ids"], ["sqlite"])
 
     def test_does_not_forward_unknown_or_lifecycle_messages(self) -> None:
         bridge = FakeBridge(

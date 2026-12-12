@@ -145,7 +145,7 @@ class AskUserTool(Tool):
                     cancellation=job.cancellation,
                     allow_interaction=context.interactive,
                 ),
-                on_answer=lambda answers: record(answers[0]),
+                on_answer=record,
                 on_cancel=lambda question_id: record(
                     {"question_id": question_id, "cancelled": True}
                 ),

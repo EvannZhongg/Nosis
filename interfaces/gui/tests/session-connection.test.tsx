@@ -131,7 +131,7 @@ describe("session connection recovery", () => {
   it("keeps a background question when another turn ends", async () => {
     const question = {
       type: "user_question" as const, turn_id: "first", job_id: "job-first", request_id: "job-first:1",
-      questions: [{ id: "q1", multiple: false, question: "Continue?", options: [{ id: "yes", label: "Yes" }], allow_free_text: true }],
+      question: { id: "q1", multiple: false, question: "Continue?", options: [{ id: "yes", label: "Yes" }], allow_free_text: true }, progress: { current: 1, total: 1 },
     };
     await synchronize({ ...snapshot, question });
     await act(async () => latest().receive({ type: "turn_completed", turn_id: "second", usage: null }));
@@ -141,7 +141,7 @@ describe("session connection recovery", () => {
   it("cancels a background batch and waits for the authoritative snapshot", async () => {
     const question = {
       type: "user_question" as const, turn_id: "old", job_id: "job", request_id: "job:1",
-      questions: [{ id: "q1", question: "Continue?", multiple: false, allow_free_text: true, options: [{ id: "yes", label: "Yes" }] }],
+      question: { id: "q1", question: "Continue?", multiple: false, allow_free_text: true, options: [{ id: "yes", label: "Yes" }] }, progress: { current: 1, total: 1 },
     };
     await synchronize({ ...snapshot, question });
     await act(async () => runtime.cancelQuestion());
@@ -154,18 +154,18 @@ describe("session connection recovery", () => {
   it("advances background questions from snapshots and submits the whole answer set", async () => {
     const first = {
       type: "user_question" as const, turn_id: "first", job_id: "job-first", request_id: "job-first:1",
-      questions: [{ id: "q1", multiple: false, question: "First?", options: [{ id: "yes", label: "Yes" }], allow_free_text: true }],
+      question: { id: "q1", multiple: false, question: "First?", options: [{ id: "yes", label: "Yes" }], allow_free_text: true }, progress: { current: 1, total: 1 },
     };
-    const second = { ...first, job_id: "job-second", request_id: "job-second:2", questions: [{ ...first.questions[0], question: "Second?" }] };
+    const second = { ...first, job_id: "job-second", request_id: "job-second:2", question: { ...first.question, question: "Second?" }, progress: { current: 1, total: 1 } };
     const jobs = [first, second].map((question) => ({
-      job_id: question.job_id, kind: "ask_user", status: "running" as const, details: { question: question.questions[0].question },
+      job_id: question.job_id, kind: "ask_user", status: "running" as const, details: { question: question.question.question },
     }));
     await synchronize({ ...snapshot, question: first, jobs });
     await act(async () => latest().receive({ ...snapshot, question: first, jobs, event_sequence: 13 }));
-    await act(async () => runtime.answerQuestion([{ question_id: "q1", text: "first answer" }]));
-    expect(latest().sent.at(-1)).toEqual({ type: "user_question_response", request_id: first.request_id, answers: [{ question_id: "q1", text: "first answer" }] });
+    await act(async () => runtime.answerQuestion({ question_id: "q1", text: "first answer" }));
+    expect(latest().sent.at(-1)).toEqual({ type: "user_question_response", request_id: first.request_id, answer: { question_id: "q1", text: "first answer" } });
     await act(async () => latest().receive({ ...snapshot, question: second, jobs: jobs.slice(1), event_sequence: 14 }));
-    expect(runtime.question?.questions[0].question).toBe("Second?");
+    expect(runtime.question?.question.question).toBe("Second?");
     await act(async () => latest().receive({ ...snapshot, event_sequence: 15 }));
     expect(runtime.question).toBeNull();
     expect(runtime.jobs).toEqual([]);

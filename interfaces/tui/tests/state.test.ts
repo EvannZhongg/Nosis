@@ -23,7 +23,7 @@ it('shares protocol defaults while keeping initial UI state separate', () => {
 
 const READY = {
   type: 'session_ready' as const,
-  protocol_version: 8 as const,
+  protocol_version: 9 as const,
   session_id: 'abc12345-0000',
   workspace: '/tmp/work',
   provider: 'deepseek',
@@ -429,12 +429,12 @@ describe('reducer', () => {
         type: 'user_question',
         turn_id: 't1',
         request_id: 't1:1',
-        questions: [{ id: "q1", multiple: false, question: 'Which cache?',
+        question: { id: "q1", multiple: false, question: 'Which cache?',
         options: [
           { id: 'memory', label: 'Memory' },
           { id: 'sqlite', label: 'SQLite', recommended: true },
         ],
-        allow_free_text: true }],
+        allow_free_text: true }, progress: { current: 1, total: 1 },
       },
     });
 
@@ -458,12 +458,12 @@ describe('reducer', () => {
           type: 'user_question',
           turn_id: 't1',
           request_id: 't1:1',
-          questions: [{ id: "q1", multiple: false, question: 'Which cache?',
+          question: { id: "q1", multiple: false, question: 'Which cache?',
           options: [
             { id: 'memory', label: 'Memory' },
             { id: 'sqlite', label: 'SQLite', recommended: true },
           ],
-          allow_free_text: true }],
+          allow_free_text: true }, progress: { current: 1, total: 1 },
         },
       },
     });
@@ -479,7 +479,7 @@ describe('reducer', () => {
   it('preserves a background question selection until the server advances the queue', () => {
     const first = {
       type: 'user_question' as const, turn_id: 'old', job_id: 'job-first', request_id: 'job-first:1',
-      questions: [{ id: "q1", multiple: false, question: 'First?', options: [{ id: 'yes', label: 'Yes' }], allow_free_text: true }],
+      question: { id: "q1", multiple: false, question: 'First?', options: [{ id: 'yes', label: 'Yes' }], allow_free_text: true }, progress: { current: 1, total: 1 },
     };
     let state = reducer(ready(), { type: 'message', message: { ...RUNTIME_READY, question: first } });
     state = reducer(state, { type: 'question_choice', selectedIndex: 1 });
@@ -491,7 +491,7 @@ describe('reducer', () => {
     expect(state.question?.textDraft).toBe('keep details');
     expect(state.question?.selectedOptionIds).toEqual(['yes']);
     expect(state.status).toBe('idle');
-    const second = { ...first, job_id: 'job-second', request_id: 'job-second:2', questions: [{ ...first.questions[0], question: 'Second?' }] };
+    const second = { ...first, job_id: 'job-second', request_id: 'job-second:2', question: { ...first.question, question: 'Second?' }, progress: { current: 1, total: 1 } };
     state = reducer(state, { type: 'message', message: { ...RUNTIME_READY, question: second } });
     expect(state.question?.question.question).toBe('Second?');
     expect(state.question?.selectedIndex).toBe(0);

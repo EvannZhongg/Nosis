@@ -10,7 +10,7 @@ from threading import RLock
 from typing import Callable, TYPE_CHECKING
 
 from agent_core import AgentCancelled as Cancelled, AgentEvent, PermissionPreset, ToolExecutionContext, SessionInUseError, message_to_dict, runtime_error_info
-from agent_core.user_questions import validate_answers
+from agent_core.user_questions import validate_answer
 from agent_core.usage import cache_usage_to_dict, usage_to_dict
 from agent_core.tools.base import JSONValue
 if TYPE_CHECKING:
@@ -47,7 +47,7 @@ from .event_stream import EventStream
 class _Interaction:
     message: dict[str, object]
     context: ToolExecutionContext
-    on_answer: Callable[[JSONValue], None]
+    on_answer: Callable[[dict[str, JSONValue]], None]
     on_cancel: Callable[[], None] | None = None
     on_skip: Callable[[], None] | None = None
     unsubscribe: Callable[[], None] | None = None
@@ -247,7 +247,7 @@ class Bridge:
         self,
         context: ToolExecutionContext,
         message: dict[str, object],
-        on_answer: Callable[[JSONValue], None],
+        on_answer: Callable[[dict[str, JSONValue]], None],
         *,
         on_cancel: Callable[[], None] | None = None,
         on_skip: Callable[[], None] | None = None,
@@ -321,9 +321,7 @@ class Bridge:
                 if message["type"] != "user_question_response":
                     return
                 try:
-                    answer = validate_answers(
-                        request["questions"], message.get("answers")
-                    )
+                    answer = validate_answer(request["question"], message.get("answer"))
                 except ValueError:
                     return
             self._remove_interaction(request_id)
@@ -366,13 +364,17 @@ class Bridge:
         questions: list[dict[str, JSONValue]],
         *,
         context: ToolExecutionContext,
-        on_answer: Callable[[JSONValue], None],
+        on_answer: Callable[[dict[str, JSONValue]], None],
         on_cancel: Callable[[str], None],
     ) -> None:
-        for question in questions:
+        for current, question in enumerate(questions, start=1):
             self._enqueue_interaction(
                 context,
-                {"type": "user_question", "questions": [question]},
+                {
+                    "type": "user_question",
+                    "question": question,
+                    "progress": {"current": current, "total": len(questions)},
+                },
                 on_answer,
                 on_skip=lambda question_id=question["id"]: on_cancel(question_id),
             )

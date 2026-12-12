@@ -585,9 +585,9 @@ export function useSessionRuntime({
     return true;
   }
 
-  function answerQuestion(answers: UserQuestionAnswer[]) {
+  function answerQuestion(answer: UserQuestionAnswer) {
     if (!question) return;
-    socketRef.current?.send({ type: "user_question_response", request_id: question.request_id, answers });
+    socketRef.current?.send({ type: "user_question_response", request_id: question.request_id, answer });
     setQuestion(null);
   }
 

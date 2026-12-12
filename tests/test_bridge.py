@@ -436,7 +436,7 @@ class ProtocolTest(unittest.TestCase):
             ),
             {
                 "type": "session_ready",
-                "protocol_version": 8,
+                "protocol_version": 9,
                 "session_id": "s1",
                 "workspace": "/tmp/work",
                 "provider": "test",
@@ -1140,7 +1140,7 @@ class BridgeUserQuestionTest(BridgeTestCase):
             {
                 "type": "user_question_response",
                 "request_id": "t1:1",
-                "answers": [{"question_id": "q1", "option_ids": ["sqlite"]}],
+                "answer": {"question_id": "q1", "option_ids": ["sqlite"]},
             }
         )
 
@@ -1149,7 +1149,7 @@ class BridgeUserQuestionTest(BridgeTestCase):
             if message["type"] == "runtime_state"
         ]
         self.assertEqual(states[-2]["phase"], "waiting_user")
-        self.assertEqual(states[-2]["question"]["questions"][0]["question"], "Cache?")
+        self.assertEqual(states[-2]["question"]["question"]["question"], "Cache?")
         self.assertIsNone(states[-2]["approval"])
         self.assertIsNone(states[-1]["question"])
         self.assertEqual(states[-1]["phase"], "running")
@@ -1175,13 +1175,13 @@ class BridgeUserQuestionTest(BridgeTestCase):
             {
                 "type": "user_question_response",
                 "request_id": "None:1",
-                "answers": [{"question_id": "q1", "option_ids": ["sqlite"]}],
+                "answer": {"question_id": "q1", "option_ids": ["sqlite"]},
             }
         )
 
         self.assertEqual(
             answers,
-            [[{"question_id": "q1", "options": [{"id": "sqlite", "label": "SQLite"}]}]],
+            [{"question_id": "q1", "options": [{"id": "sqlite", "label": "SQLite"}]}],
         )
         self.assertEqual(
             next(message for message in emitted(stdout) if message["type"] == "user_question")["type"],
@@ -1209,13 +1209,13 @@ class BridgeUserQuestionTest(BridgeTestCase):
             {
                 "type": "user_question_response",
                 "request_id": "None:1",
-                "answers": [{"question_id": "q1", "text": "  Redis  "}],
+                "answer": {"question_id": "q1", "text": "  Redis  "},
             }
         )
 
         self.assertEqual(
             answers,
-            [[{"question_id": "q1", "text": "Redis"}]],
+            [{"question_id": "q1", "text": "Redis"}],
         )
 
     def test_ignores_invalid_answers(self) -> None:
@@ -1239,7 +1239,7 @@ class BridgeUserQuestionTest(BridgeTestCase):
             {
                 "type": "user_question_response",
                 "request_id": "None:1",
-                "answers": [{"question_id": "q1", "option_ids": ["unknown"]}],
+                "answer": {"question_id": "q1", "option_ids": ["unknown"]},
             }
         )
         self.assertEqual(answers, [])
@@ -1247,12 +1247,12 @@ class BridgeUserQuestionTest(BridgeTestCase):
             {
                 "type": "user_question_response",
                 "request_id": "None:1",
-                "answers": [{"question_id": "q1", "option_ids": ["memory"]}],
+                "answer": {"question_id": "q1", "option_ids": ["memory"]},
             }
         )
 
         self.assertEqual(
-            answers[0][0]["options"][0]["id"],
+            answers[0]["options"][0]["id"],
             "memory",
         )
 

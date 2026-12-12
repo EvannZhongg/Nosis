@@ -1,4 +1,4 @@
-# Public Bridge protocol, major 8
+# Public Bridge protocol, major 9
 
 This is the local client API for third-party frontends. Install `nosis-agent`,
 start **`nosis-bridge`** as a child process, and exchange UTF-8 newline-delimited
@@ -15,7 +15,7 @@ There is no fixed small line limit: checkpoints can contain the full transcript.
 
 ## Stability and scope
 
-Every `session_ready` advertises `protocol_version: 8`. Clients must check this
+Every `session_ready` advertises `protocol_version: 9`. Clients must check this
 before using the session. A breaking change to documented public fields or
 semantics increments this major and is recorded in this document. Additive fields
 and event kinds may appear within a major; ignore unknown fields/events. This is
@@ -27,7 +27,7 @@ for a new Session. Use the stored Session ID to resume one.
 
 The process initializes configuration and warms the default provider SDK, tokenizer
 and TLS trust context once, without resolving credentials or calling a model. It
-then emits `{"type":"bridge_ready","protocol_version":8}`. With a resident
+then emits `{"type":"bridge_ready","protocol_version":9}`. With a resident
 `nosis-server` for the same configuration directory, stdio relays protocol
 messages to that host over its authenticated local endpoint.
 
@@ -188,7 +188,7 @@ turn: it is emitted before the terminal event. The process may have queued input
 | `cancel` | Target `turn_id`; matching queued/active turn is cancelled cooperatively. No immediate acknowledgment. |
 | `approval_response` | Outstanding `request_id`, boolean `approved`. |
 | `user_question_cancel` | Outstanding `request_id`; cancel only the displayed question; its group Job continues with the remaining questions. |
-| `user_question_response` | Outstanding `request_id` and `answers: [{question_id, option_ids?, text?}]` for the displayed question. |
+| `user_question_response` | Outstanding `request_id` and `answer: {question_id, option_ids?, text?}` for the displayed question. |
 | `permission_set` | `preset`; `permission_changed` with complete `runtime`. Can run during a turn. |
 | `provider_set` | Configured `provider`; `provider_changed` with `provider`, `model`, `runtime`. |
 | `workspace_set` | `workspace`; `workspace_changed` with actual path and `runtime`. |
@@ -252,16 +252,18 @@ The same request is in `runtime.approval`; avoid rendering it twice.
 
 One `ask_user` call creates one Job for its group of questions. Bridge queues each
 question separately and projects just the current question in `runtime.question`.
-`questions` contains exactly one item in each `user_question` event:
+`question` is the single current question. `progress.current` is its one-based
+position within the group identified by `job_id`; `progress.total` is the original
+number of questions in that group:
 
 ```json
-{"type":"user_question","request_id":"job-1:1","job_id":"job-1","turn_id":"turn-1","questions":[{"id":"storage","question":"Which store?","options":[{"id":"sqlite","label":"SQLite","recommended":true}],"multiple":false,"allow_free_text":true}]}
+{"type":"user_question","request_id":"job-1:1","job_id":"job-1","turn_id":"turn-1","question":{"id":"storage","question":"Which store?","options":[{"id":"sqlite","label":"SQLite","recommended":true}],"multiple":false,"allow_free_text":true},"progress":{"current":2,"total":3}}
 ```
 
 Answer the current question immediately, keyed by its question ID:
 
 ```json
-{"type":"user_question_response","request_id":"job-1:1","answers":[{"question_id":"storage","option_ids":["sqlite"],"text":"Use a local database file"}]}
+{"type":"user_question_response","request_id":"job-1:1","answer":{"question_id":"storage","option_ids":["sqlite"],"text":"Use a local database file"}}
 ```
 
 `option_ids` and `text` may be provided together and are validated independently.
@@ -275,8 +277,11 @@ Send `user_question_cancel` with the current `request_id` to cancel just that
 question. Core records that cancellation as an individual outcome and leaves the
 remaining questions available. Answering or cancelling advances the shared FIFO;
 the next question has a new `request_id`, even when its `job_id` is unchanged.
-Clients must reset their draft by request ID. Unknown, finished and approval
-request IDs are ignored. Attachment ownership applies to both commands.
+Clients must reset their draft by request ID and render the supplied progress.
+Answering or cancelling a question advances the position without reducing the
+total. Different Jobs have independent progress; reconnect snapshots include the
+current question and its progress so clients do not count events locally. Unknown,
+finished and approval request IDs are ignored. Attachment ownership applies to both commands.
 
 Each question's outcome is persisted as a `job_result_available` Journal event.
 Agent safe points deliver it as a `question_response` user anchor, including while
@@ -291,9 +296,10 @@ repeating the individual question outcomes. `job_control.cancel` still cancels t
 entire Job and withdraws all remaining questions. Ending a Turn leaves the Job alive;
 shutdown or a runtime rebuild cancels its remaining interactions.
 
-Major 8 changes question submission and cancellation from whole-group operations
-to individual outcomes within the same Job. The request/answer array fields remain,
-with one current question per request. No runtime compatibility layer is provided.
+Major 8 introduced individual outcomes within the same Job. Major 9 replaces the
+single-item `questions` / `answers` protocol arrays with `question` / `answer`
+objects and requires Job-scoped `progress`. The `ask_user` Tool input still accepts
+a real `questions` array for the group. No runtime compatibility layer is provided.
 
 Workspace file writes (`apply_patch`, `edit_file`, `write_file`) request approval
 under `ask_for_approval`; `workspace_access` and `full_access` allow them without
@@ -425,9 +431,9 @@ Forced termination cannot guarantee completed persistence.
 
 ```text
 spawn nosis-bridge (pipes)
-receive bridge_ready; check protocol_version == 8
+receive bridge_ready; check protocol_version == 9
 send channel_command(chat-1, open_session)
-receive channel_event(chat-1, session_ready); check protocol_version == 8; apply checkpoint
+receive channel_event(chat-1, session_ready); check protocol_version == 9; apply checkpoint
 receive channel_event(chat-1, runtime_state); apply snapshot
 send channel_command(chat-1, user_turn) with a fresh turn_id
 receive/render events; answer interactions by request_id

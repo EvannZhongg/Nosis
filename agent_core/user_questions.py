@@ -67,52 +67,37 @@ def validate_questions(raw: JSONValue) -> list[dict[str, JSONValue]]:
     return questions
 
 
-def validate_answers(
-    questions: list[dict[str, JSONValue]], raw: JSONValue
-) -> list[dict[str, JSONValue]]:
-    if not isinstance(raw, list) or len(raw) != len(questions):
-        raise ValueError("answer every question exactly once")
-    by_id = {}
-    for answer in raw:
-        if not isinstance(answer, dict) or set(answer) - {
-            "question_id",
-            "option_ids",
-            "text",
-        }:
-            raise ValueError("invalid answer fields")
-        question_id = answer.get("question_id")
-        if not isinstance(question_id, str) or question_id in by_id:
-            raise ValueError("invalid or duplicate question id")
-        by_id[question_id] = answer
-    if set(by_id) != {question["id"] for question in questions}:
-        raise ValueError("unknown or missing question id")
-    answers = []
-    for question in questions:
-        answer = by_id[question["id"]]
-        result = {"question_id": question["id"]}
-        selected = answer.get("option_ids", [])
-        if not isinstance(selected, list) or not all(
-            isinstance(value, str) for value in selected
-        ):
-            raise ValueError("option_ids must be an array of strings")
-        options = {option["id"]: option for option in question["options"]}
-        if (
-            len(set(selected)) != len(selected)
-            or set(selected) - options.keys()
-            or (not question["multiple"] and len(selected) > 1)
-        ):
-            raise ValueError("invalid option selection")
-        if selected:
-            result["options"] = [
-                {"id": value, "label": options[value]["label"]} for value in selected
-            ]
-        if "text" in answer:
-            text = answer["text"]
-            if not question["allow_free_text"] or not isinstance(text, str):
-                raise ValueError("invalid free text answer")
-            if text.strip():
-                result["text"] = text.strip()
-        if "options" not in result and "text" not in result:
-            raise ValueError("select an option or provide nonblank text")
-        answers.append(result)
-    return answers
+def validate_answer(
+    question: dict[str, JSONValue], raw: JSONValue
+) -> dict[str, JSONValue]:
+    if not isinstance(raw, dict) or set(raw) - {"question_id", "option_ids", "text"}:
+        raise ValueError("invalid answer fields")
+    if raw.get("question_id") != question["id"]:
+        raise ValueError("answer must match the current question id")
+    answer = raw
+    result = {"question_id": question["id"]}
+    selected = answer.get("option_ids", [])
+    if not isinstance(selected, list) or not all(
+        isinstance(value, str) for value in selected
+    ):
+        raise ValueError("option_ids must be an array of strings")
+    options = {option["id"]: option for option in question["options"]}
+    if (
+        len(set(selected)) != len(selected)
+        or set(selected) - options.keys()
+        or (not question["multiple"] and len(selected) > 1)
+    ):
+        raise ValueError("invalid option selection")
+    if selected:
+        result["options"] = [
+            {"id": value, "label": options[value]["label"]} for value in selected
+        ]
+    if "text" in answer:
+        text = answer["text"]
+        if not question["allow_free_text"] or not isinstance(text, str):
+            raise ValueError("invalid free text answer")
+        if text.strip():
+            result["text"] = text.strip()
+    if "options" not in result and "text" not in result:
+        raise ValueError("select an option or provide nonblank text")
+    return result

@@ -49,16 +49,14 @@ class BackgroundQuestionsTest(BridgeTestCase):
             {
                 "type": "user_question_response",
                 "request_id": request["request_id"],
-                "answers": [
-                    {
-                        "question_id": "q1",
-                        **(
-                            {"option_ids": [answer["option_id"]]}
-                            if "option_id" in answer
-                            else {"text": answer["text"]}
-                        ),
-                    }
-                ],
+                "answer": {
+                    "question_id": "q1",
+                    **(
+                        {"option_ids": [answer["option_id"]]}
+                        if "option_id" in answer
+                        else {"text": answer["text"]}
+                    ),
+                },
             }
         )
 
@@ -83,12 +81,13 @@ class BackgroundQuestionsTest(BridgeTestCase):
             {item.context.job_id for item in self.bridge._interactions.values()},
             {handle["job_id"]},
         )
+        self.assertEqual(self.bridge._question["progress"], {"current": 1, "total": 3})
         first_request = self.bridge._question["request_id"]
         self.bridge.submit(
             {
                 "type": "user_question_response",
                 "request_id": first_request,
-                "answers": [{"question_id": "first", "option_ids": ["a"]}],
+                "answer": {"question_id": "first", "option_ids": ["a"]},
             }
         )
         self.assertEqual(self.jobs.wait(handle["job_id"]).status, "running")
@@ -96,7 +95,12 @@ class BackgroundQuestionsTest(BridgeTestCase):
         self.assertEqual(len(self.session.user_anchors), 1)
         self.assertIn("first?", self.session.user_anchors[0].content)
         self.assertNotIn("second?", self.session.user_anchors[0].content)
-        self.assertEqual(self.bridge._question["questions"][0]["id"], "second")
+        self.assertEqual(self.bridge._question["question"]["id"], "second")
+        self.assertEqual(
+            self.bridge._runtime_snapshot()["question"]["progress"],
+            {"current": 2, "total": 3},
+        )
+        self.assertEqual(self.bridge._question["job_id"], handle["job_id"])
         second_request = self.bridge._question["request_id"]
         self.bridge.submit(
             {"type": "user_question_cancel", "request_id": second_request}
@@ -106,12 +110,13 @@ class BackgroundQuestionsTest(BridgeTestCase):
         self.assertIn(
             "User cancelled this question", self.session.user_anchors[-1].content
         )
-        self.assertEqual(self.bridge._question["questions"][0]["id"], "third")
+        self.assertEqual(self.bridge._question["question"]["id"], "third")
+        self.assertEqual(self.bridge._question["progress"], {"current": 3, "total": 3})
         self.bridge.submit(
             {
                 "type": "user_question_response",
                 "request_id": first_request,
-                "answers": [{"question_id": "first", "text": "duplicate"}],
+                "answer": {"question_id": "first", "text": "duplicate"},
             }
         )
         self.bridge.submit(
@@ -122,9 +127,11 @@ class BackgroundQuestionsTest(BridgeTestCase):
             {
                 "type": "user_question_response",
                 "request_id": self.bridge._question["request_id"],
-                "answers": [
-                    {"question_id": "third", "option_ids": ["a"], "text": "details"}
-                ],
+                "answer": {
+                    "question_id": "third",
+                    "option_ids": ["a"],
+                    "text": "details",
+                },
             }
         )
         self.assertEqual(self.jobs.get(handle["job_id"]).status, "completed")
@@ -165,7 +172,7 @@ class BackgroundQuestionsTest(BridgeTestCase):
             {
                 "type": "user_question_response",
                 "request_id": self.bridge._question["request_id"],
-                "answers": [{"question_id": "first", "option_ids": ["a"]}],
+                "answer": {"question_id": "first", "option_ids": ["a"]},
             }
         )
         restored = Session(self.session.session_id)
@@ -188,6 +195,7 @@ class BackgroundQuestionsTest(BridgeTestCase):
         self.bridge.submit({"type": "user_question_cancel", "request_id": request_id})
         self.assertEqual(self.jobs.get(first["job_id"]).status, "completed")
         self.assertEqual(self.jobs.get(second["job_id"]).status, "running")
+        self.assertEqual(self.bridge._question["progress"], {"current": 1, "total": 1})
         self.assertEqual(self.bridge._question["job_id"], second["job_id"])
         self.assertFalse(self.bridge.host.turns.control.cancelled)
         self.bridge.submit({"type": "user_question_cancel", "request_id": request_id})
@@ -205,9 +213,11 @@ class BackgroundQuestionsTest(BridgeTestCase):
             {
                 "type": "user_question_response",
                 "request_id": self.bridge._question["request_id"],
-                "answers": [
-                    {"question_id": "q1", "option_ids": ["yes"], "text": "with details"}
-                ],
+                "answer": {
+                    "question_id": "q1",
+                    "option_ids": ["yes"],
+                    "text": "with details",
+                },
             }
         )
         self.assertEqual(self.jobs.get(handle["job_id"]).status, "completed")
@@ -229,7 +239,7 @@ class BackgroundQuestionsTest(BridgeTestCase):
         self.assertEqual(len([event for event in emitted(self.output) if event["type"] == "user_question"]), 1)
         for index, handle in enumerate(handles):
             self.assertEqual(
-                self.bridge._question["questions"][0]["question"], f"Question {index}?"
+                self.bridge._question["question"]["question"], f"Question {index}?"
             )
             request_id = self.bridge._question["request_id"]
             self.answer(option_id="invalid")
@@ -239,7 +249,7 @@ class BackgroundQuestionsTest(BridgeTestCase):
                 {
                     "type": "user_question_response",
                     "request_id": request_id,
-                    "answers": [{"question_id": "q1", "text": "duplicate"}],
+                    "answer": {"question_id": "q1", "text": "duplicate"},
                 }
             )
             snapshot = JobControlTool().execute({"action": "wait", "job_id": handle["job_id"]}, self.context)
@@ -330,7 +340,7 @@ class BackgroundQuestionsTest(BridgeTestCase):
             {
                 "type": "user_question_response",
                 "request_id": approval["request_id"],
-                "answers": [{"question_id": "q1", "text": "yes"}],
+                "answer": {"question_id": "q1", "text": "yes"},
             }
         )
         self.assertIsNotNone(self.bridge._approval)
@@ -366,9 +376,7 @@ class BackgroundQuestionsTest(BridgeTestCase):
                             {
                                 "type": "user_question_response",
                                 "request_id": request_id,
-                                "answers": [
-                                    {"question_id": "q1", "option_ids": ["yes"]}
-                                ],
+                                "answer": {"question_id": "q1", "option_ids": ["yes"]},
                             }
                         ),
                     ),
@@ -521,7 +529,7 @@ class BackgroundQuestionsTest(BridgeTestCase):
         self.assertFalse(thread.is_alive())
         self.assertEqual(result.content, "I will use SQLite.")
         self.assertEqual(self.jobs.get(wait_arguments["job_id"]).status, "running")
-        self.assertEqual(self.bridge._question["questions"][0]["id"], "followup")
+        self.assertEqual(self.bridge._question["question"]["id"], "followup")
         self.assertEqual(len(provider.requests), 3)
         self.assertNotIn("use SQLite", str(provider.requests[1]))
         self.assertIn("User answer: use SQLite", str(provider.requests[2]))

@@ -4,20 +4,20 @@ import type { UserQuestion, UserQuestionAnswer } from "@nosis/protocol";
 
 export function QuestionForm({ request, onSubmit, onCancel }: {
   request: UserQuestion;
-  onSubmit: (answers: UserQuestionAnswer[]) => void;
+  onSubmit: (answer: UserQuestionAnswer) => void;
   onCancel: () => void;
 }) {
-  const question = request.questions[0]!;
+  const question = request.question;
   const [selected, setSelected] = useState<string[]>([]);
   const [text, setText] = useState("");
   const ready = selected.length > 0 || Boolean(text.trim());
   const focusId = question.options.find((option) => option.recommended)?.id ?? question.options[0]?.id;
   return <form className="question-card" aria-label="需要你的选择" onSubmit={(event) => {
     event.preventDefault();
-    if (ready) onSubmit([{ question_id: question.id, option_ids: selected, ...(text.trim() ? { text: text.trim() } : {}) }]);
+    if (ready) onSubmit({ question_id: question.id, option_ids: selected, ...(text.trim() ? { text: text.trim() } : {}) });
   }}>
     <fieldset className="question-fieldset">
-      <legend className="question-title"><MessageCircleQuestion size={18} />{question.question}{question.multiple && <small>（可多选）</small>}</legend>
+      <legend className="question-title"><MessageCircleQuestion size={18} /><span className="question-progress" aria-label="问题进度">第 {request.progress.current}/{request.progress.total} 题</span>{question.question}{question.multiple && <small>（可多选）</small>}</legend>
       <div className="question-options">{question.options.map((option) => <label className="question-option" key={option.id}>
         <input type={question.multiple ? "checkbox" : "radio"} name={question.id}
           autoFocus={option.id === focusId} checked={selected.includes(option.id)}
