@@ -20,6 +20,11 @@ KEENABLE_SEARCH_URL = "https://api.keenable.ai/v1/search"
 # to the public endpoint and name the app in X-Keenable-Title.
 KEENABLE_PUBLIC_SEARCH_URL = "https://api.keenable.ai/v1/search/public"
 KEENABLE_APP_TITLE = "Nosis"
+KEENABLE_MAX_OBJECTIVE_CHARACTERS = 1000
+# Model-facing description of the Keenable-only ``objective`` argument.
+KEENABLE_OBJECTIVE_DESCRIPTION = (
+    "Strongly encouraged: always fill this in. Write 2-3 natural sentences, with no field labels and no line breaks, that cover: the facts, figures, dates or names a useful page would state (only ones you actually know; never guess); task context the query does not state (who, where, when, eligibility, date window); which kinds of sources count or must be excluded; what is already established from earlier steps; and what is still unknown. Do not paste the conversation. At most 1,000 characters."
+)
 
 
 class WebSearchTool(Tool):
@@ -62,6 +67,11 @@ class WebSearchTool(Tool):
                     "description": "Never return results from these domains.",
                 },
             })
+        elif provider == "keenable":
+            properties["objective"] = {
+                "type": "string",
+                "description": KEENABLE_OBJECTIVE_DESCRIPTION,
+            }
         elif provider == "deepseek":
             query_schema = cast(dict[str, JSONValue], properties["query"])
             query_schema.update({
@@ -121,6 +131,7 @@ class WebSearchTool(Tool):
         config = context.tool_settings.web_search
         provider = config.provider
         include_domains = exclude_domains = None
+        objective = None
         if provider == "exa":
             include_domains = _parse_domains(
                 arguments.get("include_domains"), "include_domains",
@@ -128,6 +139,10 @@ class WebSearchTool(Tool):
             exclude_domains = _parse_domains(
                 arguments.get("exclude_domains"), "exclude_domains",
             )
+        elif provider == "keenable":
+            objective = arguments.get("objective")
+            if objective is not None and not isinstance(objective, str):
+                raise ValueError("web_search requires 'objective' to be a string")
         elif provider == "deepseek":
             if not query.strip() or len(query) > DEEPSEEK_MAX_QUERY_CHARACTERS:
                 raise ValueError(
@@ -150,7 +165,9 @@ class WebSearchTool(Tool):
                         query, num_results, cast(str, config.api_key),
                     )
                 elif provider == "keenable":
-                    results = _search_keenable(query, num_results, config.api_key)
+                    results = _search_keenable(
+                        query, num_results, config.api_key, objective,
+                    )
                 else:
                     results = _search_duckduckgo(query, num_results)
             except httpx.HTTPStatusError as error:
@@ -275,22 +292,23 @@ def _search_deepseek(query: str, num_results: int, api_key: str) -> list[JSONVal
 
 def _search_keenable(
     query: str, num_results: int, api_key: str | None,
+    objective: str | None = None,
 ) -> list[JSONValue]:
     if api_key:
         url, headers = KEENABLE_SEARCH_URL, {"X-API-Key": api_key}
     else:
         url = KEENABLE_PUBLIC_SEARCH_URL
         headers = {"X-Keenable-Title": KEENABLE_APP_TITLE}
+    body: dict[str, JSONValue] = {
+        "query": query,
+        "max_results": num_results,
+        "snippet_max_length": MAX_HIGHLIGHT_CHARACTERS,
+    }
+    objective = (objective or "").strip()[:KEENABLE_MAX_OBJECTIVE_CHARACTERS].strip()
+    if objective:
+        body["objective"] = objective
     with httpx.Client(timeout=20.0) as client:
-        response = client.post(
-            url,
-            headers=headers,
-            json={
-                "query": query,
-                "max_results": num_results,
-                "snippet_max_length": MAX_HIGHLIGHT_CHARACTERS,
-            },
-        )
+        response = client.post(url, headers=headers, json=body)
         response.raise_for_status()
         items = response.json()["results"]
 
