@@ -28,14 +28,12 @@ if TYPE_CHECKING:
 class AskUserCallback(Protocol):
     def __call__(
         self,
-        question: str,
-        options: list[dict[str, JSONValue]],
-        allow_free_text: bool,
+        questions: list[dict[str, JSONValue]],
         *,
         context: "ToolExecutionContext",
         on_answer: Callable[[JSONValue], None],
     ) -> None:
-        """Queue a question and deliver its answer through the callback."""
+        """Queue a question batch and deliver its answers through the callback."""
         ...
 
 

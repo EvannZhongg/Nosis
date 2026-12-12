@@ -128,40 +128,33 @@ describe("session connection recovery", () => {
     expect(runtime.reconnecting).toBe(false);
   });
 
-  it("keeps a background question draft when another turn ends", async () => {
+  it("keeps a background question when another turn ends", async () => {
     const question = {
       type: "user_question" as const, turn_id: "first", job_id: "job-first", request_id: "job-first:1",
-      question: "Continue?", options: [{ id: "yes", label: "Yes" }], allow_free_text: true,
+      questions: [{ id: "q1", multiple: false, question: "Continue?", options: [{ id: "yes", label: "Yes" }], allow_free_text: true }],
     };
     await synchronize({ ...snapshot, question });
-    await act(async () => runtime.setQuestionDraft("my answer"));
     await act(async () => latest().receive({ type: "turn_completed", turn_id: "second", usage: null }));
     expect(runtime.question?.request_id).toBe(question.request_id);
-    expect(runtime.questionDraft).toBe("my answer");
   });
 
-  it("advances background questions from snapshots and preserves only the current draft", async () => {
+  it("advances background questions from snapshots and submits the whole answer set", async () => {
     const first = {
       type: "user_question" as const, turn_id: "first", job_id: "job-first", request_id: "job-first:1",
-      question: "First?", options: [{ id: "yes", label: "Yes" }], allow_free_text: true,
+      questions: [{ id: "q1", multiple: false, question: "First?", options: [{ id: "yes", label: "Yes" }], allow_free_text: true }],
     };
-    const second = { ...first, job_id: "job-second", request_id: "job-second:2", question: "Second?" };
+    const second = { ...first, job_id: "job-second", request_id: "job-second:2", questions: [{ ...first.questions[0], question: "Second?" }] };
     const jobs = [first, second].map((question) => ({
-      job_id: question.job_id, kind: "ask_user", status: "running" as const, details: { question: question.question },
+      job_id: question.job_id, kind: "ask_user", status: "running" as const, details: { question: question.questions[0].question },
     }));
     await synchronize({ ...snapshot, question: first, jobs });
-    await act(async () => runtime.setQuestionDraft("keep this"));
     await act(async () => latest().receive({ ...snapshot, question: first, jobs, event_sequence: 13 }));
-    expect(runtime.questionDraft).toBe("keep this");
-    await act(async () => runtime.answerQuestion({ text: "first answer" }));
-    expect(latest().sent.at(-1)).toEqual({ type: "user_question_response", request_id: first.request_id, text: "first answer" });
+    await act(async () => runtime.answerQuestion([{ question_id: "q1", text: "first answer" }]));
+    expect(latest().sent.at(-1)).toEqual({ type: "user_question_response", request_id: first.request_id, answers: [{ question_id: "q1", text: "first answer" }] });
     await act(async () => latest().receive({ ...snapshot, question: second, jobs: jobs.slice(1), event_sequence: 14 }));
-    expect(runtime.question?.question).toBe("Second?");
-    expect(runtime.questionDraft).toBe("");
-    await act(async () => runtime.setQuestionDraft("discard when cancelled"));
+    expect(runtime.question?.questions[0].question).toBe("Second?");
     await act(async () => latest().receive({ ...snapshot, event_sequence: 15 }));
     expect(runtime.question).toBeNull();
-    expect(runtime.questionDraft).toBe("");
     expect(runtime.jobs).toEqual([]);
   });
 

@@ -10,6 +10,7 @@ from threading import RLock
 from typing import Callable, TYPE_CHECKING
 
 from agent_core import AgentCancelled as Cancelled, AgentEvent, PermissionPreset, ToolExecutionContext, SessionInUseError, message_to_dict, runtime_error_info
+from agent_core.user_questions import validate_answers
 from agent_core.usage import cache_usage_to_dict, usage_to_dict
 from agent_core.tools.base import JSONValue
 if TYPE_CHECKING:
@@ -293,14 +294,11 @@ class Bridge:
             else:
                 if message["type"] != "user_question_response":
                     return
-                options = {option["id"]: option for option in request["options"]}
-                option_id = message.get("option_id")
-                text = message.get("text")
-                if isinstance(option_id, str) and option_id in options:
-                    answer = {"type": "option", "id": option_id, "label": options[option_id]["label"]}
-                elif request["allow_free_text"] and isinstance(text, str) and text.strip():
-                    answer = {"type": "text", "text": text.strip()}
-                else:
+                try:
+                    answer = validate_answers(
+                        request["questions"], message.get("answers")
+                    )
+                except ValueError:
                     return
             self._remove_interaction(request_id)
         # Job completion acquires the JobManager lock, whose updates publish
@@ -337,21 +335,18 @@ class Bridge:
         }) as (_, waiter):
             return bool(self._wait_for_interaction(waiter)["approved"])
 
-
     def request_user_choice(
         self,
-        question: str,
-        options: list[dict[str, object]],
-        allow_free_text: bool,
-        *, context: ToolExecutionContext,
+        questions: list[dict[str, JSONValue]],
+        *,
+        context: ToolExecutionContext,
         on_answer: Callable[[JSONValue], None],
     ) -> None:
         message = {
-            "type": "user_question", "question": question,
-            "options": options, "allow_free_text": allow_free_text,
+            "type": "user_question",
+            "questions": questions,
         }
         self._enqueue_interaction(context, message, on_answer)
-
 
     def _emit_runtime_state(
         self,

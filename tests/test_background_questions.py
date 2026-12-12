@@ -28,20 +28,88 @@ class BackgroundQuestionsTest(BridgeTestCase):
         self.context = replace(plane.agent._execution_context, cancellation=self.control)
 
     def ask(self, question="Choose?"):
-        return AskUserTool().execute({
-            "question": question,
-            "options": [{"id": "yes", "label": "Yes"}],
-            "allow_free_text": True,
-        }, self.context)
+        return AskUserTool().execute(
+            {
+                "questions": [
+                    {
+                        "id": "q1",
+                        "multiple": False,
+                        "question": question,
+                        "options": [{"id": "yes", "label": "Yes"}],
+                        "allow_free_text": True,
+                    }
+                ]
+            },
+            self.context,
+        )
 
     def answer(self, **answer):
         request = self.bridge._question
-        self.bridge.submit({
-            "type": "user_question_response", "request_id": request["request_id"], **answer,
-        })
+        self.bridge.submit(
+            {
+                "type": "user_question_response",
+                "request_id": request["request_id"],
+                "answers": [
+                    {
+                        "question_id": "q1",
+                        **(
+                            {"option_ids": [answer["option_id"]]}
+                            if "option_id" in answer
+                            else {"text": answer["text"]}
+                        ),
+                    }
+                ],
+            }
+        )
 
     def drain(self):
         return self.jobs.drain_terminal_state(datetime.now(timezone.utc))
+
+    def test_batch_is_atomic_and_result_contains_every_question_and_answer(self):
+        questions = [
+            {
+                "id": "store",
+                "question": "Store?",
+                "options": [{"id": "a", "label": "SQLite"}],
+            },
+            {
+                "id": "clients",
+                "question": "Clients?",
+                "multiple": True,
+                "options": [
+                    {"id": "a", "label": "GUI"},
+                    {"id": "b", "label": "TUI"},
+                ],
+            },
+        ]
+        handle = AskUserTool().execute({"questions": questions}, self.context)
+        request_id = self.bridge._question["request_id"]
+        self.bridge.submit(
+            {
+                "type": "user_question_response",
+                "request_id": request_id,
+                "answers": [{"question_id": "store", "option_ids": ["a"]}],
+            }
+        )
+        self.assertEqual(self.jobs.get(handle["job_id"]).status, "running")
+        self.assertEqual(self.bridge._question["request_id"], request_id)
+        self.bridge.submit(
+            {
+                "type": "user_question_response",
+                "request_id": request_id,
+                "answers": [
+                    {"question_id": "clients", "option_ids": ["a", "b"]},
+                    {"question_id": "store", "option_ids": ["a"]},
+                ],
+            }
+        )
+        self.assertIsNone(self.bridge._question)
+        self.assertEqual(self.jobs.get(handle["job_id"]).status, "completed")
+        self.assertTrue(self.drain())
+        self.assertEqual(len(self.session.user_anchors), 1)
+        content = self.session.user_anchors[0].content
+        for text in ("Store?", "Clients?", "a (SQLite)", "a (GUI), b (TUI)"):
+            self.assertIn(text, content)
 
     def test_fifo_answers_use_no_workers_and_are_delivered_once_as_user_anchors(self):
         with patch.object(self.jobs._executor, "submit", side_effect=AssertionError("question occupied a worker")):
@@ -50,12 +118,20 @@ class BackgroundQuestionsTest(BridgeTestCase):
         self.assertEqual(self.jobs.wait(shell.job_id).status, "completed")
         self.assertEqual(len([event for event in emitted(self.output) if event["type"] == "user_question"]), 1)
         for index, handle in enumerate(handles):
-            self.assertEqual(self.bridge._question["question"], f"Question {index}?")
+            self.assertEqual(
+                self.bridge._question["questions"][0]["question"], f"Question {index}?"
+            )
             request_id = self.bridge._question["request_id"]
             self.answer(option_id="invalid")
             self.assertEqual(self.bridge._question["request_id"], request_id)
             self.answer(text=f"  answer {index}  ")
-            self.bridge.submit({"type": "user_question_response", "request_id": request_id, "text": "duplicate"})
+            self.bridge.submit(
+                {
+                    "type": "user_question_response",
+                    "request_id": request_id,
+                    "answers": [{"question_id": "q1", "text": "duplicate"}],
+                }
+            )
             snapshot = JobControlTool().execute({"action": "wait", "job_id": handle["job_id"]}, self.context)
             self.assertEqual(snapshot["job"]["result_summary"], {"answered": True})
         self.assertIsNone(self.bridge._question)
@@ -133,7 +209,13 @@ class BackgroundQuestionsTest(BridgeTestCase):
         approval = self.bridge._approval
         self.assertIsNotNone(approval)
         self.assertIsNone(self.bridge._question)
-        self.bridge.submit({"type": "user_question_response", "request_id": approval["request_id"], "text": "yes"})
+        self.bridge.submit(
+            {
+                "type": "user_question_response",
+                "request_id": approval["request_id"],
+                "answers": [{"question_id": "q1", "text": "yes"}],
+            }
+        )
         self.assertIsNotNone(self.bridge._approval)
         self.bridge.submit({"type": "approval_response", "request_id": approval["request_id"], "approved": True})
         thread.join(2)
@@ -157,10 +239,23 @@ class BackgroundQuestionsTest(BridgeTestCase):
                     errors.append(error)
 
             threads = [
-                threading.Thread(target=race, args=(lambda: self.jobs.cancel(handle["job_id"]),)),
-                threading.Thread(target=race, args=(lambda: self.bridge.submit({
-                    "type": "user_question_response", "request_id": request_id, "option_id": "yes",
-                }),)),
+                threading.Thread(
+                    target=race, args=(lambda: self.jobs.cancel(handle["job_id"]),)
+                ),
+                threading.Thread(
+                    target=race,
+                    args=(
+                        lambda: self.bridge.submit(
+                            {
+                                "type": "user_question_response",
+                                "request_id": request_id,
+                                "answers": [
+                                    {"question_id": "q1", "option_ids": ["yes"]}
+                                ],
+                            }
+                        ),
+                    ),
+                ),
             ]
             for thread in threads:
                 thread.start()
@@ -194,14 +289,34 @@ class BackgroundQuestionsTest(BridgeTestCase):
                     test.assertFalse(any(anchor.source == "question_response" for anchor in test.session.user_anchors))
                 return super().stream(request, on_text_delta, on_reasoning_delta)
 
-        provider = AnsweringProvider((
-            LLMResponse(content=None, tool_calls=(ToolCall("ask", "ask_user", {
-                "question": "Storage?", "options": [{"id": "sqlite", "label": "SQLite"}],
-                "allow_free_text": True,
-            }),)),
-            LLMResponse(content="Independent work finished."),
-            LLMResponse(content="I will use SQLite."),
-        ))
+        provider = AnsweringProvider(
+            (
+                LLMResponse(
+                    content=None,
+                    tool_calls=(
+                        ToolCall(
+                            "ask",
+                            "ask_user",
+                            {
+                                "questions": [
+                                    {
+                                        "id": "q1",
+                                        "multiple": False,
+                                        "question": "Storage?",
+                                        "options": [
+                                            {"id": "sqlite", "label": "SQLite"}
+                                        ],
+                                        "allow_free_text": True,
+                                    }
+                                ]
+                            },
+                        ),
+                    ),
+                ),
+                LLMResponse(content="Independent work finished."),
+                LLMResponse(content="I will use SQLite."),
+            )
+        )
         tools = ToolCatalog((AskUserTool(),)).select(("ask_user",), self.context)
         self.session.finish_turn("completed")
         agent = Agent(provider, self.session, "system", CONSOLIDATOR_PROMPT, CONFIG, tools, self.context)
@@ -234,14 +349,34 @@ class BackgroundQuestionsTest(BridgeTestCase):
                     wait_arguments["job_id"] = test.bridge._question["job_id"]
                 return super().stream(request, on_text_delta, on_reasoning_delta)
 
-        provider = WaitingProvider((
-            LLMResponse(None, tool_calls=(ToolCall("ask", "ask_user", {
-                "question": "Storage?", "options": [{"id": "yes", "label": "Yes"}],
-                "allow_free_text": True,
-            }),)),
-            LLMResponse(None, tool_calls=(ToolCall("wait", "job_control", wait_arguments),)),
-            LLMResponse("I will use SQLite."),
-        ))
+        provider = WaitingProvider(
+            (
+                LLMResponse(
+                    None,
+                    tool_calls=(
+                        ToolCall(
+                            "ask",
+                            "ask_user",
+                            {
+                                "questions": [
+                                    {
+                                        "id": "q1",
+                                        "multiple": False,
+                                        "question": "Storage?",
+                                        "options": [{"id": "yes", "label": "Yes"}],
+                                        "allow_free_text": True,
+                                    }
+                                ]
+                            },
+                        ),
+                    ),
+                ),
+                LLMResponse(
+                    None, tool_calls=(ToolCall("wait", "job_control", wait_arguments),)
+                ),
+                LLMResponse("I will use SQLite."),
+            )
+        )
         tools = ToolCatalog((AskUserTool(), JobControlTool())).select(("ask_user", "job_control"), self.context)
         wait_entered = threading.Event()
         wait = self.jobs.wait
@@ -279,9 +414,21 @@ class BackgroundQuestionsTest(BridgeTestCase):
         answer = "完整回答\n" * 3000
         self.answer(text=answer)
         terminal = next(event for event in self.session.journal if event.event_type == "job_completed")
-        self.assertEqual(json.loads(terminal.payload["result_content"]), {
-            "question": "Detailed preference?", "answer": {"type": "text", "text": answer.strip()},
-        })
+        self.assertEqual(
+            json.loads(terminal.payload["result_content"]),
+            {
+                "questions": [
+                    {
+                        "id": "q1",
+                        "question": "Detailed preference?",
+                        "options": [{"id": "yes", "label": "Yes"}],
+                        "multiple": False,
+                        "allow_free_text": True,
+                    }
+                ],
+                "answers": [{"question_id": "q1", "text": answer.strip()}],
+            },
+        )
         self.assertNotIn("user_interaction", terminal.payload)
         self.assertTrue(self.drain())
         self.assertTrue(self.session.jobs[handle["job_id"]].delivered)

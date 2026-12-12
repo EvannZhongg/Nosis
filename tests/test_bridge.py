@@ -436,7 +436,7 @@ class ProtocolTest(unittest.TestCase):
             ),
             {
                 "type": "session_ready",
-                "protocol_version": 6,
+                "protocol_version": 7,
                 "session_id": "s1",
                 "workspace": "/tmp/work",
                 "provider": "test",
@@ -1121,16 +1121,34 @@ class BridgeUserQuestionTest(BridgeTestCase):
         bridge.host.turns.turn_id = "t1"
 
         answers = []
-        bridge.request_user_choice("Cache?", self.OPTIONS, False, context=interaction_context(bridge), on_answer=answers.append)
+        bridge.request_user_choice(
+            [
+                {
+                    "id": "q1",
+                    "question": "Cache?",
+                    "options": self.OPTIONS,
+                    "allow_free_text": False,
+                    "multiple": False,
+                }
+            ],
+            context=interaction_context(bridge),
+            on_answer=answers.append,
+        )
         self.assertEqual(answers, [])
-        bridge.submit({"type": "user_question_response", "request_id": "t1:1", "option_id": "sqlite"})
+        bridge.submit(
+            {
+                "type": "user_question_response",
+                "request_id": "t1:1",
+                "answers": [{"question_id": "q1", "option_ids": ["sqlite"]}],
+            }
+        )
 
         states = [
             message for message in emitted(stdout)
             if message["type"] == "runtime_state"
         ]
         self.assertEqual(states[-2]["phase"], "waiting_user")
-        self.assertEqual(states[-2]["question"]["question"], "Cache?")
+        self.assertEqual(states[-2]["question"]["questions"][0]["question"], "Cache?")
         self.assertIsNone(states[-2]["approval"])
         self.assertIsNone(states[-1]["question"])
         self.assertEqual(states[-1]["phase"], "running")
@@ -1138,12 +1156,30 @@ class BridgeUserQuestionTest(BridgeTestCase):
     def test_returns_the_selected_option(self) -> None:
         bridge, stdout = self.make_bridge([])
         answers = []
-        bridge.request_user_choice("Cache?", self.OPTIONS, False, context=interaction_context(bridge), on_answer=answers.append)
-        bridge.submit({"type": "user_question_response", "request_id": "None:1", "option_id": "sqlite"})
+        bridge.request_user_choice(
+            [
+                {
+                    "id": "q1",
+                    "question": "Cache?",
+                    "options": self.OPTIONS,
+                    "allow_free_text": False,
+                    "multiple": False,
+                }
+            ],
+            context=interaction_context(bridge),
+            on_answer=answers.append,
+        )
+        bridge.submit(
+            {
+                "type": "user_question_response",
+                "request_id": "None:1",
+                "answers": [{"question_id": "q1", "option_ids": ["sqlite"]}],
+            }
+        )
 
         self.assertEqual(
             answers,
-            [{"type": "option", "id": "sqlite", "label": "SQLite"}],
+            [[{"question_id": "q1", "options": [{"id": "sqlite", "label": "SQLite"}]}]],
         )
         self.assertEqual(
             next(message for message in emitted(stdout) if message["type"] == "user_question")["type"],
@@ -1153,24 +1189,66 @@ class BridgeUserQuestionTest(BridgeTestCase):
     def test_returns_trimmed_free_text(self) -> None:
         bridge, _ = self.make_bridge([])
         answers = []
-        bridge.request_user_choice("Cache?", self.OPTIONS, True, context=interaction_context(bridge), on_answer=answers.append)
-        bridge.submit({"type": "user_question_response", "request_id": "None:1", "text": "  Redis  "})
+        bridge.request_user_choice(
+            [
+                {
+                    "id": "q1",
+                    "question": "Cache?",
+                    "options": self.OPTIONS,
+                    "allow_free_text": True,
+                    "multiple": False,
+                }
+            ],
+            context=interaction_context(bridge),
+            on_answer=answers.append,
+        )
+        bridge.submit(
+            {
+                "type": "user_question_response",
+                "request_id": "None:1",
+                "answers": [{"question_id": "q1", "text": "  Redis  "}],
+            }
+        )
 
         self.assertEqual(
             answers,
-            [{"type": "text", "text": "Redis"}],
+            [[{"question_id": "q1", "text": "Redis"}]],
         )
 
     def test_ignores_invalid_answers(self) -> None:
         bridge, _ = self.make_bridge([])
         answers = []
-        bridge.request_user_choice("Cache?", self.OPTIONS, False, context=interaction_context(bridge), on_answer=answers.append)
-        bridge.submit({"type": "user_question_response", "request_id": "None:1", "option_id": "unknown"})
+        bridge.request_user_choice(
+            [
+                {
+                    "id": "q1",
+                    "question": "Cache?",
+                    "options": self.OPTIONS,
+                    "allow_free_text": False,
+                    "multiple": False,
+                }
+            ],
+            context=interaction_context(bridge),
+            on_answer=answers.append,
+        )
+        bridge.submit(
+            {
+                "type": "user_question_response",
+                "request_id": "None:1",
+                "answers": [{"question_id": "q1", "option_ids": ["unknown"]}],
+            }
+        )
         self.assertEqual(answers, [])
-        bridge.submit({"type": "user_question_response", "request_id": "None:1", "option_id": "memory"})
+        bridge.submit(
+            {
+                "type": "user_question_response",
+                "request_id": "None:1",
+                "answers": [{"question_id": "q1", "option_ids": ["memory"]}],
+            }
+        )
 
         self.assertEqual(
-            answers[0]["id"],
+            answers[0][0]["options"][0]["id"],
             "memory",
         )
 

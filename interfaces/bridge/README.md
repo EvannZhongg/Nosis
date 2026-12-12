@@ -52,7 +52,7 @@ Bridge 路由的输入包括：
 - 设置读取及 Provider、Agent、路由更新
 - 进程级 `close_channel` 是关闭通道，`shutdown` 是结束连接。常驻宿主继续管理已附着过的 Runtime。
 
-提问和审批共用一个按注册顺序展示的 FIFO。后台 `ask_user` 只注册交互，不阻塞 Bridge 或占用 Job 工作线程；回答或取消当前请求后立即展示下一项。答案仅接受当前请求的 request_id 与匹配的响应类型。运行快照仍只投影当前问题或审批，待答问题的 Job 状态由 Core 维护，GUI、TUI 与 IM 不各建问题队列。
+提问和审批共用一个按注册顺序展示的 FIFO；一次提问包含整组 `questions`，通过 `answers` 一次提交全部题目的答案。题目与答案校验复用 Core，Bridge 仅转发并关联请求。后台 `ask_user` 只注册交互，不阻塞 Bridge 或占用 Job 工作线程；回答或取消当前请求后立即展示下一项。答案仅接受当前请求的 request_id 与匹配的响应类型。运行快照仍只投影当前问题或审批，待答问题的 Job 状态由 Core 维护，GUI、TUI 与 IM 不各建问题队列。
 
 Bridge 把 Core 的 `AgentEvent`、Runtime phase、计划、MCP 状态和结束结果转换为协议消息。普通模型调用结束时立即推送 `model_completed`（本次用量与会话累计缓存快照），每次压缩尝试结束时推送 `compression_completed`（会话累计缓存快照），不等待 Tool 执行、压缩重试或 Turn 结束。实时 Tool 事件只包含执行状态；会话检查点包含 Core 已规范化的对话内容与 Artifact 引用，大输出仍由 Core 落盘。
 

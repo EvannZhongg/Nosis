@@ -5,7 +5,7 @@
 | 脚本 | 用途 |
 | --- | --- |
 | `install.py` | 按锁文件创建项目环境并注册全局命令 |
-| `migrate_sessions.py` | 将历史 Session Journal 迁移为当前缓存用量格式 |
+| `migrate_sessions.py` | 迁移历史缓存用量、ask_user 问答结构及 Session 元数据 |
 | `backfill_metadata.py` | 统一补全 Workspace 与 Session 元数据 |
 
 ## install.py
@@ -55,6 +55,9 @@ python scripts/migrate_sessions.py --sessions-dir /path/to/sessions
 - 逐行校验 JSON；遇到非法事件立即中止，出错日志不改写。
 - 只处理会话自身的日志（文件名与所在目录同名），Artifact 等其它 `.jsonl` 不受影响。
 - 为 `model_completed.usage` 补充缺失的缓存读写字段，值为 `null`；已有数值（含 `0`）和 `usage: null` 保持不变。历史缓存命中量无法从总 token 数还原，不纳入会话命中率的分子和分母。
+- 将 `ask_user` 的历史单题参数改为 `questions` 数组，单题固定使用 `id: "q1"`、`multiple: false`，补齐 `allow_free_text`，移除旧的 `background` 参数。同步更新助手消息中的 Tool Call 和 `tool_started` 事件；无效参数原文和失败结果保留。
+- 将同步工具结果与后台 Job 的旧单题答案改为 `questions` / `answers`：选项答案保存为 `options: [{id, label}]`，文字答案保留原文。后台 `result_content` 去除历史 `ok/output` 包装，直接保存问答对象；同步工具结果仍使用工具系统的 `ok/output` 包装。
+- 优先从原 Tool Call 恢复完整的问题和选项；只有单题 Job 结果而没有原调用时，保留结果中已有的问题文字，不虚构丢失的选项。已投递的历史文字不改写。
 - 需要改写的日志先保存一份 `<name>.jsonl.bak`（内容是这次迁移前的日志），后续再次需要迁移时会覆盖该备份。
 - 通过同目录临时文件加原子替换写回，并保留原文件权限。
 - 幂等：字段齐备的日志不改写也不生成备份，运行结果输出 `Migrated 0 Session journal(s), skipped N already up to date.`。

@@ -42,7 +42,7 @@ vi.mock('@nosis/client', () => ({
       if (autoReady && message.type === 'open_session') {
         setTimeout(() => {
             emit({
-              type: 'session_ready', protocol_version: 6,
+              type: 'session_ready', protocol_version: 7,
               session_id: channelId,
               workspace: message.workspace,
               provider: 'test',
@@ -154,12 +154,12 @@ const requestQuestion = (allowFreeText = true): void => {
     type: 'user_question',
     turn_id: 't1',
     request_id: 't1:1',
-    question: 'Which cache?',
+    questions: [{ id: "q1", multiple: false, question: 'Which cache?',
     options: [
       { id: 'memory', label: 'Memory', description: 'Fast' },
       { id: 'sqlite', label: 'SQLite', description: 'Persistent', recommended: true },
     ],
-    allow_free_text: allowFreeText,
+    allow_free_text: allowFreeText }],
   });
 };
 
@@ -314,7 +314,7 @@ describe('App', () => {
     expect(lastFrame()).toContain('wait for sync');
 
     emit({
-      type: 'session_ready', protocol_version: 6,
+      type: 'session_ready', protocol_version: 7,
       session_id: 'session-1',
       workspace: '/w',
       provider: 'test',
@@ -557,7 +557,7 @@ describe('App', () => {
     await wait(30);
     expect(turns()).toHaveLength(0);
     emit({
-      type: 'session_ready', protocol_version: 6, session_id: activeMockChannel, workspace: '/next',
+      type: 'session_ready', protocol_version: 7, session_id: activeMockChannel, workspace: '/next',
       provider: 'test', model: 'test/model', resumed: false, message_count: 0,
       permission_preset: 'ask_for_approval',
     });
@@ -862,7 +862,41 @@ describe('App', () => {
     stdin.write('\u001b[A');
     await waitFor(() => expect(lastFrame()).toContain('❯ Memory'));
     stdin.write('\r');
-    await waitFor(() => expect(questionResponse()).toMatchObject({ option_id: 'memory' }));
+    await waitFor(() => expect(questionResponse()).toMatchObject({ answers: [{ question_id: 'q1', option_ids: ['memory'] }] }));
+  });
+
+  it('collects a mixed batch and preserves multiple selections across snapshots', async () => {
+    const { stdin, lastFrame } = renderApp();
+    await waitForReady(lastFrame);
+    const request = {
+      type: 'user_question' as const, turn_id: 'old', request_id: 'batch:1',
+      questions: [
+        { id: 'store', question: 'Store?', multiple: false, allow_free_text: false,
+          options: [{ id: 'a', label: 'SQLite' }] },
+        { id: 'clients', question: 'Clients?', multiple: true, allow_free_text: true,
+          options: [{ id: 'a', label: 'GUI' }, { id: 'b', label: 'TUI' }] },
+      ],
+    };
+    emit(request);
+    await waitFor(() => expect(lastFrame()).toContain('1/2 Store?'));
+    stdin.write('\r');
+    await waitFor(() => expect(lastFrame()).toContain('2/2 Clients?'));
+    expect(questionResponse()).toBeUndefined();
+    stdin.write('\r');
+    expect(questionResponse()).toBeUndefined();
+    stdin.write(' ');
+    await waitFor(() => expect(lastFrame()).toContain('[x] GUI'));
+    emit({ ...stateByChannel.get(activeMockChannel), question: request });
+    await waitFor(() => expect(lastFrame()).toContain('[x] GUI'));
+    stdin.write('\u001b[B');
+    await waitFor(() => expect(lastFrame()).toContain('❯ [ ] TUI'));
+    stdin.write(' ');
+    await waitFor(() => expect(lastFrame()).toContain('[x] TUI'));
+    stdin.write('\r');
+    await waitFor(() => expect(questionResponse()).toMatchObject({
+      request_id: request.request_id,
+      answers: [{ question_id: 'store', option_ids: ['a'] }, { question_id: 'clients', option_ids: ['a', 'b'] }],
+    }));
   });
 
   it('accepts a free-text question answer', async () => {
@@ -875,7 +909,7 @@ describe('App', () => {
     await waitFor(() => expect(lastFrame()).toContain('❯ 其他答案'));
     await typeDraft(stdin, lastFrame, 'Redis');
     stdin.write('\r');
-    await waitFor(() => expect(questionResponse()).toMatchObject({ text: 'Redis' }));
+    await waitFor(() => expect(questionResponse()).toMatchObject({ answers: [{ question_id: 'q1', text: 'Redis' }] }));
   });
 
   it('advances background questions while idle and clears a cancelled question draft', async () => {
@@ -883,24 +917,24 @@ describe('App', () => {
     await waitForReady(lastFrame);
     const first = {
       type: 'user_question' as const, turn_id: 'old', job_id: 'job-first', request_id: 'job-first:1',
-      question: 'First background question?', options: [{ id: 'yes', label: 'Yes' }], allow_free_text: true,
+      questions: [{ id: "q1", multiple: false, question: 'First background question?', options: [{ id: 'yes', label: 'Yes' }], allow_free_text: true }],
     };
-    const second = { ...first, job_id: 'job-second', request_id: 'job-second:2', question: 'Second background question?' };
-    const third = { ...first, job_id: 'job-third', request_id: 'job-third:3', question: 'Third background question?' };
+    const second = { ...first, job_id: 'job-second', request_id: 'job-second:2', questions: [{ ...first.questions[0], question: 'Second background question?' }] };
+    const third = { ...first, job_id: 'job-third', request_id: 'job-third:3', questions: [{ ...first.questions[0], question: 'Third background question?' }] };
     const snapshot = stateByChannel.get(activeMockChannel);
     emit({ ...snapshot, phase: 'idle', question: first });
-    await waitFor(() => expect(lastFrame()).toContain(first.question));
+    await waitFor(() => expect(lastFrame()).toContain(first.questions[0].question));
     stdin.write('\r');
-    await waitFor(() => expect(questionResponse()).toMatchObject({ request_id: first.request_id, option_id: 'yes' }));
+    await waitFor(() => expect(questionResponse()).toMatchObject({ request_id: first.request_id, answers: [{ question_id: 'q1', option_ids: ['yes'] }] }));
     emit({ ...snapshot, phase: 'idle', question: second });
-    await waitFor(() => expect(lastFrame()).toContain(second.question));
+    await waitFor(() => expect(lastFrame()).toContain(second.questions[0].question));
     stdin.write('\u001b[B');
     await waitFor(() => expect(lastFrame()).toContain('❯ 其他答案'));
     await typeDraft(stdin, lastFrame, 'unfinished answer');
     emit({ ...snapshot, phase: 'idle', question: second });
     await waitFor(() => expect(lastFrame()).toContain('unfinished answer'));
     emit({ ...snapshot, phase: 'idle', question: third });
-    await waitFor(() => expect(lastFrame()).toContain(third.question));
+    await waitFor(() => expect(lastFrame()).toContain(third.questions[0].question));
     stdin.write('\u001b[B');
     await waitFor(() => {
       expect(lastFrame()).toContain('❯ 其他答案');
@@ -909,7 +943,7 @@ describe('App', () => {
     await typeDraft(stdin, lastFrame, 'third answer');
     stdin.write('\r');
     await waitFor(() => expect(sent.filter(message => message.type === 'user_question_response').at(-1)).toMatchObject({
-      request_id: third.request_id, text: 'third answer',
+      request_id: third.request_id, answers: [{ question_id: 'q1', text: 'third answer' }],
     }));
     expect(turns()).toHaveLength(0);
   });
@@ -1109,7 +1143,7 @@ describe('App', () => {
     ).toBe(2);
 
     emit({
-      type: 'session_ready', protocol_version: 6,
+      type: 'session_ready', protocol_version: 7,
       session_id: 'session-1',
       workspace: '/w',
       provider: 'test',

@@ -361,7 +361,7 @@ describe("applyMessage", () => {
 
   it("reports permission state from session readiness and later changes", () => {
     const ready = applyMessage([], {
-      type: "session_ready", protocol_version: 6,
+      type: "session_ready", protocol_version: 7,
       session_id: "s1",
       workspace: "/tmp/work",
       provider: "test",
@@ -702,9 +702,9 @@ describe("applyMessage", () => {
       type: "user_question" as const,
       turn_id: "t1",
       request_id: "t1:1",
-      question: "Which cache?",
+      questions: [{ id: "q1", multiple: false, question: "Which cache?",
       options: [{ id: "sqlite", label: "SQLite", recommended: true }],
-      allow_free_text: true,
+      allow_free_text: true }],
     };
     const requested = applyMessage([], question);
     expect(requested.question).toEqual(question);
@@ -830,7 +830,7 @@ describe("applyMessage", () => {
     for (const message of [
       {
         type: "session_ready" as const,
-        protocol_version: 6 as const,
+        protocol_version: 7 as const,
         session_id: "s1",
         workspace: "/tmp",
         provider: "test",

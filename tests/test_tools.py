@@ -1024,32 +1024,45 @@ class AskUserToolTest(unittest.TestCase):
             _TMP_WORKSPACE,
             session=session,
             jobs=jobs,
-            ask_user=lambda question, options, allow_free_text, **kwargs: (
-                requests.append((question, options, allow_free_text))
-                or kwargs["on_answer"]({"type": "option", "id": "sqlite", "label": "SQLite"})
+            ask_user=lambda questions, **kwargs: (
+                requests.append(questions)
+                or kwargs["on_answer"](
+                    [
+                        {
+                            "question_id": "q1",
+                            "options": [{"id": "sqlite", "label": "SQLite"}],
+                        }
+                    ]
+                )
             ),
         )
 
         result = tool.execute(
             {
-                "question": "Which cache?",
-                "options": [
-                    {"id": "memory", "label": "Memory"},
+                "questions": [
                     {
-                        "id": "sqlite",
-                        "label": "SQLite",
-                        "description": "Persistent",
-                        "recommended": True,
-                    },
-                ],
-                "allow_free_text": True,
+                        "id": "q1",
+                        "multiple": False,
+                        "question": "Which cache?",
+                        "options": [
+                            {"id": "memory", "label": "Memory"},
+                            {
+                                "id": "sqlite",
+                                "label": "SQLite",
+                                "description": "Persistent",
+                                "recommended": True,
+                            },
+                        ],
+                        "allow_free_text": True,
+                    }
+                ]
             }
         )
 
         self.assertEqual(result["kind"], "ask_user")
         self.assertEqual(jobs.wait(result["job_id"]).status, "completed")
-        self.assertEqual(requests[0][0], "Which cache?")
-        self.assertTrue(requests[0][2])
+        self.assertEqual(requests[0][0]["question"], "Which cache?")
+        self.assertTrue(requests[0][0]["allow_free_text"])
         self.assertEqual(session.user_anchors, [])
         jobs.drain_terminal_state(datetime.now(timezone.utc))
         anchor = session.user_anchors[-1]
@@ -1068,11 +1081,17 @@ class AskUserToolTest(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "duplicate option id"):
             tool.execute(
                 {
-                    "question": "Which?",
-                    "options": [
-                        {"id": "same", "label": "First"},
-                        {"id": "same", "label": "Second"},
-                    ],
+                    "questions": [
+                        {
+                            "id": "q1",
+                            "multiple": False,
+                            "question": "Which?",
+                            "options": [
+                                {"id": "same", "label": "First"},
+                                {"id": "same", "label": "Second"},
+                            ],
+                        }
+                    ]
                 }
             )
 
@@ -1088,14 +1107,22 @@ class AskUserToolTest(unittest.TestCase):
             _TMP_WORKSPACE,
             session=session,
             jobs=jobs,
-            ask_user=lambda *_args, **kwargs: kwargs["on_answer"]({"type": "text", "text": "Redis"}),
+            ask_user=lambda *_args, **kwargs: kwargs["on_answer"](
+                [{"question_id": "q1", "text": "Redis"}]
+            ),
         )
 
         tool.execute(
             {
-                "question": "Which cache?",
-                "options": [{"id": "sqlite", "label": "SQLite"}],
-                "allow_free_text": True,
+                "questions": [
+                    {
+                        "id": "q1",
+                        "multiple": False,
+                        "question": "Which cache?",
+                        "options": [{"id": "sqlite", "label": "SQLite"}],
+                        "allow_free_text": True,
+                    }
+                ]
             }
         )
 
@@ -1122,7 +1149,19 @@ class AskUserToolTest(unittest.TestCase):
         tool = _Bound(AskUserTool(), _TMP_WORKSPACE)
         self.assertNotIn("background", tool.definition.parameters["properties"])
         with self.assertRaisesRegex(ValueError, "unknown argument.*background"):
-            tool.execute({"question": "Which?", "options": [{"id": "a", "label": "A"}], "background": True})
+            tool.execute(
+                {
+                    "background": True,
+                    "questions": [
+                        {
+                            "id": "q1",
+                            "multiple": False,
+                            "question": "Which?",
+                            "options": [{"id": "a", "label": "A"}],
+                        }
+                    ],
+                }
+            )
 
 
 class ToolContextIsolationTest(unittest.TestCase):

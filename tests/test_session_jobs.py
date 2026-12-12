@@ -233,15 +233,35 @@ class SessionJobRuntimeTest(BridgeTestCase):
 
         if kind == "question":
             handle = self.jobs.submit_external(
-                "ask_user", turn_id,
+                "ask_user",
+                turn_id,
                 lambda job, complete: self.bridge.request_user_choice(
-                    "Continue?", [], True,
-                    context=replace(self.context, job_id=job.job_id,
-                                    origin_turn_id=job.origin_turn_id, cancellation=job.cancellation),
-                    on_answer=lambda answer: complete(JobResult(
-                        {"question": "Continue?", "answer": answer}, {"answered": True},
-                    )),
-                ), details={},
+                    [
+                        {
+                            "id": "q1",
+                            "question": "Continue?",
+                            "options": [],
+                            "allow_free_text": True,
+                            "multiple": False,
+                        }
+                    ],
+                    context=replace(
+                        self.context,
+                        job_id=job.job_id,
+                        origin_turn_id=job.origin_turn_id,
+                        cancellation=job.cancellation,
+                    ),
+                    on_answer=lambda answer: complete(
+                        JobResult(
+                            {
+                                "questions": [{"id": "q1", "question": "Continue?"}],
+                                "answers": answer,
+                            },
+                            {"answered": True},
+                        )
+                    ),
+                ),
+                details={},
             )
         else:
             handle = self.jobs.submit("subagent", turn_id, run, details={})

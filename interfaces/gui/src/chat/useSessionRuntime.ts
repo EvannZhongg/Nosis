@@ -1,6 +1,6 @@
 import { useCallback, useMemo, useRef, useState, useEffect, useEffectEvent } from "react";
 import { useExternalStoreRuntime, type AppendMessage } from "@assistant-ui/react";
-import { initialRuntimeState, runtimeIsActive, type CacheUsage, type ContextWindow, type PermissionPreset, type PlanSnapshot, type RuntimePhase, type UserQuestion } from "@nosis/protocol";
+import { initialRuntimeState, runtimeIsActive, type CacheUsage, type ContextWindow, type PermissionPreset, type PlanSnapshot, type RuntimePhase, type UserQuestion, type UserQuestionAnswer } from "@nosis/protocol";
 import { createScratchWorkspace, releaseActiveSession, selectWorkspace, uploadAttachments, type ModelOption, type Session, type UserAttachment, type WorkspaceOption } from "../api";
 import { SessionSocket } from "../session";
 import { applyMessage, isTurnActivity, toMessages, type Feedback, type TranscriptItem } from "../transcript";
@@ -65,8 +65,6 @@ export function useSessionRuntime({
   const [permissionPreset, setPermissionPreset] = useState<PermissionPreset>(session.permission_preset);
   const [pendingPermissionPreset, setPendingPermissionPreset] = useState<PermissionPreset | null>(null);
   const [pendingProvider, setPendingProvider] = useState<string | null>(null);
-  const [questionDraft, setQuestionDraft] = useState("");
-  useEffect(() => setQuestionDraft(""), [question?.request_id]);
   const [pendingFiles, setPendingFiles] = useState<File[]>([]);
   const [uploadingAttachments, setUploadingAttachments] = useState(false);
   const [initialPromptDraft, setInitialPromptDraft] = useState<string | null>(null);
@@ -587,11 +585,10 @@ export function useSessionRuntime({
     return true;
   }
 
-  function answerQuestion(answer: { option_id: string } | { text: string }) {
+  function answerQuestion(answers: UserQuestionAnswer[]) {
     if (!question) return;
-    socketRef.current?.send({ type: "user_question_response", request_id: question.request_id, ...answer });
+    socketRef.current?.send({ type: "user_question_response", request_id: question.request_id, answers });
     setQuestion(null);
-    setQuestionDraft("");
   }
 
   async function saveWorkspace(value = workspaceDraft) {
@@ -661,8 +658,6 @@ export function useSessionRuntime({
     reconnecting,
     approval,
     question,
-    questionDraft,
-    setQuestionDraft,
     plan: shouldShowPlan(plan) ? plan : null,
     displayedPermissionPreset: pendingPermissionPreset ?? permissionPreset,
     displayedProvider,

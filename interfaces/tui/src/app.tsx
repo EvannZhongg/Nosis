@@ -58,6 +58,7 @@ export function App(props: AppProps): React.ReactElement {
   const [draft, setDraft] = useState('');
   const [questionDraft, setQuestionDraft] = useState('');
   useEffect(() => setQuestionDraft(''), [state.question?.requestId]);
+  const currentQuestion = state.question?.questions[state.question.questionIndex];
   const [permissionChoice, setPermissionChoice] = useState<PermissionPreset | null>(null);
   const [selection, setSelection] = useState<SessionSelection>(() => ({ workspace: props.workspace, sessionId: null, channelId: randomUUID() }));
   const [settingsMode, setSettingsMode] = useState<'model' | 'provider' | null>(null);
@@ -185,24 +186,25 @@ export function App(props: AppProps): React.ReactElement {
     dispatch({ type: 'approval_resolved' });
   };
 
-  const answerQuestion = (answer: { option_id: string } | { text: string }): void => {
-    if (!state.question) return;
-    send({
-      type: 'user_question_response',
-      request_id: state.question.requestId,
-      ...answer,
-    });
+  const answerQuestion = (answer: { option_ids: string[] } | { text: string }): void => {
+    if (!state.question || !currentQuestion) return;
+    const response = { question_id: currentQuestion.id, ...answer };
+    if (state.question.questionIndex + 1 < state.question.questions.length) {
+      dispatch({ type: 'question_next', answer: response });
+      setQuestionDraft('');
+      return;
+    }
+    send({ type: 'user_question_response', request_id: state.question.requestId,
+      answers: [...state.question.answers, response] });
     setQuestionDraft('');
     dispatch({ type: 'question_resolved' });
   };
 
-  const questionChoiceCount = state.question
-    ? state.question.options.length + (state.question.allowFreeText ? 1 : 0)
+  const questionChoiceCount = currentQuestion
+    ? currentQuestion.options.length + (currentQuestion.allow_free_text ? 1 : 0)
     : 0;
-  const freeTextSelected = Boolean(
-    state.question?.allowFreeText
-      && state.question.selectedIndex === state.question.options.length,
-  );
+  const freeTextSelected = Boolean(currentQuestion?.allow_free_text
+    && state.question?.selectedIndex === currentQuestion.options.length);
 
   useEffect(() => {
     if (settingsMode !== 'model' || !state.settings) return;
@@ -212,7 +214,7 @@ export function App(props: AppProps): React.ReactElement {
 
   useInput(
     (_input, key) => {
-      if (!state.question) return;
+      if (!state.question || !currentQuestion) return;
       if ((key.ctrl && _input === 'c') || key.escape) {
         if (state.turnId) bridgeRef.current?.cancel(state.turnId, activeChannel.current);
         dispatch({ type: 'cancelling' });
@@ -233,9 +235,14 @@ export function App(props: AppProps): React.ReactElement {
         });
         return;
       }
+      const option = currentQuestion.options[state.question.selectedIndex];
+      if (_input === ' ' && currentQuestion.multiple && option && !freeTextSelected) {
+        dispatch({ type: 'question_toggle', optionId: option.id });
+      }
       if (key.return && !freeTextSelected) {
-        const option = state.question.options[state.question.selectedIndex];
-        if (option) answerQuestion({ option_id: option.id });
+        if (currentQuestion.multiple) {
+          if (state.question.selectedOptionIds.length) answerQuestion({ option_ids: state.question.selectedOptionIds });
+        } else if (option) answerQuestion({ option_ids: [option.id] });
       }
     },
     { isActive: state.question !== null },

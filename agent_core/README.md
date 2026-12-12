@@ -209,7 +209,7 @@ Responses 工具参数从 `response.completed` 的完整 output 读取，推理�
 
 `JobManager` 管理可取消的后台任务和状态事件，供子 Agent 等长任务使用。Job 快照（原始详情、耗时、progress、错误与结果摘要）随 Journal 持久化，Turn 恢复后仍可由 `job_control` 查询；已恢复的中断 Job 不能再取消。
 
-`ask_user` 注册由外部回答完成的 Job，立即返回句柄，等待用户时不占用工作线程。`job_control` 的 get、wait、cancel 分别查询、等待和撤销问题；Turn 结束或取消不会撤销后台问题。完整问答仅保存在 Job 终态的 `result_content` 中，投递统一使用 `[Background job result]`；Agent 在既有安全点根据 `kind=ask_user` 与 completed 状态，将其作为 `question_response` 用户输入锚点写入上下文，并在同一 Journal 事件中标记已交付。空闲时到达的回答留待下一个 Turn，不自动发起模型调用；重启前未回答的问题按未完成 Job 恢复为 interrupted。
+`ask_user` 接收非空 `questions` 数组，每题具有唯一 `id`、`question`、`options`，并独立声明 `multiple`（默认单选）和 `allow_free_text`。回答以 `question_id` 对应每题，使用 `option_ids` 选择一项或多项，或用 `text` 替代选项；整组回答必须完整且有效，校验由 Core 统一提供。一次调用注册一个由外部整组回答完成的 Job，立即返回句柄，等待用户时不占用工作线程。`job_control` 的 get、wait、cancel 分别查询、等待和撤销问题；Turn 结束或取消不会撤销后台问题。完整问答仅保存在 Job 终态的 `result_content` 中，投递统一使用 `[Background job result]`；Agent 在既有安全点根据 `kind=ask_user` 与 completed 状态，将其作为 `question_response` 用户输入锚点写入上下文，并在同一 Journal 事件中标记已交付。空闲时到达的回答留待下一个 Turn，不自动发起模型调用；重启前未回答的问题按未完成 Job 恢复为 interrupted。
 
 Runtime 注入的 `AskUserCallback` 注册 `on_answer` 回调并立即返回，由 `context.cancellation` 撤销尚未回答的请求。Jobs 或交互能力不可用时隐藏整个 `ask_user` 工具；后续工作依赖答案时，Agent 使用 `job_control` 的 wait 等待。
 

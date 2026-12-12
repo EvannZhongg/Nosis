@@ -164,7 +164,7 @@ class ExternalBridgeClientTest(unittest.TestCase):
     def open(self, peer, session_id=None):
         peer.send({"type": "open_session", "workspace": str(self.external), "session_id": session_id})
         ready = peer.until("session_ready")
-        self.assertEqual(ready["protocol_version"], 6)
+        self.assertEqual(ready["protocol_version"], 7)
         self.assertEqual(peer.until("runtime_state")["phase"], "inactive")
         return ready
 
@@ -331,7 +331,16 @@ print(json.dumps({'helper': str(_sandbox_executable()), 'exit_code': result.exit
                      "call_id": call_id, "name": name, "arguments": json.dumps(arguments)}]
 
         outputs.put(tool("shell", {"command": "echo denied", "scope": "host"}, "shell-1"))
-        question = {"question": "Proceed?", "options": [{"id": "yes", "label": "Yes"}]}
+        question = {
+            "questions": [
+                {
+                    "id": "q1",
+                    "multiple": False,
+                    "question": "Proceed?",
+                    "options": [{"id": "yes", "label": "Yes"}],
+                }
+            ]
+        }
         outputs.put(tool("ask_user", question, "question-1"))
         outputs.put([{"id": "msg_fixture", "type": "message", "role": "assistant", "status": "completed",
                       "content": [{"type": "output_text", "text": "完成🙂", "annotations": []}]}])

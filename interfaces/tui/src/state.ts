@@ -12,7 +12,8 @@ import type {
   SettingsSnapshot,
   Usage,
   UserQuestion,
-  UserQuestionOption,
+  UserQuestionItem,
+  UserQuestionAnswer,
 } from '@nosis/protocol/internal';
 
 export type Status =
@@ -48,9 +49,10 @@ export type ApprovalChoice = 'deny' | 'allow';
 
 export type UserQuestionState = {
   requestId: string;
-  question: string;
-  options: UserQuestionOption[];
-  allowFreeText: boolean;
+  questions: UserQuestionItem[];
+  questionIndex: number;
+  answers: UserQuestionAnswer[];
+  selectedOptionIds: string[];
   selectedIndex: number;
 };
 
@@ -98,6 +100,8 @@ export type Action =
   | { type: 'approval_choice'; choice: ApprovalChoice }
   | { type: 'approval_resolved' }
   | { type: 'question_choice'; selectedIndex: number }
+  | { type: 'question_next'; answer: UserQuestionAnswer }
+  | { type: 'question_toggle'; optionId: string }
   | { type: 'question_resolved' }
   | { type: 'picker_opened'; kind: NavigationPicker['kind'] }
   | { type: 'picker_choice'; selectedIndex: number }
@@ -138,12 +142,13 @@ function nextId(prefix: string): string {
 }
 
 function questionState(question: UserQuestion): UserQuestionState {
-  const recommendedIndex = question.options.findIndex((option) => option.recommended);
+  const recommendedIndex = question.questions[0]!.options.findIndex((option) => option.recommended);
   return {
     requestId: question.request_id,
-    question: question.question,
-    options: question.options,
-    allowFreeText: question.allow_free_text,
+    questions: question.questions,
+    questionIndex: 0,
+    answers: [],
+    selectedOptionIds: [],
     selectedIndex: recommendedIndex >= 0 ? recommendedIndex : 0,
   };
 }
@@ -403,6 +408,36 @@ function reduceAction(state: State, action: Action): State {
             ...state,
             question: { ...state.question, selectedIndex: action.selectedIndex },
           };
+
+    case 'question_toggle': {
+      if (!state.question) return state;
+      const ids = state.question.selectedOptionIds;
+      return {
+        ...state,
+        question: {
+          ...state.question,
+          selectedOptionIds: ids.includes(action.optionId)
+            ? ids.filter(id => id !== action.optionId)
+            : [...ids, action.optionId],
+        },
+      };
+    }
+
+    case 'question_next': {
+      if (!state.question) return state;
+      const questionIndex = state.question.questionIndex + 1;
+      const next = state.question.questions[questionIndex]!;
+      return {
+        ...state,
+        question: {
+          ...state.question,
+          questionIndex,
+          answers: [...state.question.answers, action.answer],
+          selectedOptionIds: [],
+          selectedIndex: Math.max(0, next.options.findIndex(option => option.recommended)),
+        },
+      };
+    }
 
     case 'question_resolved':
       return { ...state, status: state.turnId === null ? 'idle' : 'running', question: null };

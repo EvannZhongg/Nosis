@@ -1,6 +1,6 @@
-// Public stdio Bridge protocol, major 6. Keep Python senders and the reference in sync.
+// Public stdio Bridge protocol, major 7. Keep Python senders and the reference in sync.
 
-export const PROTOCOL_VERSION = 6;
+export const PROTOCOL_VERSION = 7;
 
 export type JSONValue =
   | string
@@ -147,16 +147,27 @@ export type UserQuestionOption = {
   recommended?: boolean;
 };
 
+export type UserQuestionItem = {
+  id: string;
+  question: string;
+  options: UserQuestionOption[];
+  multiple: boolean;
+  allow_free_text: boolean;
+};
+
+export type UserQuestionAnswer = { question_id: string } & (
+  | { option_ids: string[]; text?: never }
+  | { text: string; option_ids?: never }
+);
+
 export type UserQuestion = {
-  /** Current question in the Bridge interaction FIFO; answering advances it. */
+  /** Current batch in the Bridge interaction FIFO; submit all answers together. */
   type: 'user_question';
   job_id?: string | null;
   session_id?: string;
   turn_id: string | null;
   request_id: string;
-  question: string;
-  options: UserQuestionOption[];
-  allow_free_text: boolean;
+  questions: UserQuestionItem[];
 };
 
 export type BackgroundJob = {
@@ -226,7 +237,7 @@ export type Incoming = (
   | RuntimeState
   | {
       type: 'session_ready';
-      protocol_version: 6;
+      protocol_version: 7;
       session_id: string;
       workspace: string;
       provider: string;
@@ -346,7 +357,7 @@ export type Outgoing =
   | { type: 'workspace_set'; workspace: string }
   | { type: 'runtime_refresh' }
   | { type: 'cancel'; turn_id: string }
-  | { type: 'user_question_response'; request_id: string; option_id?: string; text?: string }
+  | { type: 'user_question_response'; request_id: string; answers: UserQuestionAnswer[] }
   // List stored conversations; control-plane-only Sessions can be absent.
   | { type: 'list_sessions' }
   | { type: 'list_workspaces' }

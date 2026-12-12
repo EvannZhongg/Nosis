@@ -132,12 +132,21 @@ def _job_result_message(job: JobExecution) -> str:
     result = job.result_content
     if job.kind == "ask_user" and job.status == "completed":
         output = json.loads(result)
-        answer = output["answer"]
-        result = f"Question: {output['question']}\n"
-        if answer["type"] == "option":
-            result += f"User selected: {answer['id']} ({answer['label']})"
-        else:
-            result += f"User answer: {answer['text']}"
+        questions = {question["id"]: question for question in output["questions"]}
+        parts = []
+        for answer in output["answers"]:
+            parts.append(
+                f"Question [{answer['question_id']}]: {questions[answer['question_id']]['question']}"
+            )
+            if "options" in answer:
+                selected = ", ".join(
+                    f"{option['id']} ({option['label']})"
+                    for option in answer["options"]
+                )
+                parts.append(f"User selected: {selected}")
+            else:
+                parts.append(f"User answer: {answer['text']}")
+        result = "\n".join(parts)
     return (
         "[Background job result]\n"
         f"job_id: {job.job_id}\n"

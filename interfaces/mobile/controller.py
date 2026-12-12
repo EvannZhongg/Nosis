@@ -89,6 +89,7 @@ class Conversation:
     lock: asyncio.Lock = field(default_factory=asyncio.Lock)
     actions: dict[str, tuple[dict, str | None]] = field(default_factory=dict)
     interactions: dict[str, str] = field(default_factory=dict)
+    question_drafts: dict[str, dict] = field(default_factory=dict)
     receipt: tuple[str, str] | None = None
     settings_requests: dict[str, tuple[str, str]] = field(default_factory=dict)
     streams: dict[tuple[str, int], TextStream] = field(default_factory=dict)
@@ -224,6 +225,8 @@ class MobileController:
             action = entry[0]
             try:
                 await self._action(conversation, action)
+                if action["kind"] == "question":
+                    return
             except (ValueError, OSError, RuntimeError) as error:
                 await self._show(conversation, "无法完成操作", str(error))
                 return
@@ -235,7 +238,13 @@ class MobileController:
             )
 
     async def _show(
-        self, c: Conversation, title: str, text: str, actions: list[dict] | None = None
+        self,
+        c: Conversation,
+        title: str,
+        text: str,
+        actions: list[dict] | None = None,
+        *,
+        message_id: str | None = None,
     ) -> str:
         buttons = []
         tokens = []
@@ -245,7 +254,17 @@ class MobileController:
             c.actions[token] = (action, None)
             buttons.append(Button(action["label"], token))
         try:
-            message_id = await self.transport.send(c.chat_id, Card(title, text, buttons))
+            if message_id is None:
+                message_id = await self.transport.send(
+                    c.chat_id, Card(title, text, buttons)
+                )
+            else:
+                await self.transport.update(message_id, Card(title, text, buttons))
+                c.actions = {
+                    key: value
+                    for key, value in c.actions.items()
+                    if value[1] != message_id
+                }
         except BaseException:
             for token in tokens:
                 c.actions.pop(token, None)
@@ -374,13 +393,13 @@ class MobileController:
             raise ValueError("当前会话正在执行，附件请在任务结束后重新发送；提问请回复文字或点击选项。")
         question = runtime.state["question"]
         if question is not None:
-            if not question["allow_free_text"]:
+            draft = c.question_drafts[question["request_id"]]
+            item = question["questions"][len(draft["answers"])]
+            if not item["allow_free_text"]:
                 raise ValueError("请点击当前提问卡片中的选项。")
-            self._send_control(c, runtime, {
-                "type": "user_question_response",
-                "request_id": question["request_id"], "text": text,
-            })
-            await self._resolve(c, question["request_id"], text)
+            await self._answer_question(
+                c, question, {"question_id": item["id"], "text": text}
+            )
         elif runtime.state["approval"] is not None:
             raise ValueError("请使用审批卡片中的允许或拒绝按钮。")
         elif runtime.running:
@@ -498,9 +517,35 @@ class MobileController:
                 or c.session_id != action["session_id"]
             ):
                 raise ValueError("该请求已结束，请查看当前状态。")
+            if kind == "question":
+                draft = c.question_drafts[request["request_id"]]
+                item = request["questions"][len(draft["answers"])]
+                if action["question_id"] != item["id"]:
+                    raise ValueError("该问题已回答，请使用当前卡片。")
+                if "option_id" in action:
+                    option_id = action["option_id"]
+                    if item["multiple"]:
+                        selected = draft["selected"]
+                        if option_id in selected:
+                            selected.remove(option_id)
+                        else:
+                            selected.append(option_id)
+                        await self._render_question(c, request)
+                        return
+                    selected = [option_id]
+                else:
+                    selected = draft["selected"]
+                    if not selected:
+                        raise ValueError("请至少选择一项。")
+                await self._answer_question(
+                    c,
+                    request,
+                    {"question_id": item["id"], "option_ids": list(selected)},
+                )
+                return
             runtime.send(
                 {
-                    "type": "approval_response" if kind == "approval" else "user_question_response",
+                    "type": "approval_response",
                     "request_id": request["request_id"],
                     **action["response"],
                 }
@@ -557,6 +602,7 @@ class MobileController:
             c.reader.cancel()
             await asyncio.gather(c.reader, return_exceptions=True)
         c.interactions.clear()
+        c.question_drafts.clear()
         c.actions.clear()
         c.settings_requests.clear()
         c.runtime = c.attachment = c.reader = None
@@ -577,42 +623,88 @@ class MobileController:
                 await self._resolve(c, previous, "请求已结束。")
         if request_id in c.interactions:
             return
-        approval = request["type"] == "approval_request"
-        options = (
-            [
-                {"label": "允许本次", "response": {"approved": True}},
-                {"label": "拒绝", "response": {"approved": False}},
-            ]
-            if approval
-            else [
-                {"label": option["label"], "response": {"option_id": option["id"]}}
-                for option in request["options"]
-            ]
-        )
+        if request["type"] == "user_question":
+            c.question_drafts[request_id] = {"answers": [], "selected": []}
+            await self._render_question(c, request)
+            return
         actions = [
             {
-                "kind": "approval" if approval else "question",
+                "kind": "approval",
                 "session_id": c.session_id,
                 "request_id": request_id,
-                **option,
+                "label": label,
+                "response": {"approved": approved},
             }
-            for option in options
+            for label, approved in (("允许本次", True), ("拒绝", False))
         ]
-        text = request["command"] if approval else request["question"]
-        if not approval:
-            descriptions = [
-                f"{option['label']}：{option['description']}"
-                for option in request["options"]
-                if option.get("description")
-            ]
-            text += "\n" + "\n".join(descriptions)
-            if request["allow_free_text"]:
-                text += "\n也可以直接发送文字回复。"
         c.interactions[request_id] = await self._show(
-            c, "需要执行许可" if approval else "请做选择", text, actions
+            c, "需要执行许可", request["command"], actions
         )
 
+    async def _render_question(self, c: Conversation, request: dict) -> None:
+        request_id = request["request_id"]
+        draft = c.question_drafts[request_id]
+        index = len(draft["answers"])
+        item = request["questions"][index]
+        actions = []
+        for option in item["options"]:
+            label = option["label"]
+            if option.get("recommended"):
+                label += "（推荐）"
+            if item["multiple"]:
+                label = ("☑ " if option["id"] in draft["selected"] else "☐ ") + label
+            actions.append({"label": label, "option_id": option["id"]})
+        if item["multiple"]:
+            actions.append({"label": "确认本题"})
+        actions = [
+            {
+                "kind": "question",
+                "session_id": c.session_id,
+                "request_id": request_id,
+                "question_id": item["id"],
+                **action,
+            }
+            for action in actions
+        ]
+        text = item["question"]
+        if item["multiple"]:
+            text += "\n可多选，选好后点击确认本题。"
+        for option in item["options"]:
+            if option.get("description"):
+                text += f"\n{option['label']}：{option['description']}"
+        if item["allow_free_text"]:
+            text += "\n也可以直接发送文字作为本题的其他答案。"
+        c.interactions[request_id] = await self._show(
+            c,
+            f"请做选择（{index + 1}/{len(request['questions'])}）",
+            text,
+            actions,
+            message_id=c.interactions.get(request_id),
+        )
+
+    async def _answer_question(
+        self, c: Conversation, request: dict, answer: dict
+    ) -> None:
+        draft = c.question_drafts[request["request_id"]]
+        answers = [*draft["answers"], answer]
+        if len(answers) == len(request["questions"]):
+            self._send_control(
+                c,
+                c.runtime,
+                {
+                    "type": "user_question_response",
+                    "request_id": request["request_id"],
+                    "answers": answers,
+                },
+            )
+            await self._resolve(c, request["request_id"], "回答已提交。")
+        else:
+            draft["answers"] = answers
+            draft["selected"] = []
+            await self._render_question(c, request)
+
     async def _resolve(self, c: Conversation, request_id: str, text: str) -> None:
+        c.question_drafts.pop(request_id, None)
         message_id = c.interactions.pop(request_id, None)
         if message_id is not None:
             c.actions = {key: value for key, value in c.actions.items() if value[1] != message_id}

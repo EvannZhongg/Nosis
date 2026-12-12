@@ -509,9 +509,10 @@ export function UserQuestionPrompt({
 }: {
   question: UserQuestionState;
 }): React.ReactElement {
+  const item = question.questions[question.questionIndex]!;
   const choices = [
-    ...question.options,
-    ...(question.allowFreeText
+    ...item.options,
+    ...(item.allow_free_text
       ? [{ id: '__free_text__', label: '其他答案', description: '输入自定义答案' }]
       : []),
   ];
@@ -523,14 +524,14 @@ export function UserQuestionPrompt({
       borderColor="cyan"
       paddingX={1}
     >
-      <Text color="cyan" bold>{question.question}</Text>
+      <Text color="cyan" bold>{question.questionIndex + 1}/{question.questions.length} {item.question}{item.multiple ? "（可多选）" : ""}</Text>
       <Box marginTop={1} flexDirection="column">
         {choices.map((option, index) => {
           const selected = question.selectedIndex === index;
           return (
             <Box key={option.id} flexDirection="column">
               <Text color={selected ? 'cyan' : undefined} dimColor={!selected} bold={selected}>
-                {selected ? '❯ ' : '  '}{option.label}
+                {selected ? '❯ ' : '  '}{item.multiple ? (question.selectedOptionIds.includes(option.id) ? '[x] ' : '[ ] ') : ''}{option.label}
                 {'recommended' in option && option.recommended ? '  推荐' : ''}
               </Text>
               {option.description ? <Text dimColor>    {option.description}</Text> : null}
@@ -538,7 +539,7 @@ export function UserQuestionPrompt({
           );
         })}
       </Box>
-      <Text dimColor>↑/↓ select · enter confirm · esc cancel</Text>
+      <Text dimColor>↑/↓ select · space toggle multiple · enter confirm</Text>
     </Box>
   );
 }

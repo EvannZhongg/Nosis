@@ -1,4 +1,4 @@
-# Public Bridge protocol, major 6
+# Public Bridge protocol, major 7
 
 This is the local client API for third-party frontends. Install `nosis-agent`,
 start **`nosis-bridge`** as a child process, and exchange UTF-8 newline-delimited
@@ -15,7 +15,7 @@ There is no fixed small line limit: checkpoints can contain the full transcript.
 
 ## Stability and scope
 
-Every `session_ready` advertises `protocol_version: 6`. Clients must check this
+Every `session_ready` advertises `protocol_version: 7`. Clients must check this
 before using the session. A breaking change to documented public fields or
 semantics increments this major and is recorded in this document. Additive fields
 and event kinds may appear within a major; ignore unknown fields/events. This is
@@ -27,7 +27,7 @@ for a new Session. Use the stored Session ID to resume one.
 
 The process initializes configuration and warms the default provider SDK, tokenizer
 and TLS trust context once, without resolving credentials or calling a model. It
-then emits `{"type":"bridge_ready","protocol_version":6}`. With a resident
+then emits `{"type":"bridge_ready","protocol_version":7}`. With a resident
 `nosis-server` for the same configuration directory, stdio relays protocol
 messages to that host over its authenticated local endpoint.
 
@@ -187,7 +187,7 @@ turn: it is emitted before the terminal event. The process may have queued input
 | `user_steer` | Target `turn_id`, `steer_id`, `text`; received/rejected then applied if consumed. |
 | `cancel` | Target `turn_id`; matching queued/active turn is cancelled cooperatively. No immediate acknowledgment. |
 | `approval_response` | Outstanding `request_id`, boolean `approved`. |
-| `user_question_response` | Outstanding `request_id`, `option_id` or free-form `text`. |
+| `user_question_response` | Outstanding `request_id` and `answers: [{question_id, option_ids? , text?}]` for every question. |
 | `permission_set` | `preset`; `permission_changed` with complete `runtime`. Can run during a turn. |
 | `provider_set` | Configured `provider`; `provider_changed` with `provider`, `model`, `runtime`. |
 | `workspace_set` | `workspace`; `workspace_changed` with actual path and `runtime`. |
@@ -247,12 +247,34 @@ Do not resubmit after an ambiguous disconnect as though IDs made it idempotent.
 Approval requests include `request_id`, `turn_id`, human-readable `command`, and
 optional `kind` (`shell`, `file`, `computer`, `mcp`), `server` and `tool_name` (some optional
 values may be `null`). Display the request and submit the user's boolean decision.
-The same request is in `runtime.approval`; avoid rendering it twice. Questions
-include `question`, `options: [{id, label, description?, recommended?}]` and
-`allow_free_text`. Submit a listed `option_id`, or nonblank `text` only when
-allowed. An invalid answer leaves the question outstanding; there is no validation
-error response. Interactions are serialized within each channel. Cancellation and shutdown
-unblock them through existing Runtime cancellation.
+The same request is in `runtime.approval`; avoid rendering it twice.
+
+`user_question` carries a batch in `questions`, also projected by `runtime.question`:
+
+```json
+{"type":"user_question","request_id":"job-1:1","turn_id":"turn-1","questions":[{"id":"storage","question":"Which store?","options":[{"id":"sqlite","label":"SQLite","recommended":true}],"multiple":false,"allow_free_text":true},{"id":"clients","question":"Which clients?","options":[{"id":"gui","label":"GUI"},{"id":"tui","label":"TUI"}],"multiple":true,"allow_free_text":false}]}
+```
+
+Submit the entire batch together, keyed by question ID:
+
+```json
+{"type":"user_question_response","request_id":"job-1:1","answers":[{"question_id":"storage","text":"Redis"},{"question_id":"clients","option_ids":["gui","tui"]}]}
+```
+
+Every question must have exactly one answer. Use either a nonempty list of unique
+listed option IDs (exactly one when `multiple` is false), or nonblank `text` when
+`allow_free_text` is true. Free text replaces option selection for that question.
+Option IDs are local to each question; question IDs are unique within the batch.
+Labels, descriptions and recommendation badges are presentation data; recommendations
+never submit an answer automatically. Invalid or incomplete answers leave the entire
+batch outstanding; there is no validation error response. Each batch occupies one
+position in the channel's shared question/approval FIFO and one `ask_user` Job.
+Cancelling that Job retracts the entire batch; ending its originating Turn does not.
+Shutdown cancels outstanding interactions through existing Runtime cancellation.
+
+Major 7 replaces the single-question payload and scalar answer with these batch
+structures. Clients and stored completed `ask_user` results must use the new shape;
+there is no compatibility layer or data conversion.
 
 Workspace file writes (`apply_patch`, `edit_file`, `write_file`) request approval
 under `ask_for_approval`; `workspace_access` and `full_access` allow them without
@@ -383,9 +405,9 @@ Forced termination cannot guarantee completed persistence.
 
 ```text
 spawn nosis-bridge (pipes)
-receive bridge_ready; check protocol_version == 6
+receive bridge_ready; check protocol_version == 7
 send channel_command(chat-1, open_session)
-receive channel_event(chat-1, session_ready); check protocol_version == 6; apply checkpoint
+receive channel_event(chat-1, session_ready); check protocol_version == 7; apply checkpoint
 receive channel_event(chat-1, runtime_state); apply snapshot
 send channel_command(chat-1, user_turn) with a fresh turn_id
 receive/render events; answer interactions by request_id

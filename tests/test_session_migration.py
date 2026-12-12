@@ -42,6 +42,331 @@ def run_migration(root: Path, *, check: bool = True) -> subprocess.CompletedProc
 
 
 class SessionMigrationTest(unittest.TestCase):
+
+    def test_single_question_calls_and_synchronous_answers_migrate_together(
+        self,
+    ) -> None:
+        for answer in (
+            {"type": "option", "id": "sqlite", "label": "SQLite"},
+            {"type": "text", "text": "Redis\n\u2028custom"},
+        ):
+            with (
+                self.subTest(answer=answer),
+                tempfile.TemporaryDirectory() as directory,
+            ):
+                root = Path(directory)
+                path = root / "s" / "s.jsonl"
+                arguments = {
+                    "question": "Which store?",
+                    "options": [
+                        {"id": "sqlite", "label": "SQLite", "recommended": True},
+                    ],
+                    "allow_free_text": True,
+                    "background": False,
+                }
+                records = [
+                    event(
+                        1,
+                        "message_appended",
+                        {
+                            "message": {
+                                "role": "assistant",
+                                "content": None,
+                                "tool_calls": [
+                                    {
+                                        "id": "call",
+                                        "name": "ask_user",
+                                        "arguments": arguments,
+                                    }
+                                ],
+                            }
+                        },
+                    ),
+                    event(
+                        2, "tool_started", {"name": "ask_user", "arguments": arguments}
+                    ),
+                    event(
+                        3,
+                        "message_appended",
+                        {
+                            "message": {
+                                "role": "tool",
+                                "tool_call_id": "call",
+                                "content": json.dumps({"ok": True, "output": answer}),
+                            }
+                        },
+                    ),
+                ]
+                records[1]["tool_call_id"] = "call"
+                original = write_journal(path, records)
+                run_migration(root)
+                migrated = [
+                    json.loads(line)
+                    for line in path.read_bytes().split(b"\n")
+                    if line.strip()
+                ]
+                arguments = migrated[0]["payload"]["message"]["tool_calls"][0][
+                    "arguments"
+                ]
+                self.assertEqual(set(arguments), {"questions"})
+                self.assertEqual(migrated[1]["payload"]["arguments"], arguments)
+                self.assertFalse(arguments["questions"][0]["multiple"])
+                result = json.loads(migrated[2]["payload"]["message"]["content"])
+                self.assertTrue(result["ok"])
+                self.assertEqual(result["output"]["questions"], arguments["questions"])
+                expected = (
+                    {"options": [{"id": "sqlite", "label": "SQLite"}]}
+                    if answer["type"] == "option"
+                    else {"text": answer["text"]}
+                )
+                self.assertEqual(
+                    result["output"]["answers"], [{"question_id": "q1", **expected}]
+                )
+                self.assertEqual(path.with_suffix(".jsonl.bak").read_bytes(), original)
+                after = path.read_bytes()
+                self.assertIn(
+                    "Migrated 0 Session journal(s)", run_migration(root).stdout
+                )
+                self.assertEqual(path.read_bytes(), after)
+                self.assertEqual(path.with_suffix(".jsonl.bak").read_bytes(), original)
+
+    def test_background_answers_migrate_and_can_be_delivered_by_current_runtime(
+        self,
+    ) -> None:
+        for wrapped in (False, True):
+            with (
+                self.subTest(wrapped=wrapped),
+                tempfile.TemporaryDirectory() as directory,
+            ):
+                root = Path(directory)
+                path = root / "s" / "s.jsonl"
+                arguments = {
+                    "question": "Which store?",
+                    "options": [{"id": "sqlite", "label": "SQLite"}],
+                }
+                output = {
+                    "question": "Which store?",
+                    "answer": {"type": "option", "id": "sqlite", "label": "SQLite"},
+                }
+                result = {"ok": True, "output": output} if wrapped else output
+                records = [
+                    event(
+                        1,
+                        "message_appended",
+                        {
+                            "message": {
+                                "role": "assistant",
+                                "content": None,
+                                "tool_calls": [
+                                    {
+                                        "id": "call",
+                                        "name": "ask_user",
+                                        "arguments": arguments,
+                                    }
+                                ],
+                            }
+                        },
+                    ),
+                    event(
+                        2,
+                        "message_appended",
+                        {
+                            "message": {
+                                "role": "tool",
+                                "tool_call_id": "call",
+                                "content": json.dumps(
+                                    {
+                                        "ok": True,
+                                        "output": {
+                                            "job_id": "answer",
+                                            "kind": "ask_user",
+                                            "status": "running",
+                                        },
+                                    }
+                                ),
+                            }
+                        },
+                    ),
+                    event(
+                        3,
+                        "job_completed",
+                        {
+                            "job_id": "answer",
+                            "kind": "ask_user",
+                            "status": "completed",
+                            "elapsed_seconds": 1.0,
+                            "result_summary": {"answered": True},
+                            "progress": None,
+                            "result_content": json.dumps(result),
+                        },
+                    ),
+                ]
+                original = write_journal(path, records)
+                run_migration(root)
+                restored = JsonlSessionStore(root, group_by_workspace=False).load(
+                    "s", recover=False
+                )
+                result = json.loads(restored.jobs["answer"].result_content)
+                self.assertEqual(
+                    result["questions"][0]["options"], arguments["options"]
+                )
+                self.assertFalse(result["questions"][0]["allow_free_text"])
+                restored.begin_turn("next")
+                self.assertTrue(
+                    restored.deliver_job_results(datetime.now(timezone.utc))
+                )
+                self.assertIn(
+                    "Question [q1]: Which store?\nUser selected: sqlite (SQLite)",
+                    restored.user_anchors[0].content,
+                )
+                self.assertEqual(path.with_suffix(".jsonl.bak").read_bytes(), original)
+
+    def test_invalid_question_result_leaves_the_whole_journal_unchanged(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            path = root / "s" / "s.jsonl"
+            original = write_journal(
+                path,
+                [
+                    event(1, "model_completed", {"usage": {"input_tokens": 10}}),
+                    event(
+                        2,
+                        "job_completed",
+                        {
+                            "job_id": "answer",
+                            "kind": "ask_user",
+                            "result_content": "{invalid}",
+                        },
+                    ),
+                ],
+            )
+            self.assertNotEqual(run_migration(root, check=False).returncode, 0)
+            self.assertEqual(path.read_bytes(), original)
+            self.assertFalse(path.with_suffix(".jsonl.bak").exists())
+
+    def test_result_without_the_original_call_preserves_the_available_question(
+        self,
+    ) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            path = root / "s" / "s.jsonl"
+            write_journal(
+                path,
+                [
+                    event(
+                        1,
+                        "job_completed",
+                        {
+                            "job_id": "answer",
+                            "kind": "ask_user",
+                            "status": "completed",
+                            "elapsed_seconds": 1.0,
+                            "result_summary": {"answered": True},
+                            "progress": None,
+                            "result_content": json.dumps(
+                                {
+                                    "question": "Which store?",
+                                    "answer": {"type": "text", "text": "Redis"},
+                                }
+                            ),
+                        },
+                    )
+                ],
+            )
+            run_migration(root)
+            restored = JsonlSessionStore(root, group_by_workspace=False).load(
+                "s", recover=False
+            )
+            self.assertEqual(
+                json.loads(restored.jobs["answer"].result_content),
+                {
+                    "questions": [{"id": "q1", "question": "Which store?"}],
+                    "answers": [{"question_id": "q1", "text": "Redis"}],
+                },
+            )
+            restored.begin_turn("next")
+            self.assertTrue(restored.deliver_job_results(datetime.now(timezone.utc)))
+            self.assertIn("User answer: Redis", restored.user_anchors[0].content)
+
+    def test_invalid_raw_arguments_and_failed_question_results_are_preserved(
+        self,
+    ) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            path = root / "s" / "s.jsonl"
+            original = write_journal(
+                path,
+                [
+                    event(
+                        1,
+                        "message_appended",
+                        {
+                            "message": {
+                                "role": "assistant",
+                                "content": None,
+                                "tool_calls": [
+                                    {
+                                        "id": "bad",
+                                        "name": "ask_user",
+                                        "arguments": "{invalid}",
+                                    },
+                                ],
+                            }
+                        },
+                    ),
+                    event(
+                        2,
+                        "message_appended",
+                        {
+                            "message": {
+                                "role": "tool",
+                                "tool_call_id": "bad",
+                                "content": json.dumps(
+                                    {
+                                        "ok": False,
+                                        "error": {"type": "invalid_tool_arguments"},
+                                    }
+                                ),
+                            }
+                        },
+                    ),
+                ],
+            )
+            run_migration(root)
+            self.assertEqual(path.read_bytes(), original)
+
+    def test_rejected_question_arguments_keep_their_raw_shape(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            path = root / "s" / "s.jsonl"
+            arguments = {"question": "Which?", "options": [{"id": "only-id"}]}
+            original = write_journal(
+                path,
+                [
+                    event(
+                        1,
+                        "message_appended",
+                        {
+                            "message": {
+                                "role": "assistant",
+                                "content": None,
+                                "tool_calls": [
+                                    {"id": "bad", "name": "ask_user", "arguments": arguments}
+                                ],
+                            }
+                        },
+                    ),
+                    dict(
+                        event(
+                            2, "tool_started", {"name": "ask_user", "arguments": arguments}
+                        ),
+                        tool_call_id="bad",
+                    ),
+                ],
+            )
+            run_migration(root)
+            self.assertEqual(path.read_bytes(), original)
+
     def test_unicode_separators_are_preserved_inside_json_records(self) -> None:
         for separator in ("\u2028", "\u2029", "\x85"):
             for migrate_usage in (False, True):
@@ -186,7 +511,8 @@ class SessionMigrationTest(unittest.TestCase):
                     "job_id": "answer", "kind": "ask_user", "status": "completed",
                     "elapsed_seconds": 1.0, "result_summary": {"answered": True}, "progress": None,
                     "result_content": json.dumps({
-                        "question": "存储？", "answer": {"type": "text", "text": "SQLite"},
+                        "questions": [{"id": "q1", "question": "存储？"}],
+                        "answers": [{"question_id": "q1", "text": "SQLite"}],
                     }, ensure_ascii=False),
                 }),
             ])
@@ -202,7 +528,7 @@ class SessionMigrationTest(unittest.TestCase):
             self.assertTrue(restored.deliver_job_results(datetime.now(timezone.utc)))
             self.assertEqual(len(restored.user_anchors), 1)
             self.assertEqual(restored.user_anchors[0].source, "question_response")
-            self.assertIn("Question: 存储？\nUser answer: SQLite", restored.user_anchors[0].content)
+            self.assertIn("Question [q1]: 存储？\nUser answer: SQLite", restored.user_anchors[0].content)
 
     def test_rerun_overwrites_a_stale_backup(self) -> None:
         with tempfile.TemporaryDirectory() as directory:
