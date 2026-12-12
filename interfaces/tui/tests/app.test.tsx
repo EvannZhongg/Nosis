@@ -42,7 +42,7 @@ vi.mock('@nosis/client', () => ({
       if (autoReady && message.type === 'open_session') {
         setTimeout(() => {
             emit({
-              type: 'session_ready', protocol_version: 7,
+              type: 'session_ready', protocol_version: 8,
               session_id: channelId,
               workspace: message.workspace,
               provider: 'test',
@@ -314,7 +314,7 @@ describe('App', () => {
     expect(lastFrame()).toContain('wait for sync');
 
     emit({
-      type: 'session_ready', protocol_version: 7,
+      type: 'session_ready', protocol_version: 8,
       session_id: 'session-1',
       workspace: '/w',
       provider: 'test',
@@ -557,7 +557,7 @@ describe('App', () => {
     await wait(30);
     expect(turns()).toHaveLength(0);
     emit({
-      type: 'session_ready', protocol_version: 7, session_id: activeMockChannel, workspace: '/next',
+      type: 'session_ready', protocol_version: 8, session_id: activeMockChannel, workspace: '/next',
       provider: 'test', model: 'test/model', resumed: false, message_count: 0,
       permission_preset: 'ask_for_approval',
     });
@@ -871,30 +871,34 @@ describe('App', () => {
     await waitFor(() => expect(questionResponse()).toMatchObject({ answers: [{ question_id: 'q1', option_ids: ['memory'] }] }));
   });
 
-  it('collects a mixed batch and preserves multiple selections across snapshots', async () => {
+  it('submits each question independently within the same job', async () => {
     const { stdin, lastFrame } = renderApp();
     await waitForReady(lastFrame);
-    const request = {
-      type: 'user_question' as const, turn_id: 'old', request_id: 'batch:1',
-      questions: [
-        { id: 'store', question: 'Store?', multiple: false, allow_free_text: false,
-          options: [{ id: 'a', label: 'SQLite' }] },
-        { id: 'clients', question: 'Clients?', multiple: true, allow_free_text: true,
-          options: [{ id: 'a', label: 'GUI' }, { id: 'b', label: 'TUI' }] },
-      ],
+    const first = {
+      type: 'user_question' as const, turn_id: 'old', job_id: 'group', request_id: 'group:1',
+      questions: [{ id: 'store', question: 'Store?', multiple: false, allow_free_text: false,
+        options: [{ id: 'a', label: 'SQLite' }] }],
     };
-    emit(request);
-    await waitFor(() => expect(lastFrame()).toContain('1/2 Store?'));
+    const second = { ...first, request_id: 'group:2', questions: [
+      { id: 'clients', question: 'Clients?', multiple: true, allow_free_text: true,
+        options: [{ id: 'a', label: 'GUI' }, { id: 'b', label: 'TUI' }] },
+    ] };
+    emit(first);
+    await waitFor(() => expect(lastFrame()).toContain('Store?'));
+    expect(lastFrame()).not.toContain('Clients?');
     stdin.write(' ');
     await waitFor(() => expect(lastFrame()).toContain('[x] SQLite'));
     stdin.write('\u001b[B');
     await waitFor(() => expect(lastFrame()).toContain('❯ 确认本题'));
     stdin.write('\r');
-    await waitFor(() => expect(lastFrame()).toContain('2/2 Clients?'));
-    expect(questionResponse()).toBeUndefined();
+    await waitFor(() => expect(questionResponse()).toMatchObject({
+      request_id: first.request_id, answers: [{ question_id: 'store', option_ids: ['a'] }],
+    }));
+    emit(second);
+    await waitFor(() => expect(lastFrame()).toContain('Clients?'));
     stdin.write(' ');
     await waitFor(() => expect(lastFrame()).toContain('[x] GUI'));
-    emit({ ...stateByChannel.get(activeMockChannel), question: request });
+    emit({ ...stateByChannel.get(activeMockChannel), question: second });
     await waitFor(() => expect(lastFrame()).toContain('[x] GUI'));
     stdin.write('\u001b[B');
     await waitFor(() => expect(lastFrame()).toContain('❯ [ ] TUI'));
@@ -904,9 +908,8 @@ describe('App', () => {
     await waitFor(() => expect(lastFrame()).toContain('❯ 补充文字或自定义答案'));
     await typeDraft(stdin, lastFrame, 'also IM');
     stdin.write('\r');
-    await waitFor(() => expect(questionResponse()).toMatchObject({
-      request_id: request.request_id,
-      answers: [{ question_id: 'store', option_ids: ['a'] }, { question_id: 'clients', option_ids: ['a', 'b'], text: 'also IM' }],
+    await waitFor(() => expect(sent.filter(message => message.type === 'user_question_response').at(-1)).toMatchObject({
+      request_id: second.request_id, answers: [{ question_id: 'clients', option_ids: ['a', 'b'], text: 'also IM' }],
     }));
   });
 
@@ -1172,7 +1175,7 @@ describe('App', () => {
     ).toBe(2);
 
     emit({
-      type: 'session_ready', protocol_version: 7,
+      type: 'session_ready', protocol_version: 8,
       session_id: 'session-1',
       workspace: '/w',
       provider: 'test',

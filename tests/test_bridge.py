@@ -436,7 +436,7 @@ class ProtocolTest(unittest.TestCase):
             ),
             {
                 "type": "session_ready",
-                "protocol_version": 7,
+                "protocol_version": 8,
                 "session_id": "s1",
                 "workspace": "/tmp/work",
                 "provider": "test",
@@ -1131,6 +1131,7 @@ class BridgeUserQuestionTest(BridgeTestCase):
                     "multiple": False,
                 }
             ],
+            on_cancel=lambda question_id: None,
             context=interaction_context(bridge),
             on_answer=answers.append,
         )
@@ -1166,6 +1167,7 @@ class BridgeUserQuestionTest(BridgeTestCase):
                     "multiple": False,
                 }
             ],
+            on_cancel=lambda question_id: None,
             context=interaction_context(bridge),
             on_answer=answers.append,
         )
@@ -1199,6 +1201,7 @@ class BridgeUserQuestionTest(BridgeTestCase):
                     "multiple": False,
                 }
             ],
+            on_cancel=lambda question_id: None,
             context=interaction_context(bridge),
             on_answer=answers.append,
         )
@@ -1228,6 +1231,7 @@ class BridgeUserQuestionTest(BridgeTestCase):
                     "multiple": False,
                 }
             ],
+            on_cancel=lambda question_id: None,
             context=interaction_context(bridge),
             on_answer=answers.append,
         )

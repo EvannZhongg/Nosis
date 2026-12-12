@@ -245,6 +245,7 @@ class SessionJobRuntimeTest(BridgeTestCase):
                             "multiple": False,
                         }
                     ],
+                    on_cancel=lambda question_id: None,
                     context=replace(
                         self.context,
                         job_id=job.job_id,

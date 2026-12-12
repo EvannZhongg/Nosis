@@ -65,59 +65,128 @@ class BackgroundQuestionsTest(BridgeTestCase):
     def drain(self):
         return self.jobs.drain_terminal_state(datetime.now(timezone.utc))
 
-    def test_batch_is_atomic_and_result_contains_every_question_and_answer(self):
+    def test_one_job_delivers_answers_and_single_question_cancellation_incrementally(
+        self,
+    ):
         questions = [
             {
-                "id": "store",
-                "question": "Store?",
-                "options": [{"id": "a", "label": "SQLite"}],
-            },
-            {
-                "id": "clients",
-                "question": "Clients?",
-                "multiple": True,
-                "options": [
-                    {"id": "a", "label": "GUI"},
-                    {"id": "b", "label": "TUI"},
-                ],
-            },
+                "id": name,
+                "question": f"{name}?",
+                "allow_free_text": True,
+                "options": [{"id": "a", "label": name}],
+            }
+            for name in ("first", "second", "third")
         ]
         handle = AskUserTool().execute({"questions": questions}, self.context)
-        request_id = self.bridge._question["request_id"]
+        self.assertEqual(len(self.jobs.list()), 1)
+        self.assertEqual(
+            {item.context.job_id for item in self.bridge._interactions.values()},
+            {handle["job_id"]},
+        )
+        first_request = self.bridge._question["request_id"]
         self.bridge.submit(
             {
                 "type": "user_question_response",
-                "request_id": request_id,
-                "answers": [{"question_id": "store", "option_ids": ["a"]}],
+                "request_id": first_request,
+                "answers": [{"question_id": "first", "option_ids": ["a"]}],
             }
         )
+        self.assertEqual(self.jobs.wait(handle["job_id"]).status, "running")
+        self.assertTrue(self.drain())
+        self.assertEqual(len(self.session.user_anchors), 1)
+        self.assertIn("first?", self.session.user_anchors[0].content)
+        self.assertNotIn("second?", self.session.user_anchors[0].content)
+        self.assertEqual(self.bridge._question["questions"][0]["id"], "second")
+        second_request = self.bridge._question["request_id"]
+        self.bridge.submit(
+            {"type": "user_question_cancel", "request_id": second_request}
+        )
         self.assertEqual(self.jobs.get(handle["job_id"]).status, "running")
-        self.assertEqual(self.bridge._question["request_id"], request_id)
+        self.assertTrue(self.drain())
+        self.assertIn(
+            "User cancelled this question", self.session.user_anchors[-1].content
+        )
+        self.assertEqual(self.bridge._question["questions"][0]["id"], "third")
         self.bridge.submit(
             {
                 "type": "user_question_response",
-                "request_id": request_id,
+                "request_id": first_request,
+                "answers": [{"question_id": "first", "text": "duplicate"}],
+            }
+        )
+        self.bridge.submit(
+            {"type": "user_question_cancel", "request_id": second_request}
+        )
+        self.assertEqual(self.jobs.get(handle["job_id"]).status, "running")
+        self.bridge.submit(
+            {
+                "type": "user_question_response",
+                "request_id": self.bridge._question["request_id"],
                 "answers": [
-                    {"question_id": "clients", "option_ids": ["a", "b"]},
-                    {"question_id": "store", "option_ids": ["a"]},
+                    {"question_id": "third", "option_ids": ["a"], "text": "details"}
                 ],
             }
         )
-        self.assertIsNone(self.bridge._question)
         self.assertEqual(self.jobs.get(handle["job_id"]).status, "completed")
+        self.assertEqual(
+            self.jobs.get(handle["job_id"]).result_summary,
+            {"answered": 2, "cancelled": 1, "total": 3},
+        )
+        self.assertIsNone(self.bridge._question)
         self.assertTrue(self.drain())
-        self.assertEqual(len(self.session.user_anchors), 1)
-        content = self.session.user_anchors[0].content
-        for text in ("Store?", "Clients?", "a (SQLite)", "a (GUI), b (TUI)"):
-            self.assertIn(text, content)
+        self.assertFalse(self.drain())
+        self.assertEqual(len(self.session.user_anchors), 3)
+        self.assertEqual(
+            sum(
+                "User selected: a (first)" in str(item.content)
+                for item in self.session.items
+            ),
+            1,
+        )
+        self.assertIn("User answer: details", self.session.user_anchors[-1].content)
 
-    def test_user_can_cancel_a_background_batch_without_cancelling_the_turn(self):
+    def test_partial_answer_survives_restart_before_the_remaining_questions_finish(
+        self,
+    ):
+        handle = AskUserTool().execute(
+            {
+                "questions": [
+                    {
+                        "id": name,
+                        "question": name,
+                        "options": [{"id": "a", "label": "A"}],
+                    }
+                    for name in ("first", "second")
+                ]
+            },
+            self.context,
+        )
+        self.bridge.submit(
+            {
+                "type": "user_question_response",
+                "request_id": self.bridge._question["request_id"],
+                "answers": [{"question_id": "first", "option_ids": ["a"]}],
+            }
+        )
+        restored = Session(self.session.session_id)
+        for event in self.session.journal:
+            restored.apply_event(event)
+            restored.journal.append(event)
+        restored.recover()
+        restored.begin_turn("resumed")
+        self.assertEqual(restored.jobs[handle["job_id"]].status, "interrupted")
+        self.assertTrue(restored.deliver_job_results(datetime.now(timezone.utc)))
+        self.assertEqual(len(restored.user_anchors), 1)
+        self.assertIn("Question [first]", restored.user_anchors[0].content)
+        self.assertFalse(restored.deliver_job_results(datetime.now(timezone.utc)))
+
+    def test_user_can_cancel_a_question_without_cancelling_the_turn(self):
         first, second = self.ask("first"), self.ask("second")
         request_id = self.bridge._question["request_id"]
         self.bridge.host.turns.turn_id = "first"
         self.bridge.host.turns.control = self.control
         self.bridge.submit({"type": "user_question_cancel", "request_id": request_id})
-        self.assertEqual(self.jobs.get(first["job_id"]).status, "cancelled")
+        self.assertEqual(self.jobs.get(first["job_id"]).status, "completed")
         self.assertEqual(self.jobs.get(second["job_id"]).status, "running")
         self.assertEqual(self.bridge._question["job_id"], second["job_id"])
         self.assertFalse(self.bridge.host.turns.control.cancelled)
@@ -125,8 +194,10 @@ class BackgroundQuestionsTest(BridgeTestCase):
         self.bridge.submit({"type": "user_question_cancel", "request_id": "unknown"})
         self.assertEqual(self.jobs.get(second["job_id"]).status, "running")
         self.assertTrue(self.drain())
-        self.assertFalse(self.session.user_anchors)
-        self.assertIn("status: cancelled", self.session.items[-1].content)
+        self.assertEqual(len(self.session.user_anchors), 1)
+        self.assertIn(
+            "User cancelled this question", self.session.user_anchors[0].content
+        )
 
     def test_combined_answer_is_persisted_and_both_parts_reach_the_agent(self):
         handle = self.ask()
@@ -172,7 +243,10 @@ class BackgroundQuestionsTest(BridgeTestCase):
                 }
             )
             snapshot = JobControlTool().execute({"action": "wait", "job_id": handle["job_id"]}, self.context)
-            self.assertEqual(snapshot["job"]["result_summary"], {"answered": True})
+            self.assertEqual(
+                snapshot["job"]["result_summary"],
+                {"answered": 1, "cancelled": 0, "total": 1},
+            )
         self.assertIsNone(self.bridge._question)
         self.assertEqual(self.session.user_anchors, [])
         self.assertFalse(any(item.origin == "user_interaction" for item in self.session.items))
@@ -408,7 +482,12 @@ class BackgroundQuestionsTest(BridgeTestCase):
                                         "question": "Storage?",
                                         "options": [{"id": "yes", "label": "Yes"}],
                                         "allow_free_text": True,
-                                    }
+                                    },
+                                    {
+                                        "id": "followup",
+                                        "question": "Other preference?",
+                                        "options": [{"id": "a", "label": "A"}],
+                                    },
                                 ]
                             },
                         ),
@@ -441,6 +520,8 @@ class BackgroundQuestionsTest(BridgeTestCase):
         thread.join(2)
         self.assertFalse(thread.is_alive())
         self.assertEqual(result.content, "I will use SQLite.")
+        self.assertEqual(self.jobs.get(wait_arguments["job_id"]).status, "running")
+        self.assertEqual(self.bridge._question["questions"][0]["id"], "followup")
         self.assertEqual(len(provider.requests), 3)
         self.assertNotIn("use SQLite", str(provider.requests[1]))
         self.assertIn("User answer: use SQLite", str(provider.requests[2]))
@@ -504,6 +585,61 @@ class BackgroundQuestionsTest(BridgeTestCase):
 
 
 class ExternalJobFailureTest(unittest.TestCase):
+
+    def test_late_job_completion_does_not_repeat_a_delivered_question_result(self):
+        session = Session()
+        session.begin_turn("first")
+        jobs = JobManager(session)
+        self.addCleanup(jobs.close)
+        registered = []
+        handle = jobs.submit_external(
+            "ask_user",
+            "first",
+            lambda context, complete: registered.append((context, complete)),
+            details={},
+        )
+        context, complete = registered[0]
+        output = {
+            "questions": [{"id": "q1", "question": "Choice?"}],
+            "answers": [{"question_id": "q1", "text": "A"}],
+        }
+        self.assertTrue(context.publish_result("q1", output))
+        self.assertFalse(context.publish_result("q1", output))
+        self.assertEqual(jobs.wait(handle.job_id).status, "running")
+        self.assertTrue(jobs.drain_terminal_state(datetime.now(timezone.utc)))
+        self.assertFalse(context.publish_result("q1", output))
+        complete(JobResult(output, {"answered": 1, "cancelled": 0, "total": 1}))
+        self.assertFalse(jobs.drain_terminal_state(datetime.now(timezone.utc)))
+        self.assertTrue(session.jobs[handle.job_id].delivered)
+        self.assertEqual(len(session.user_anchors), 1)
+        replayed = Session()
+        for event in session.journal:
+            replayed.apply_event(event)
+        replayed.begin_turn("next")
+        self.assertFalse(replayed.deliver_job_results(datetime.now(timezone.utc)))
+        self.assertEqual(len(replayed.user_anchors), 1)
+
+    def test_incremental_journal_failure_invalidates_the_job_without_publishing_input(
+        self,
+    ):
+        session = Session()
+        session.begin_turn("first")
+        jobs = JobManager(session)
+        self.addCleanup(jobs.close)
+        contexts = []
+        jobs.submit_external(
+            "ask_user", "first", lambda job, complete: contexts.append(job), details={}
+        )
+        with patch.object(session, "_sink", side_effect=OSError("journal unavailable")):
+            with self.assertRaisesRegex(OSError, "journal unavailable"):
+                contexts[0].publish_result("q1", {"text": "answer"})
+        self.assertFalse(next(iter(session.jobs.values())).pending_results)
+        self.assertFalse(session.user_anchors)
+        with self.assertRaisesRegex(OSError, "journal unavailable"):
+            jobs.ensure_available()
+        with self.assertRaisesRegex(OSError, "journal unavailable"):
+            jobs.close()
+
     def test_terminal_journal_failure_invalidates_external_jobs_too(self):
         session = Session()
         session.begin_turn("first")

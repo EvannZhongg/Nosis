@@ -1,4 +1,4 @@
-# Public Bridge protocol, major 7
+# Public Bridge protocol, major 8
 
 This is the local client API for third-party frontends. Install `nosis-agent`,
 start **`nosis-bridge`** as a child process, and exchange UTF-8 newline-delimited
@@ -15,7 +15,7 @@ There is no fixed small line limit: checkpoints can contain the full transcript.
 
 ## Stability and scope
 
-Every `session_ready` advertises `protocol_version: 7`. Clients must check this
+Every `session_ready` advertises `protocol_version: 8`. Clients must check this
 before using the session. A breaking change to documented public fields or
 semantics increments this major and is recorded in this document. Additive fields
 and event kinds may appear within a major; ignore unknown fields/events. This is
@@ -27,7 +27,7 @@ for a new Session. Use the stored Session ID to resume one.
 
 The process initializes configuration and warms the default provider SDK, tokenizer
 and TLS trust context once, without resolving credentials or calling a model. It
-then emits `{"type":"bridge_ready","protocol_version":7}`. With a resident
+then emits `{"type":"bridge_ready","protocol_version":8}`. With a resident
 `nosis-server` for the same configuration directory, stdio relays protocol
 messages to that host over its authenticated local endpoint.
 
@@ -187,8 +187,8 @@ turn: it is emitted before the terminal event. The process may have queued input
 | `user_steer` | Target `turn_id`, `steer_id`, `text`; received/rejected then applied if consumed. |
 | `cancel` | Target `turn_id`; matching queued/active turn is cancelled cooperatively. No immediate acknowledgment. |
 | `approval_response` | Outstanding `request_id`, boolean `approved`. |
-| `user_question_cancel` | Outstanding `request_id`; cancel the entire question Job without cancelling its Turn. |
-| `user_question_response` | Outstanding `request_id` and `answers: [{question_id, option_ids? , text?}]` for every question. |
+| `user_question_cancel` | Outstanding `request_id`; cancel only the displayed question; its group Job continues with the remaining questions. |
+| `user_question_response` | Outstanding `request_id` and `answers: [{question_id, option_ids?, text?}]` for the displayed question. |
 | `permission_set` | `preset`; `permission_changed` with complete `runtime`. Can run during a turn. |
 | `provider_set` | Configured `provider`; `provider_changed` with `provider`, `model`, `runtime`. |
 | `workspace_set` | `workspace`; `workspace_changed` with actual path and `runtime`. |
@@ -250,42 +250,50 @@ optional `kind` (`shell`, `file`, `computer`, `mcp`), `server` and `tool_name` (
 values may be `null`). Display the request and submit the user's boolean decision.
 The same request is in `runtime.approval`; avoid rendering it twice.
 
-`user_question` carries a batch in `questions`, also projected by `runtime.question`:
+One `ask_user` call creates one Job for its group of questions. Bridge queues each
+question separately and projects just the current question in `runtime.question`.
+`questions` contains exactly one item in each `user_question` event:
 
 ```json
-{"type":"user_question","request_id":"job-1:1","turn_id":"turn-1","questions":[{"id":"storage","question":"Which store?","options":[{"id":"sqlite","label":"SQLite","recommended":true}],"multiple":false,"allow_free_text":true},{"id":"clients","question":"Which clients?","options":[{"id":"gui","label":"GUI"},{"id":"tui","label":"TUI"}],"multiple":true,"allow_free_text":false}]}
+{"type":"user_question","request_id":"job-1:1","job_id":"job-1","turn_id":"turn-1","questions":[{"id":"storage","question":"Which store?","options":[{"id":"sqlite","label":"SQLite","recommended":true}],"multiple":false,"allow_free_text":true}]}
 ```
 
-Submit the entire batch together, keyed by question ID:
+Answer the current question immediately, keyed by its question ID:
 
 ```json
-{"type":"user_question_response","request_id":"job-1:1","answers":[{"question_id":"storage","option_ids":["sqlite"],"text":"Use a local database file"},{"question_id":"clients","option_ids":["gui","tui"]}]}
+{"type":"user_question_response","request_id":"job-1:1","answers":[{"question_id":"storage","option_ids":["sqlite"],"text":"Use a local database file"}]}
 ```
 
-Every question must have exactly one answer. `option_ids` and `text` may be
-provided together and are validated independently. Option IDs must be unique and
-listed for that question, with at most one when `multiple` is false. `text` must
-be a string and is only allowed when `allow_free_text` is true. An answer needs at
-least one selected option or nonblank text; empty arrays and whitespace text are
-omitted from the normalized result. Both selections and text reach the Agent.
-Option IDs are local to each question; question IDs are unique within the batch.
-Labels, descriptions and recommendation badges are presentation data; recommendations
-never submit an answer automatically. Invalid or incomplete answers leave the entire
-batch outstanding; there is no validation error response. Each batch occupies one
-position in the channel's shared question/approval FIFO and one `ask_user` Job.
-Send `user_question_cancel` with the batch's `request_id` to retract it through
-Core's existing Job cancellation. Drafts are discarded, waiting `job_control`
-calls are released, and the next FIFO item becomes visible. A cancellation is
-reported as a cancelled Job, never an answered user interaction. Unknown, already
-finished or approval request IDs are ignored. This control remains available
-while the Agent is waiting or idle; ending the originating Turn does not cancel
-the batch. Existing attachment ownership checks apply to both answers and cancellation.
-Shutdown cancels outstanding interactions through existing Runtime cancellation.
+`option_ids` and `text` may be provided together and are validated independently.
+Option IDs must be unique and listed, with at most one when `multiple` is false.
+`text` must be a string and is only allowed when `allow_free_text` is true. Each
+answer needs at least one selected option or nonblank text; empty values are
+omitted from the normalized result. An invalid answer leaves the current question
+outstanding. There is no validation error response.
 
-Major 7 replaces the single-question payload and scalar answer with these batch
-structures. Clients and stored completed `ask_user` results must use the new shape;
-migrate older journals offline with `scripts/migrate_sessions.py`. Runtime does
-not convert historical data.
+Send `user_question_cancel` with the current `request_id` to cancel just that
+question. Core records that cancellation as an individual outcome and leaves the
+remaining questions available. Answering or cancelling advances the shared FIFO;
+the next question has a new `request_id`, even when its `job_id` is unchanged.
+Clients must reset their draft by request ID. Unknown, finished and approval
+request IDs are ignored. Attachment ownership applies to both commands.
+
+Each question's outcome is persisted as a `job_result_available` Journal event.
+Agent safe points deliver it as a `question_response` user anchor, including while
+the group Job is still running. `job_control.wait` returns when an undelivered
+outcome is available or the Job terminates. Delivered result IDs are committed in
+the same event as their context message, so replay and repeated safe points do not
+duplicate answers. Idle answers wait for the next Turn without starting a model call.
+
+The group Job completes after every question has been answered or cancelled. Its
+summary counts `answered`, `cancelled` and `total`; final delivery is marked without
+repeating the individual question outcomes. `job_control.cancel` still cancels the
+entire Job and withdraws all remaining questions. Ending a Turn leaves the Job alive;
+shutdown or a runtime rebuild cancels its remaining interactions.
+
+Major 8 changes question submission and cancellation from whole-group operations
+to individual outcomes within the same Job. The request/answer array fields remain,
+with one current question per request. No runtime compatibility layer is provided.
 
 Workspace file writes (`apply_patch`, `edit_file`, `write_file`) request approval
 under `ask_for_approval`; `workspace_access` and `full_access` allow them without
@@ -312,8 +320,8 @@ Major 6 changes completion and cancellation semantics: background jobs belong to
 Session Runtime and can outlive their originating turn. `turn_completed` does not
 imply that `runtime.jobs` is empty. `cancel` stops only the addressed turn and its
 foreground work. Background jobs are cancelled through the existing
-`job_control` Tool, the `user_question_cancel` command for question batches, or by
-closing the Session Runtime. The Tool's `wait` action explicitly
+`job_control` Tool or by closing the Session Runtime. `user_question_cancel`
+resolves only the current question within its Job. The Tool's `wait` action explicitly
 waits for one job when that result is required before answering.
 
 Job completion persists the normalized result without changing conversation
@@ -417,9 +425,9 @@ Forced termination cannot guarantee completed persistence.
 
 ```text
 spawn nosis-bridge (pipes)
-receive bridge_ready; check protocol_version == 7
+receive bridge_ready; check protocol_version == 8
 send channel_command(chat-1, open_session)
-receive channel_event(chat-1, session_ready); check protocol_version == 7; apply checkpoint
+receive channel_event(chat-1, session_ready); check protocol_version == 8; apply checkpoint
 receive channel_event(chat-1, runtime_state); apply snapshot
 send channel_command(chat-1, user_turn) with a fresh turn_id
 receive/render events; answer interactions by request_id

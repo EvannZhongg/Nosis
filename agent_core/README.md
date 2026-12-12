@@ -209,9 +209,13 @@ Responses 工具参数从 `response.completed` 的完整 output 读取，推理�
 
 `JobManager` 管理可取消的后台任务和状态事件，供子 Agent 等长任务使用。Job 快照（原始详情、耗时、progress、错误与结果摘要）随 Journal 持久化，Turn 恢复后仍可由 `job_control` 查询；已恢复的中断 Job 不能再取消。
 
-`ask_user` 接收非空 `questions` 数组，每题具有唯一 `id`、`question`、`options`，并独立声明 `multiple`（默认单选）和 `allow_free_text`。回答以 `question_id` 对应每题，使用 `option_ids` 选择一项或多项，并可同时通过 `text` 补充文字，也可仅填写文字；整组回答必须完整且有效，校验由 Core 统一提供。一次调用注册一个由外部整组回答完成的 Job，立即返回句柄，等待用户时不占用工作线程。`job_control` 的 get、wait、cancel 分别查询、等待和撤销问题；用户也可以通过 Bridge 的 `user_question_cancel` 取消整批问题，复用同一 Job 取消机制；Turn 结束或取消不会撤销后台问题。完整问答仅保存在 Job 终态的 `result_content` 中，投递统一使用 `[Background job result]`；Agent 在既有安全点根据 `kind=ask_user` 与 completed 状态，将其作为 `question_response` 用户输入锚点写入上下文，并在同一 Journal 事件中标记已交付。空闲时到达的回答留待下一个 Turn，不自动发起模型调用；重启前未回答的问题按未完成 Job 恢复为 interrupted。
+`ask_user` 接收非空 `questions` 数组，每题具有唯一 `id`、`question`、`options`，独立声明 `multiple` 与 `allow_free_text`。一次调用仍注册一个 Job，立即返回句柄；Bridge 逐题展示，选项和文字可以同时提交。用户取消当前题只记录该题的取消结果，剩余题目继续；`job_control.cancel` 取消整个 Job，撤下所有未处理问题。
 
-Runtime 注入的 `AskUserCallback` 注册 `on_answer` 回调并立即返回，由 `context.cancellation` 撤销尚未回答的请求。Jobs 或交互能力不可用时隐藏整个 `ask_user` 工具；后续工作依赖答案时，Agent 使用 `job_control` 的 wait 等待。
+`JobContext.publish_result` 按结果 ID 写入 `job_result_available`，在 Job 运行期间提供持久化的增量结果。Agent 在既有安全点逐条投递为 `question_response` 用户输入锚点，并在同一个 `message_appended` 事件中记录交付的结果 ID。重复安全点与 Journal 回放不会再次交付；发布结果后 `job_control.wait` 可返回运行中的 Job，让 Agent 消费当前题答案后继续工作。
+
+全部题目处理后 Job 完成，最终 `result_content` 保存完整问答及取消记录，summary 统计 `answered`、`cancelled`、`total`。已逐题交付的内容不在终态重复回灌，以 `job_result_delivered` 标记最终交付。Turn 结束或取消不撤销后台问题；空闲时到达的答案留待下一个 Turn，不自动调用模型。重启前未完成 Job 恢复为 interrupted，但已经持久化的单题结果仍可独立交付。
+
+Runtime 注入的 `AskUserCallback` 注册整组问题及逐题 `on_answer` / `on_cancel` 回调后立即返回。Job 的取消信号仅撤下未处理交互，不会把整组取消伪装成逐题回答。Jobs 或交互不可用时隐藏整个工具。
 
 执行面重建和 JobManager 关闭最多等待 10 秒回收后台任务。任务未停止或进程回收失败时，执行面禁止继续执行、重建或切换 Session，须重启该 Session Runtime；不会把仍运行的任务伪装为已取消并放行下一轮。取消订阅者在管理器锁外调用；取消后才返回的普通结果不再作为成功结果交付。
 

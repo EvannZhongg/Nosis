@@ -90,6 +90,7 @@ class JobContext:
     report_progress: Callable[[dict[str, JSONValue]], None]
     job_id: str
     origin_turn_id: str
+    publish_result: Callable[[str, JSONValue], bool]
 
 
 @dataclass(frozen=True)
@@ -212,7 +213,15 @@ class JobManager:
             self._start_locked(job)
         try:
             start(
-                JobContext(job.token, lambda progress: self._report_progress(job, progress), job.job_id, origin_turn_id),
+                JobContext(
+                    job.token,
+                    lambda progress: self._report_progress(job, progress),
+                    job.job_id,
+                    origin_turn_id,
+                    lambda result_id, output: self._publish_result(
+                        job, result_id, output
+                    ),
+                ),
                 lambda output: self._complete(job, output),
             )
         except BaseException as error:
@@ -245,12 +254,19 @@ class JobManager:
                 return
             self._start_locked(job)
         try:
-            output = run(JobContext(
-                cancellation=job.token,
-                report_progress=lambda progress: self._report_progress(job, progress),
-                job_id=job.job_id,
-                origin_turn_id=job.origin_turn_id,
-            ))
+            output = run(
+                JobContext(
+                    cancellation=job.token,
+                    report_progress=lambda progress: self._report_progress(
+                        job, progress
+                    ),
+                    job_id=job.job_id,
+                    origin_turn_id=job.origin_turn_id,
+                    publish_result=lambda result_id, output: self._publish_result(
+                        job, result_id, output
+                    ),
+                )
+            )
         except JobCancelled:
             with self._condition:
                 self._finish_locked(job, "cancelled")
@@ -290,6 +306,28 @@ class JobManager:
                     self._finish_locked(
                         job, "completed", output=normalized, result_summary=summary,
                     )
+
+    def _publish_result(self, job: _Job, result_id: str, output: JSONValue) -> bool:
+        with self._condition:
+            if job.job_id not in self._jobs or job.token.cancelled:
+                return False
+            record = self._session.jobs[job.job_id]
+            if (
+                result_id in record.pending_results
+                or result_id in record.delivered_result_ids
+            ):
+                return False
+            try:
+                self._session.job_result_available(
+                    job.job_id, result_id, deepcopy(output), job.origin_turn_id
+                )
+            except BaseException as failure:
+                self._execution_error = failure
+                self._jobs.pop(job.job_id, None)
+                self._condition.notify_all()
+                raise
+            self._condition.notify_all()
+            return True
 
     def _report_progress(self, job: _Job, progress: dict[str, JSONValue]) -> None:
         snapshot = deepcopy(progress)
@@ -457,7 +495,10 @@ class JobManager:
                 if self._execution_error is not None:
                     raise self._execution_error
                 snapshot = self._snapshot_locked(job_id)
-                if snapshot.status not in {"submitted", "running"}:
+                if (
+                    snapshot.status not in {"submitted", "running"}
+                    or self._session.jobs[job_id].pending_results
+                ):
                     return snapshot
                 self._condition.wait(0.1)
 

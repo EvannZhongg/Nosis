@@ -315,7 +315,9 @@ pre { overflow: auto; white-space: pre-wrap; overflow-wrap: anywhere; font-famil
 .question-title { display: flex; align-items: flex-start; gap: 8px; color: #465269; font-size: 13px; font-weight: 600; line-height: 1.5; }
 .question-title svg { margin-top: 1px; color: #8190aa; }
 .question-options { display: grid; margin-top: 8px; }
-.question-option { position: relative; display: flex; flex-direction: column; gap: 2px; width: 100%; padding: 9px; cursor: pointer; border: 0; border-radius: 5px; background: transparent; text-align: left; color: #4d596d; }
+.question-option { position: relative; display: grid; grid-template-columns: 14px minmax(0, 1fr); column-gap: 7px; align-items: start; width: 100%; padding: 9px; cursor: pointer; border: 0; border-radius: 5px; background: transparent; text-align: left; color: #4d596d; }
+.question-option > input { width: 14px; height: 14px; margin: 2px 0 0; }
+.question-option-copy { display: flex; flex-direction: column; gap: 2px; min-width: 0; }
 .question-option:hover { background: #f4f6f9; color: #405372; }
 .question-option-heading { display: flex; align-items: center; gap: 7px; font-size: 12px; font-weight: 550; }
 .question-option-description { color: #929aa8; font-size: 11px; line-height: 1.45; }

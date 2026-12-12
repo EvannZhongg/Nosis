@@ -26,7 +26,7 @@ TUI 在启动或切换 Session 时先发送 `open_session`，收到首个 `runti
 - Tool 调用、结果和错误
 - Context Window 占用、token 用量、缓存命中率、计划及后台 Job
 - Provider、权限和 Runtime phase
-- 授权请求与结构化用户提问：空格或 Enter 勾选，切换到文字项填写补充，选择“确认本题”或在文字框回车提交当前题；Escape 取消整批问题，不取消 Turn
+- 授权请求与结构化用户提问（每次显示并提交一题，同组共用一个 Job）：空格或 Enter 勾选，切换到文字项填写补充，选择“确认本题”或在文字框回车提交当前题；Escape 只取消当前题，不取消 Turn
 - 历史 Session 列表和恢复结果
 
 主要命令：

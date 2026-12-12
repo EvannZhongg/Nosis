@@ -49,6 +49,7 @@ class _Interaction:
     context: ToolExecutionContext
     on_answer: Callable[[JSONValue], None]
     on_cancel: Callable[[], None] | None = None
+    on_skip: Callable[[], None] | None = None
     unsubscribe: Callable[[], None] | None = None
 
 
@@ -216,11 +217,9 @@ class Bridge:
             interaction = self._interactions.get(request_id)
             if interaction is None or interaction.message["type"] != "user_question":
                 return
-            context = interaction.context
-        # Job cancellation retracts the interaction and wakes job_control.wait.
-        # Its callbacks acquire the event lock, so invoke it outside that lock.
-        if context.jobs is not None and context.job_id is not None:
-            context.jobs.cancel(context.job_id)
+            self._remove_interaction(request_id)
+        if interaction.on_skip is not None:
+            interaction.on_skip()
 
     def _route_shutdown(self) -> None:
         with self._event_lock:
@@ -245,9 +244,13 @@ class Bridge:
             self._cancel_interaction(str(interaction.message["request_id"]))
 
     def _enqueue_interaction(
-        self, context: ToolExecutionContext, message: dict[str, object],
+        self,
+        context: ToolExecutionContext,
+        message: dict[str, object],
         on_answer: Callable[[JSONValue], None],
-        *, on_cancel: Callable[[], None] | None = None,
+        *,
+        on_cancel: Callable[[], None] | None = None,
+        on_skip: Callable[[], None] | None = None,
     ) -> _Interaction:
         cancellation = context.cancellation
         with self._event_lock:
@@ -255,13 +258,20 @@ class Bridge:
                 raise Cancelled()
             turn_id = context.origin_turn_id or context.session.current_turn_id
             request_id = f"{context.job_id or turn_id}:{next(self._interaction_ids)}"
-            interaction = _Interaction({
-                **message,
-                "request_id": request_id,
-                "turn_id": turn_id,
-                "job_id": context.job_id,
-                "session_id": context.parent_session_id or context.session.session_id,
-            }, context, on_answer, on_cancel)
+            interaction = _Interaction(
+                {
+                    **message,
+                    "request_id": request_id,
+                    "turn_id": turn_id,
+                    "job_id": context.job_id,
+                    "session_id": context.parent_session_id
+                    or context.session.session_id,
+                },
+                context,
+                on_answer,
+                on_cancel,
+                on_skip,
+            )
             self._interactions[request_id] = interaction
             if cancellation is not None:
                 interaction.unsubscribe = cancellation.subscribe(lambda: self._cancel_interaction(request_id))
@@ -357,12 +367,15 @@ class Bridge:
         *,
         context: ToolExecutionContext,
         on_answer: Callable[[JSONValue], None],
+        on_cancel: Callable[[str], None],
     ) -> None:
-        message = {
-            "type": "user_question",
-            "questions": questions,
-        }
-        self._enqueue_interaction(context, message, on_answer)
+        for question in questions:
+            self._enqueue_interaction(
+                context,
+                {"type": "user_question", "questions": [question]},
+                on_answer,
+                on_skip=lambda question_id=question["id"]: on_cancel(question_id),
+            )
 
     def _emit_runtime_state(
         self,

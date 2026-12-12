@@ -13,7 +13,6 @@ import type {
   Usage,
   UserQuestion,
   UserQuestionItem,
-  UserQuestionAnswer,
 } from '@nosis/protocol/internal';
 
 export type Status =
@@ -49,9 +48,7 @@ export type ApprovalChoice = 'deny' | 'allow';
 
 export type UserQuestionState = {
   requestId: string;
-  questions: UserQuestionItem[];
-  questionIndex: number;
-  answers: UserQuestionAnswer[];
+  question: UserQuestionItem;
   selectedOptionIds: string[];
   textDraft: string;
   selectedIndex: number;
@@ -101,7 +98,6 @@ export type Action =
   | { type: 'approval_choice'; choice: ApprovalChoice }
   | { type: 'approval_resolved' }
   | { type: 'question_choice'; selectedIndex: number }
-  | { type: 'question_next'; answer: UserQuestionAnswer }
   | { type: 'question_toggle'; optionId: string }
   | { type: 'question_text'; text: string }
   | { type: 'question_resolved' }
@@ -147,9 +143,7 @@ function questionState(question: UserQuestion): UserQuestionState {
   const recommendedIndex = question.questions[0]!.options.findIndex((option) => option.recommended);
   return {
     requestId: question.request_id,
-    questions: question.questions,
-    questionIndex: 0,
-    answers: [],
+    question: question.questions[0]!,
     selectedOptionIds: [],
     textDraft: '',
     selectedIndex: recommendedIndex >= 0 ? recommendedIndex : 0,
@@ -425,25 +419,8 @@ function reduceAction(state: State, action: Action): State {
           ...state.question,
           selectedOptionIds: ids.includes(action.optionId)
             ? ids.filter(id => id !== action.optionId)
-            : state.question.questions[state.question.questionIndex]!.multiple
+            : state.question.question.multiple
               ? [...ids, action.optionId] : [action.optionId],
-        },
-      };
-    }
-
-    case 'question_next': {
-      if (!state.question) return state;
-      const questionIndex = state.question.questionIndex + 1;
-      const next = state.question.questions[questionIndex]!;
-      return {
-        ...state,
-        question: {
-          ...state.question,
-          questionIndex,
-          answers: [...state.question.answers, action.answer],
-          selectedOptionIds: [],
-          textDraft: '',
-          selectedIndex: Math.max(0, next.options.findIndex(option => option.recommended)),
         },
       };
     }

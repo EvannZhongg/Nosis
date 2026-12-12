@@ -22,7 +22,7 @@ HELP = (
     "先用 /workspaces 选择工作区，再用 /new 新建或 /sessions 恢复会话。\n"
     "/status 查看状态 · /cancel 取消提问或停止执行 · /takeover 接管当前会话\n"
     "支持发送图片、文件和图文消息；执行期间文字可作为补充指令，附件请在任务结束后发送。\n"
-    "提问期间可选择选项并补充文字，在卡片中确认或取消整批。"
+    "提问期间可选择选项并补充文字，在卡片中确认或取消当前题。"
 )
 COMMANDS = [
     ("/workspaces", "选择工作区"),
@@ -193,8 +193,7 @@ class MobileController:
             draft = c.question_drafts.get(message["request_id"])
             current = (
                 draft is not None
-                and question["questions"][len(draft["answers"])]["id"]
-                == message["question_id"]
+                and question["questions"][0]["id"] == message["question_id"]
             )
         if runtime is None or runtime.done or c.session_id != control["session_id"] or not current:
             self.bindings.mark(record, "completed")
@@ -409,7 +408,7 @@ class MobileController:
         question = runtime.state["question"]
         if question is not None:
             draft = c.question_drafts[question["request_id"]]
-            item = question["questions"][len(draft["answers"])]
+            item = question["questions"][0]
             if not item["allow_free_text"]:
                 raise ValueError("请点击当前提问卡片中的选项。")
             await self._edit_question_text(c, question, text)
@@ -532,7 +531,7 @@ class MobileController:
                 raise ValueError("该请求已结束，请查看当前状态。")
             if kind == "question":
                 draft = c.question_drafts[request["request_id"]]
-                item = request["questions"][len(draft["answers"])]
+                item = request["questions"][0]
                 if action["question_id"] != item["id"]:
                     raise ValueError("该问题已回答，请使用当前卡片。")
                 operation = action["operation"]
@@ -645,7 +644,7 @@ class MobileController:
         if request_id in c.interactions:
             return
         if request["type"] == "user_question":
-            c.question_drafts[request_id] = {"answers": [], "selected": [], "text": ""}
+            c.question_drafts[request_id] = {"selected": [], "text": ""}
             await self._render_question(c, request)
             return
         actions = [
@@ -665,8 +664,7 @@ class MobileController:
     async def _render_question(self, c: Conversation, request: dict) -> None:
         request_id = request["request_id"]
         draft = c.question_drafts[request_id]
-        index = len(draft["answers"])
-        item = request["questions"][index]
+        item = request["questions"][0]
         actions = []
         for option in item["options"]:
             label = option["label"]
@@ -679,7 +677,7 @@ class MobileController:
         actions.append({"label": "确认本题", "operation": "confirm"})
         if draft["text"]:
             actions.append({"label": "清除文字", "operation": "clear_text"})
-        actions.append({"label": "取消本批问题", "operation": "cancel"})
+        actions.append({"label": "取消本题", "operation": "cancel"})
         actions = [
             {
                 "kind": "question",
@@ -702,7 +700,7 @@ class MobileController:
         text += "\n点击确认本题继续。"
         c.interactions[request_id] = await self._show(
             c,
-            f"请做选择（{index + 1}/{len(request['questions'])}）",
+            "请做选择",
             text,
             actions,
             message_id=c.interactions.get(request_id),
@@ -712,7 +710,7 @@ class MobileController:
         self, c: Conversation, request: dict, text: str
     ) -> None:
         draft = c.question_drafts[request["request_id"]]
-        item = request["questions"][len(draft["answers"])]
+        item = request["questions"][0]
         if c.inbound:
             self.bindings.prepare_control(
                 c.inbound,
@@ -732,24 +730,16 @@ class MobileController:
     async def _answer_question(
         self, c: Conversation, request: dict, answer: dict
     ) -> None:
-        draft = c.question_drafts[request["request_id"]]
-        answers = [*draft["answers"], answer]
-        if len(answers) == len(request["questions"]):
-            self._send_control(
-                c,
-                c.runtime,
-                {
-                    "type": "user_question_response",
-                    "request_id": request["request_id"],
-                    "answers": answers,
-                },
-            )
-            await self._resolve(c, request["request_id"], "回答已提交。")
-        else:
-            draft["answers"] = answers
-            draft["selected"] = []
-            draft["text"] = ""
-            await self._render_question(c, request)
+        self._send_control(
+            c,
+            c.runtime,
+            {
+                "type": "user_question_response",
+                "request_id": request["request_id"],
+                "answers": [answer],
+            },
+        )
+        await self._resolve(c, request["request_id"], "回答已提交。")
 
     async def _cancel_question(self, c: Conversation, request: dict) -> None:
         self._send_control(
@@ -760,7 +750,7 @@ class MobileController:
                 "request_id": request["request_id"],
             },
         )
-        await self._resolve(c, request["request_id"], "已取消本批问题。")
+        await self._resolve(c, request["request_id"], "已取消本题。")
 
     async def _resolve(self, c: Conversation, request_id: str, text: str) -> None:
         c.question_drafts.pop(request_id, None)

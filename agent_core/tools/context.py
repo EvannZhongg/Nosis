@@ -26,14 +26,16 @@ if TYPE_CHECKING:
 
 
 class AskUserCallback(Protocol):
+
     def __call__(
         self,
         questions: list[dict[str, JSONValue]],
         *,
         context: "ToolExecutionContext",
         on_answer: Callable[[JSONValue], None],
+        on_cancel: Callable[[str], None],
     ) -> None:
-        """Queue a question batch and deliver its answers through the callback."""
+        """Queue the group and deliver individual answers or cancellations through the callback."""
         ...
 
 

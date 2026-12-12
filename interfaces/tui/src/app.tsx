@@ -57,7 +57,7 @@ export function App(props: AppProps): React.ReactElement {
   const [state, dispatch] = useReducer(reducer, initialState);
   const [draft, setDraft] = useState('');
   const questionDraft = state.question?.textDraft ?? '';
-  const currentQuestion = state.question?.questions[state.question.questionIndex];
+  const currentQuestion = state.question?.question;
   const [permissionChoice, setPermissionChoice] = useState<PermissionPreset | null>(null);
   const [selection, setSelection] = useState<SessionSelection>(() => ({ workspace: props.workspace, sessionId: null, channelId: randomUUID() }));
   const [settingsMode, setSettingsMode] = useState<'model' | 'provider' | null>(null);
@@ -191,12 +191,8 @@ export function App(props: AppProps): React.ReactElement {
     text = text.trim();
     if (!option_ids.length && !text) return;
     const response = { question_id: currentQuestion.id, option_ids, ...(text ? { text } : {}) };
-    if (state.question.questionIndex + 1 < state.question.questions.length) {
-      dispatch({ type: 'question_next', answer: response });
-      return;
-    }
     send({ type: 'user_question_response', request_id: state.question.requestId,
-      answers: [...state.question.answers, response] });
+      answers: [response] });
     dispatch({ type: 'question_resolved' });
   };
 

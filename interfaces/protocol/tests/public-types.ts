@@ -24,7 +24,7 @@ function inspect(message: Incoming): void {
   void message.resume_after;
   if (message.type === 'assistant_delta') console.log(message.text);
   if (message.type === 'session_ready') {
-    const major: 7 = message.protocol_version;
+    const major: 8 = message.protocol_version;
     console.log(major);
   }
 }

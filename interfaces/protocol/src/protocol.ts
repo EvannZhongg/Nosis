@@ -1,6 +1,6 @@
-// Public stdio Bridge protocol, major 7. Keep Python senders and the reference in sync.
+// Public stdio Bridge protocol, major 8. Keep Python senders and the reference in sync.
 
-export const PROTOCOL_VERSION = 7;
+export const PROTOCOL_VERSION = 8;
 
 export type JSONValue =
   | string
@@ -161,12 +161,13 @@ export type UserQuestionAnswer = { question_id: string } & (
 );
 
 export type UserQuestion = {
-  /** Current batch in the Bridge interaction FIFO; submit all answers together. */
+  /** Current question in the Bridge interaction FIFO; answer or cancel it independently. */
   type: 'user_question';
   job_id?: string | null;
   session_id?: string;
   turn_id: string | null;
   request_id: string;
+  /** Contains the single question owned by this request and Job. */
   questions: UserQuestionItem[];
 };
 
@@ -237,7 +238,7 @@ export type Incoming = (
   | RuntimeState
   | {
       type: 'session_ready';
-      protocol_version: 7;
+      protocol_version: 8;
       session_id: string;
       workspace: string;
       provider: string;
