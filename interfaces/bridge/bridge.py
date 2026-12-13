@@ -10,6 +10,7 @@ from threading import RLock
 from typing import Callable, TYPE_CHECKING
 
 from agent_core import AgentCancelled as Cancelled, AgentEvent, PermissionPreset, ToolExecutionContext, SessionInUseError, message_to_dict, runtime_error_info
+from agent_core.session import TurnSource
 from agent_core.user_questions import validate_answer
 from agent_core.usage import cache_usage_to_dict, usage_to_dict
 from agent_core.tools.base import JSONValue
@@ -37,6 +38,7 @@ from .protocol import (
     session_title_updated_message,
     settings_snapshot_message,
     settings_update_failed_message,
+    job_result_turn_started_message,
     scheduled_turn_started_message,
     user_turn_received_message,
 )
@@ -630,10 +632,13 @@ class Bridge:
             attachments=lambda: parse_attachments(message.get("attachments"), self.host.sessions.workspace),
         )
 
-    def _on_turn_start(self, turn_id: str, text: str, source: str) -> None:
+    def _on_turn_start(self, turn_id: str, text: str | None, source: TurnSource) -> None:
         self._checkpoint_turn = turn_id
         if source == "scheduled":
+            assert text is not None
             self.emit(**scheduled_turn_started_message(turn_id, text))
+        elif source == "job_result":
+            self.emit(**job_result_turn_started_message(turn_id))
 
     def _on_turn_finish(self, turn_id: str, result: TurnResult) -> None:
         with self._event_lock:

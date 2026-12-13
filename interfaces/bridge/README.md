@@ -35,7 +35,9 @@ Journal 写入权被占用、工作区或配置无效、文件系统错误导致
 
 Provider、MCP、Tool 和 Agent 由 Runtime 在首个交互或定时 Turn 到来时延迟初始化。
 
-每个 Session 由一个 RuntimeHost 持有，交互和定时 Turn 在该 Runtime 排队。Scheduler 先打开的 Session 可以附着，并复用它已经装配的执行面。不同 Session 并发执行。通道绑定单个 Session，切换时使用目标 Session 的通道。
+每个 Session 由一个 RuntimeHost 持有，用户输入、定时任务和异步结果共用该 Runtime 的工作队列。Scheduler 先打开的 Session 可以附着，并复用它已经装配的执行面。不同 Session 并发执行。通道绑定单个 Session，切换时使用目标 Session 的通道。
+
+空闲时后台结果或单题答案到达，Runtime 自动启动结果 Turn。Bridge 发送 `job_result_turn_started` 和新的 `turn_id`，后续沿用运行快照、事件和终态检查点。客户端无需发送 `user_turn` 或追加用户消息。原有 `job_status` 和提问事件继续携带 Job 的来源 Turn ID。
 
 GUI、TUI 和 SDK 都使用这一常驻服务端。TUI 为访问过的会话保留独立通道，切回时发送 `session_snapshot`，由 Bridge 返回该 Runtime 的 ready/snapshot 对，不释放 Agent、Jobs、Journal 或 MCP。SDK 的发送与取消接口必须显式携带通道 ID。
 

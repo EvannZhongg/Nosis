@@ -6,13 +6,13 @@ Run with Python 3.11+ on Windows, macOS, or Linux after stopping Nosis:
 
 Missing historical cache counts remain unknown (null), not cache misses (0).
 Pending ask_user answers become individual job results.
+Turn origins are recovered from scheduled runs and nested subagent journals.
 """
 
 import argparse
 import io
 import json
 import os
-import tempfile
 import sys
 from pathlib import Path
 from uuid import uuid4
@@ -20,8 +20,11 @@ from uuid import uuid4
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 from agent_core.atomic import atomic_write_text
+from agent_core.scheduler import SchedulerService
 from agent_core.session import message_from_dict
-from agent_core.session_store import _write_session_metadata
+from agent_core.session_store import (
+    JsonlSessionStore, SessionInUseError, _open_journal_file, _write_session_metadata,
+)
 from agent_core.session_title import initial_session_title
 from agent_core.user_questions import validate_questions
 
@@ -69,9 +72,11 @@ def migrate_question_result(output: dict, questions: list[dict] | None) -> dict:
     return {"questions": questions, "answers": [result]}
 
 
-def migrate_journal(path: Path) -> bool:
-    original = path.read_bytes()
-    lines = io.StringIO(original.decode("utf-8")).readlines()
+def migrate_journal(
+    path: Path, scheduled_turns: set[tuple[str, str]], *, is_subagent: bool,
+) -> bool:
+    original = path.read_bytes().decode("utf-8")
+    lines = io.StringIO(original)
     migrated: list[str] = []
     changed = False
     questions_by_call: dict[str, list[dict]] = {}
@@ -94,7 +99,20 @@ def migrate_journal(path: Path) -> bool:
 
         payload = event["payload"]
         event_type = event.get("event_type")
-        before = json.dumps(event, ensure_ascii=False)
+        line_changed = False
+        if event_type == "turn_started":
+            if "source" not in payload:
+                if is_subagent:
+                    payload["source"] = "delegation"
+                elif (path.stem, event["turn_id"]) in scheduled_turns:
+                    payload["source"] = "scheduled"
+                else:
+                    payload["source"] = "user"
+                line_changed = True
+            if "interactive" not in payload:
+                payload["interactive"] = payload["source"] != "scheduled"
+                line_changed = True
+
         if event_type == "model_completed":
             usage = payload["usage"]
             if usage is not None:
@@ -105,10 +123,13 @@ def migrate_journal(path: Path) -> bool:
                 for field in ("cache_read_tokens", "cache_write_tokens"):
                     if field not in usage:
                         usage[field] = None
+                        line_changed = True
 
         if event_type == "tool_started" and payload.get("name") == "ask_user":
-            payload["arguments"] = migrate_question_arguments(payload["arguments"])
-            arguments = payload["arguments"]
+            arguments = migrate_question_arguments(payload["arguments"])
+            if arguments != payload["arguments"]:
+                payload["arguments"] = arguments
+                line_changed = True
             if isinstance(arguments, dict) and "questions" in arguments:
                 questions_by_call[event["tool_call_id"]] = arguments["questions"]
 
@@ -121,7 +142,10 @@ def migrate_journal(path: Path) -> bool:
             message = payload["message"]
             for call in message.get("tool_calls", []):
                 if call["name"] == "ask_user":
-                    call["arguments"] = migrate_question_arguments(call["arguments"])
+                    arguments = migrate_question_arguments(call["arguments"])
+                    if arguments != call["arguments"]:
+                        call["arguments"] = arguments
+                        line_changed = True
                     if (
                         isinstance(call["arguments"], dict)
                         and "questions" in call["arguments"]
@@ -139,6 +163,7 @@ def migrate_journal(path: Path) -> bool:
                         if migrated_output != output:
                             result["output"] = migrated_output
                             message["content"] = json.dumps(result, ensure_ascii=False)
+                            line_changed = True
 
         if (
             event_type == "job_completed"
@@ -147,6 +172,7 @@ def migrate_journal(path: Path) -> bool:
         ):
             job_id = payload["job_id"]
             result = json.loads(payload.pop("result_content"))
+            line_changed = True
             if job_id not in incremental_jobs:
                 output = result["output"] if result.get("ok") is True else result
                 batch = migrate_question_result(output, questions_by_job.get(job_id))
@@ -163,7 +189,7 @@ def migrate_journal(path: Path) -> bool:
                         "total": len(answers),
                     }
 
-        if json.dumps(event, ensure_ascii=False) != before:
+        if line_changed:
             ending = (
                 "\r\n" if line.endswith("\r\n") else "\n" if line.endswith("\n") else ""
             )
@@ -202,25 +228,8 @@ def migrate_journal(path: Path) -> bool:
     # Reruns overwrite the backup: a journal migrated by an older revision of
     # this script can still need changes, and the file on disk is the only
     # remaining pre-migration copy at that point.
-    with backup.open("wb") as file:
-        file.write(original)
-        file.flush()
-        os.fsync(file.fileno())
-
-    temporary: Path | None = None
-    try:
-        with tempfile.NamedTemporaryFile(
-            dir=path.parent, prefix=path.name + ".", delete=False
-        ) as file:
-            temporary = Path(file.name)
-            file.write("".join(migrated).encode("utf-8"))
-            file.flush()
-            os.fsync(file.fileno())
-        os.chmod(temporary, path.stat().st_mode)
-        os.replace(temporary, path)
-    finally:
-        if temporary is not None:
-            temporary.unlink(missing_ok=True)
+    atomic_write_text(backup, original)
+    atomic_write_text(path, "".join(migrated), mode=path.stat().st_mode)
     return True
 
 
@@ -271,23 +280,42 @@ def main() -> None:
         help="Session root (default: ~/.nosis/sessions)",
     )
     args = parser.parse_args()
-    root = args.sessions_dir.expanduser()
+    root = args.sessions_dir.expanduser().resolve()
     if not root.is_dir():
         parser.error(f"Session directory does not exist: {root}")
 
+    scheduled_turns = {
+        (run.session_id, run.turn_id)
+        for run in SchedulerService(root.parent / "schedule.jsonl").runs
+    }
     migrated = 0
     skipped = 0
     metadata_updated = 0
+    stores = {root: JsonlSessionStore(root)}
     for path in sorted(root.rglob("*.jsonl")):
         if path.stem != path.parent.name:
             continue
-        if migrate_journal(path):
-            print(f"Migrated: {path}")
-            migrated += 1
-        else:
-            skipped += 1
-        if migrate_metadata(path):
-            metadata_updated += 1
+        parent = path.parent.parent
+        is_subagent = parent.name == "subagents"
+        store_root = parent if is_subagent else root
+        if store_root not in stores:
+            stores[store_root] = JsonlSessionStore(store_root, group_by_workspace=False)
+        with stores[store_root]._locked_session(path.stem):
+            # Keep the Session lock across the writer check and atomic replacement.
+            if os.name == "nt":
+                try:
+                    with _open_journal_file(path):
+                        pass
+                except SessionInUseError:
+                    print(f"Skipped active Session: {path}")
+                    continue
+            if migrate_journal(path, scheduled_turns, is_subagent=is_subagent):
+                print(f"Migrated: {path}")
+                migrated += 1
+            else:
+                skipped += 1
+            if migrate_metadata(path):
+                metadata_updated += 1
     print(
         f"Migrated {migrated} Session journal(s), skipped {skipped} already up to date."
     )

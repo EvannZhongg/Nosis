@@ -213,7 +213,9 @@ Responses 工具参数从 `response.completed` 的完整 output 读取，推理�
 
 `JobContext.publish_result` 按结果 ID 写入 `job_result_available`，在 Job 运行期间提供持久化的增量结果。Agent 在既有安全点逐条投递为 `question_response` 用户输入锚点，并在同一个 `message_appended` 事件中记录交付的结果 ID。重复安全点与 Journal 回放不会再次交付；发布结果后 `job_control.wait` 可返回运行中的 Job，让 Agent 消费当前题答案后继续工作。
 
-全部题目处理后 Job 完成，`job_completed` 只记录完成状态与 `answered`、`cancelled`、`total` 汇总。每题的回答或取消记录由对应的 `job_result_available` 独立交付。Turn 结束或取消不撤销后台问题；空闲时到达的答案留待下一个 Turn，不自动调用模型。重启前未完成 Job 恢复为 interrupted，但已经持久化的单题结果仍可独立交付。
+全部题目处理后 Job 完成，`job_completed` 只记录完成状态与 `answered`、`cancelled`、`total` 汇总。Turn 结束或取消不撤销后台问题。每题回答或跳过都会在 `job_result_available` 写入成功后通知 Runtime，整组完成不会重复通知。重启前未完成的 Job 恢复为 interrupted，已经持久化的单题结果仍可独立交付。
+
+普通后台 Job 的终态结果与逐题答案使用同一通知机制。工作线程只发布结果，Agent 在安全点消费。`Agent.run(None, input_source="job_result")` 要求 Session 有待消费结果，跳过 `InputSubmitted` 和普通用户消息写入，首轮模型请求前沿用相同的结果交付逻辑。`turn_started` 记录本轮来源 `source` 和交互能力 `interactive`。
 
 Runtime 注入的 `AskUserCallback` 注册整组问题及逐题 `on_answer` / `on_cancel` 回调后立即返回。Job 的取消信号仅撤下未处理交互，不会把整组取消伪装成逐题回答。Jobs 或交互不可用时隐藏整个工具。
 

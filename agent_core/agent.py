@@ -10,7 +10,7 @@ from .llm import (
     LLMProvider,
     with_generation_limit,
 )
-from .session import Session
+from .session import Session, TurnSource
 from .content import AttachmentPart
 from .errors import ProviderError, ProviderProtocolError, runtime_error_info
 from .tool_result import ToolResultNormalizer
@@ -201,15 +201,23 @@ class Agent:
 
     def run(
         self,
-        user_input: str,
+        user_input: str | None,
         on_event: Callable[[AgentEvent], None] | None = None,
         attachments: tuple[AttachmentPart, ...] = (),
         turn_id: str | None = None,
         turn_control: TurnControl | None = None,
-        input_source: str = "user",
+        input_source: TurnSource = "user",
     ) -> AgentRunResult:
-        if self._execution_context.jobs is not None:
-            self._execution_context.jobs.ensure_available()
+        jobs = self._execution_context.jobs
+        if jobs is not None:
+            jobs.ensure_available()
+        if input_source == "job_result":
+            if user_input is not None or attachments:
+                raise ValueError("a result turn cannot include user input")
+            if jobs is None or not self._session.pending_job_results():
+                raise ValueError("a result turn requires pending job results")
+        elif user_input is None:
+            raise ValueError("a text turn requires input")
         try:
             result = self._run(
                 user_input,
@@ -241,14 +249,17 @@ class Agent:
 
     def _run(
         self,
-        user_input: str,
+        user_input: str | None,
         on_event: Callable[[AgentEvent], None] | None = None,
         attachments: tuple[AttachmentPart, ...] = (),
         turn_id: str | None = None,
         turn_control: TurnControl | None = None,
-        input_source: str = "user",
+        input_source: TurnSource = "user",
     ) -> AgentRunResult:
-        turn_id = self._session.begin_turn(turn_id)
+        turn_id = self._session.begin_turn(
+            turn_id, source=input_source,
+            interactive=turn_control is None or turn_control.interactive,
+        )
         model_call_index = 0
         stop_continuations = 0
         empty_response_retries = 0
@@ -282,20 +293,20 @@ class Agent:
             if self._execution_context.jobs is not None:
                 self._execution_context.jobs.ensure_available()
 
-        request_timestamp_utc = self._now().astimezone(timezone.utc)
-
         def on_compression_call(_call: AuxiliaryModelCall) -> None:
             if on_event is not None:
                 on_event(CompressionCompletedEvent(self._session.cache_usage))
 
-        input_feedback = check_input(user_input, input_source)
-        self._session.add_item(
-            "user",
-            user_input,
-            timestamp_utc=request_timestamp_utc,
-            attachments=attachments,
-        )
-        append_hook_feedback(self._session, input_feedback)
+        if user_input is not None:
+            request_timestamp_utc = self._now().astimezone(timezone.utc)
+            input_feedback = check_input(user_input, input_source)
+            self._session.add_item(
+                "user",
+                user_input,
+                timestamp_utc=request_timestamp_utc,
+                attachments=attachments,
+            )
+            append_hook_feedback(self._session, input_feedback)
         while True:
             check_execution()
             continuation.apply_jobs()

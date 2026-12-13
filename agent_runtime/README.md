@@ -27,10 +27,10 @@ RuntimeHost
 ├── SessionRuntimeController   Session、Workspace、Provider、权限与计划
 ├── ExecutionPlaneManager     Agent、Tool、MCP 连接、Memory、Job 等原子装配
 ├── TurnRunner                Turn、steer、cancel 与结束结果
-└── 工作队列                   按顺序接收交互和定时 Turn
+└── 工作队列                   串行处理用户输入、定时任务和结果通知
 ```
 
-交互式 Bridge 和 Scheduler 向同一 Session Runtime 提交 Turn。空闲时立即执行，忙碌时按接收顺序排队。不同 Session 独立执行。
+用户输入、定时任务和异步结果共用同一 Session Runtime 的串行队列。不同 Session 独立执行。
 
 `RuntimeServices` 持有一个进程内共享的 EnvironmentReloader、SettingsStore 和
 SchedulerService。每个打开的 Session 由一个 RuntimeHost 持有。RuntimeServices 也按 Session 查找其权限控制器，供定时任务在另一会话中更新权限。
@@ -110,7 +110,11 @@ stdio 的相对 cwd 基于 Workspace 解析，未配置时使用当前 Workspace
 
 切换 Session 时先准备目标会话并取得 Journal 写入权，再由 `RuntimeHost` 释放原执行面的会话资源并提交新绑定。目标准备失败不会释放原会话的 Journal、权限、计划或执行状态；重新选择当前 Session 则复用已持有的 Journal 写者。
 
-Workspace 与 Session 元数据的首次登记由 Core 持久化层负责，已有记录的 `updated` 刷新由 Runtime 决定：成功打开或重新选择 Session、切换 Workspace 时刷新一次；交互与定时 Turn 在开始和结束时各刷新一次，包含失败和取消。中间 Journal 事件与权限、Provider 写入不单独刷新使用时间。
+Workspace 与 Session 元数据的首次登记由 Core 持久化层负责。成功打开或重新选择 Session、切换 Workspace 时，Runtime 刷新一次 `updated`。每个 Turn 在开始和结束时各刷新一次，包含失败和取消。中间 Journal 事件与权限、Provider 写入不单独刷新使用时间。
+
+后台 Job 发布可消费结果时，`RuntimeHost` 在该 Session 的队列中安排一次检查。每个 `ask_user` 答案或单题取消都触发通知，无需等整组完成。队列合并同时待处理的通知，出队时重新检查绑定和待消费结果。活动 Turn 已消费的结果不会启动新 Turn，最后一个安全点之后到达的结果会以新 `turn_id` 启动 `job_result` Turn。排队期间通道保持忙碌，停止后不再唤醒。
+
+结果 Turn 继承来源 Turn 的交互限制。合并消费的结果中只要有无人值守来源，整轮就按无人值守执行。关闭或重建执行面所引起的批量取消只持久化结果。打开已有 Session 不主动调用模型，历史待消费结果在下一次执行时交付。
 
 `TurnRunner` 保证一个 Host 同时只有一个活动 Turn，并统一处理：
 

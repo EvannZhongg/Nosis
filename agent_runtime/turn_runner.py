@@ -7,6 +7,7 @@ from typing import Callable, Literal
 
 from agent_core import AgentCancelled, AttachmentPart, TokenUsage, TurnControl, runtime_error_info
 from agent_core.errors import RuntimeErrorInfo
+from agent_core.session import TurnSource
 
 from .callbacks import RuntimeCallbacks
 from .execution_plane import ExecutionPlane
@@ -71,12 +72,13 @@ class TurnRunner:
     def run_turn(
         self,
         turn_id: str,
-        text: str,
+        text: str | None,
         ensure_plane: Callable[[], ExecutionPlane],
         attachments: Callable[[], tuple[AttachmentPart, ...]],
-        input_source: str = "user",
+        input_source: TurnSource = "user",
+        interactive: bool = True,
     ) -> TurnResult:
-        control = TurnControl(interactive=input_source != "scheduled")
+        control = TurnControl(interactive=interactive)
         with self._lock:
             if self.turn_id is not None:
                 raise RuntimeError("a turn is already running")

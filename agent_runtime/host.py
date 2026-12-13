@@ -7,15 +7,17 @@ from pathlib import Path
 from queue import Queue
 from threading import Lock
 from typing import Callable
+from uuid import uuid4
 
 from agent_core import (
     AgentEvent, AttachmentPart, CompositeToolPolicy, ContextWindowEvent,
-    McpApprovalPolicy,
+    JobManager, McpApprovalPolicy,
     PermissionPreset, SchedulerService, SessionInUseError, ShellApprovalPolicy,
     ComputerApprovalPolicy, Workspace,
     FileWriteApprovalPolicy,
     UnitCompletedEvent,
 )
+from agent_core.session import TurnSource
 
 from .callbacks import RuntimeCallbacks
 from .config import load_model_options
@@ -64,11 +66,13 @@ class RuntimeHost:
                     ),
                 ),
             ),
+            on_result_available=self._wake_for_results,
         )
         self.turns = TurnRunner(runtime_callbacks)
         self._work: Queue[Callable[[], None] | None] = Queue()
         self._work_lock = Lock()
         self._scheduled: set[Future[None]] = set()
+        self._result_wakeup: JobManager | None = None
 
     def serve(self) -> None:
         while (work := self._work.get()) is not None:
@@ -78,6 +82,32 @@ class RuntimeHost:
         with self._work_lock:
             if not self.turns.stopped:
                 self._work.put(work)
+
+    def _wake_for_results(self, jobs: JobManager) -> None:
+        # Always queue, even during a Turn: its final safe point may have passed.
+        with self._work_lock:
+            if self.turns.stopped or self._result_wakeup is jobs:
+                return
+            self._result_wakeup = jobs
+            self._work.put(partial(self._run_pending_results, jobs))
+
+    def _run_pending_results(self, jobs: JobManager) -> None:
+        with self._work_lock:
+            if self._result_wakeup is not jobs:
+                return
+            self._result_wakeup = None
+            if self.turns.stopped or self.sessions.jobs is not jobs:
+                return
+            session = self.sessions.session
+            pending = session.pending_job_results()
+            if not pending:
+                return
+            turn_id = str(uuid4())
+            self.turns.enqueue(turn_id)
+        self.run_turn(
+            turn_id, None, input_source="job_result",
+            interactive=all(session.turns[job.origin_turn_id].interactive for job in pending),
+        )
 
     def submit_scheduled(self, turn: ScheduledTurn) -> None:
         with self._work_lock:
@@ -96,10 +126,14 @@ class RuntimeHost:
 
     @property
     def busy(self) -> bool:
+        # Job callbacks hold the manager lock while enqueueing a wakeup.
+        jobs = self.sessions.jobs
+        if jobs is not None and jobs.busy:
+            return True
         with self._work_lock:
             return (
                 bool(self._scheduled) or self.turns.busy
-                or (self.sessions.jobs is not None and self.sessions.jobs.busy)
+                or self._result_wakeup is not None
             )
 
     def stop(self) -> None:
@@ -190,22 +224,25 @@ class RuntimeHost:
         self.callbacks.on_event(event, turn_id)
 
     def run_turn(
-        self, turn_id: str, text: str, *,
+        self, turn_id: str, text: str | None, *,
         attachments: Callable[[], tuple[AttachmentPart, ...]] = lambda: (),
-        input_source: str = "user",
+        input_source: TurnSource = "user",
+        interactive: bool = True,
     ) -> TurnResult:
+        scheduled = input_source == "scheduled"
+        interactive = interactive and not scheduled
         self.sessions.record_activity()
         try:
             self.callbacks.on_turn_start(turn_id, text, input_source)
             result = self.turns.run_turn(
                 turn_id, text,
                 lambda: self.planes.ensure(self.sessions, cancellation=self.turns.control),
-                attachments, input_source,
+                attachments, input_source, interactive=interactive,
             )
-            if input_source == "scheduled" and result.startup_failed:
+            if scheduled and result.startup_failed:
                 session = self.sessions.session
                 if session is not None and turn_id not in session.turns:
-                    session.begin_turn(turn_id)
+                    session.begin_turn(turn_id, source=input_source, interactive=interactive)
                     session.add_item("user", text)
                     session.finish_turn("failed", turn_id, error=result.error)
         finally:

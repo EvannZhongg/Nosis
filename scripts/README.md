@@ -5,7 +5,7 @@
 | 脚本 | 用途 |
 | --- | --- |
 | `install.py` | 按锁文件创建项目环境并注册全局命令 |
-| `migrate_sessions.py` | 迁移历史缓存用量、ask_user 问答结构及 Session 元数据 |
+| `migrate_sessions.py` | 迁移 Turn 来源与交互模式、历史缓存用量、ask_user 问答结构及 Session 元数据 |
 | `backfill_metadata.py` | 统一补全 Workspace 与 Session 元数据 |
 | `benchmark_bridge_startup.py` | 手动基准：对比每会话独立进程与常驻 Bridge 的模型调用开销 |
 
@@ -43,7 +43,7 @@ python scripts/backfill_metadata.py --sessions-dir /path/to/sessions
 
 ## migrate_sessions.py
 
-Session Journal 是 append-only 的 JSONL 记录。历史日志可能缺少 Job 的 `details`、`elapsed_seconds`、`result_summary`、`progress`，或模型用量的 `cache_read_tokens`、`cache_write_tokens`。当前 Runtime 按新格式直接读取，缺少字段的旧日志必须先迁移。升级后、首次启动 Nosis 之前执行（需要 Python >= 3.11）：
+Session Journal 是 append-only 的 JSONL 记录。当前 Runtime 直接读取 `turn_started` 的 `source`、`interactive` 和模型用量的缓存字段。缺少这些字段的旧日志必须先迁移。升级后、首次启动 Nosis 之前执行（需要 Python >= 3.11）：
 
 ```bash
 # 先完全退出 Nosis（TUI、GUI 与 Bridge），再执行
@@ -55,6 +55,8 @@ python scripts/migrate_sessions.py --sessions-dir /path/to/sessions
 
 - 逐行校验 JSON；遇到非法事件立即中止，出错日志不改写。
 - 只处理会话自身的日志（文件名与所在目录同名），Artifact 等其它 `.jsonl` 不受影响。
+- 按 Session 加锁。Windows 下跳过仍由 Runtime 持有写入权的 Journal，并打印对应路径。
+- 为 `turn_started` 补齐缺失字段。嵌套在 `subagents` 下的会话使用 `delegation`。主会话按 `session_id` 和 `turn_id` 匹配会话根目录同级的 `schedule.jsonl` 运行记录，匹配到的 Turn 使用 `scheduled`，其余使用 `user`。缺失的 `interactive` 对定时 Turn 填 `false`，其他填 `true`。已有字段保留。迁移离线副本时请同时复制调度日志。
 - 为 `model_completed.usage` 补充缺失的缓存读写字段，值为 `null`；已有数值（含 `0`）和 `usage: null` 保持不变。历史缓存命中量无法从总 token 数还原，不纳入会话命中率的分子和分母。
 - 将 `ask_user` 的历史单题参数改为 `questions` 数组，单题固定使用 `id: "q1"`、`multiple: false`，补齐 `allow_free_text`，移除旧的 `background` 参数。同步更新助手消息中的 Tool Call 和 `tool_started` 事件；无效参数原文和失败结果保留。
 - 将同步工具结果与后台 Job 的旧单题答案改为 `questions` / `answers`，选项答案保存为 `options: [{id, label}]`，文字答案保留原文。同步工具结果仍使用工具系统的 `ok/output` 包装。

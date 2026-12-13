@@ -55,11 +55,16 @@ class ModelPeer(BaseHTTPRequestHandler):
             self.server.entered.set()
             self.server.release.wait(15)
         tool_result = next((message for message in reversed(messages) if message["role"] == "tool"), None)
-        if text in {"approval", "read-workspace"} and tool_result is None:
-            name, arguments = (
-                ("read_file", {"path": "marker.txt"}) if text == "read-workspace"
-                else ("shell", {"command": "echo should-not-execute"})
-            )
+        if text in {"approval", "read-workspace", "questions"} and tool_result is None:
+            if text == "questions":
+                name, arguments = "ask_user", {"questions": [
+                    {"id": q, "question": q, "options": [{"id": "yes", "label": "Yes"}]}
+                    for q in ("first", "second", "third")
+                ]}
+            elif text == "read-workspace":
+                name, arguments = "read_file", {"path": "marker.txt"}
+            else:
+                name, arguments = "shell", {"command": "echo should-not-execute"}
             delta = {"tool_calls": [{"index": 0, "id": "call", "type": "function", "function": {
                 "name": name, "arguments": json.dumps(arguments),
             }}]}
@@ -137,7 +142,7 @@ class MultiplexBridgeTest(unittest.IsolatedAsyncioTestCase):
         channel = self.bridge.open_channel(session_id)
         channel.send({**self.opening, "session_id": session_id})
         ready, _ = await self.until(channel, "session_ready")
-        self.assertEqual(ready["protocol_version"], 9)
+        self.assertEqual(ready["protocol_version"], 10)
         await self.until(channel, "runtime_state")
         return channel
 
@@ -159,6 +164,42 @@ class MultiplexBridgeTest(unittest.IsolatedAsyncioTestCase):
                     if run.schedule_id == schedule.schedule_id and run.status == status:
                         return run
                 await asyncio.sleep(0.025)
+
+    async def test_each_idle_question_outcome_starts_a_turn_before_group_completion(self):
+        channel = await self.open("questions")
+        channel.send({"type": "user_turn", "turn_id": "original", "text": "questions"})
+        done, _ = await self.until(channel, "turn_completed")
+        turn_ids = ["original"]
+        job_id = done["runtime"]["question"]["job_id"]
+        for index, question_id in enumerate(("first", "second", "third")):
+            request = done["runtime"]["question"]
+            self.assertEqual(request["job_id"], job_id)
+            self.assertEqual(request["turn_id"], "original")
+            self.assertEqual(request["question"]["id"], question_id)
+            self.assertEqual(done["runtime"]["jobs"][0]["status"], "running")
+            response = {"type": "user_question_cancel", "request_id": request["request_id"]}
+            if index != 1:
+                response.update(type="user_question_response", answer={
+                    "question_id": question_id, "option_ids": ["yes"],
+                })
+            channel.send(response)
+            channel.send(response)
+            done, events = await self.until(channel, "turn_completed")
+            starts = [e for e in events if e["type"] == "job_result_turn_started"]
+            self.assertEqual([e["turn_id"] for e in starts], [done["turn_id"]])
+            self.assertNotIn("text", starts[0])
+            self.assertFalse(any(e["type"] == "user_turn_received" for e in events))
+            self.assertNotIn(done["turn_id"], turn_ids)
+            turn_ids.append(done["turn_id"])
+            self.assertEqual(len(self.http.requests), 3 + index)
+            self.assertIn(f"Question [{question_id}]", self.http.requests[-1][0])
+        self.assertIsNone(done["runtime"]["question"])
+        self.assertEqual(done["runtime"]["jobs"], [])
+        session = JsonlSessionStore(self.root / "sessions").load("questions")
+        self.assertTrue(session.jobs[job_id].delivered)
+        self.assertEqual(list(session.turns), turn_ids)
+        self.assertEqual([a.turn_id for a in session.user_anchors], turn_ids)
+        self.assertEqual([a.source for a in session.user_anchors], ["user_input"] + ["question_response"] * 3)
 
     async def test_due_schedule_reuses_the_idle_interactive_session(self):
         channel = await self.open("shared")

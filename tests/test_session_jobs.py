@@ -269,7 +269,9 @@ class SessionJobRuntimeTest(BridgeTestCase):
         self.assertIsNone(self.bridge._approval)
         self.bridge.host.turns.turn_id = None
         self.bridge.host.turns.control = None
-        self.assertFalse(self.bridge.host.busy)
+        # The completed result wakes a queued Turn that will consume it.
+        self.assertTrue(self.bridge.host.busy)
+        self.assertEqual([job.job_id for job in self.session.pending_job_results()], [handle.job_id])
 
     def test_background_interaction_preserves_runtime_phase(self):
         for phase in ("starting", "failed"):
@@ -356,3 +358,74 @@ class SessionJobRuntimeTest(BridgeTestCase):
         restored.begin_turn("second")
         self.assertTrue(restored.deliver_job_results(datetime.now(timezone.utc)))
         self.assertIn(handle.job_id, restored.items[-1].content)
+
+
+class ResultWakeupTest(BridgeTestCase):
+    """Results arriving after the last safe point wake one Turn to consume them."""
+
+    def setUp(self):
+        root = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        self.bridge, self.output = self.make_bridge([], root)
+        self.enterContext(patch.object(self.bridge, "_start_reader"))
+        self.bridge.open_session(open_session_message(root, session_id="session"))
+        self.session = self.bridge.host.sessions.session
+        self.jobs = self.bridge.host.sessions.jobs
+        self.release = threading.Event()
+        self.entered = threading.Event()
+        self.addCleanup(self.release.set)
+        self.session.begin_turn("first")
+
+    def submit(self, name):
+        def run(job):
+            self.entered.set()
+            self.release.wait(5)
+            return "report from " + name
+
+        return self.jobs.submit("test", "first", run, details={})
+
+    def run_queued_wakeup(self):
+        checks = []
+
+        def record(*args, **kwargs):
+            checks.append((args, kwargs))
+            return TurnResult("completed")
+
+        with patch.object(self.bridge.host, "run_turn", side_effect=record):
+            self.bridge.host._work.get_nowait()()
+        return checks
+
+    def test_queued_results_start_one_turn_without_user_input(self):
+        first = self.submit("first")
+        self.assertTrue(self.entered.wait(2))
+        self.session.finish_turn("completed")
+        self.release.set()
+        self.jobs.wait_for_idle(timeout=2)
+        self.assertTrue(self.bridge.host.busy)
+        checks = self.run_queued_wakeup()
+        self.assertEqual(len(checks), 1)
+        (_, text), options = checks[0]
+        self.assertIsNone(text)
+        self.assertEqual(options["input_source"], "job_result")
+        # The result Turn inherits interactivity from its origin Turn.
+        self.assertTrue(options["interactive"])
+        self.assertEqual(
+            [job.job_id for job in self.session.pending_job_results()],
+            [first.job_id],
+        )
+        self.assertIsNone(self.bridge.host._result_wakeup)
+        self.assertTrue(self.bridge.host._work.empty())
+
+    def test_one_wakeup_collects_every_pending_result(self):
+        first = self.submit("first")
+        second = self.submit("second")
+        self.assertTrue(self.entered.wait(2))
+        self.session.finish_turn("completed")
+        self.release.set()
+        self.jobs.wait_for_idle(timeout=2)
+        checks = self.run_queued_wakeup()
+        self.assertEqual(len(checks), 1)
+        self.assertEqual(
+            [job.job_id for job in self.session.pending_job_results()],
+            [first.job_id, second.job_id],
+        )
+        self.assertTrue(self.bridge.host._work.empty())

@@ -23,7 +23,7 @@ it('shares protocol defaults while keeping initial UI state separate', () => {
 
 const READY = {
   type: 'session_ready' as const,
-  protocol_version: 9 as const,
+  protocol_version: 10 as const,
   session_id: 'abc12345-0000',
   workspace: '/tmp/work',
   provider: 'deepseek',
@@ -491,6 +491,12 @@ describe('reducer', () => {
     expect(state.question?.textDraft).toBe('keep details');
     expect(state.question?.selectedOptionIds).toEqual(['yes']);
     expect(state.status).toBe('idle');
+    const started = reducer(state, { type: 'message', message: {
+      type: 'job_result_turn_started', turn_id: 'result',
+    } });
+    expect(started).toMatchObject({ status: 'starting', turnId: 'result' });
+    expect(started.entries).toEqual(state.entries);
+    expect(started.question).toEqual(state.question);
     const second = { ...first, job_id: 'job-second', request_id: 'job-second:2', question: { ...first.question, question: 'Second?' }, progress: { current: 1, total: 1 } };
     state = reducer(state, { type: 'message', message: { ...RUNTIME_READY, question: second } });
     expect(state.question?.question.question).toBe('Second?');

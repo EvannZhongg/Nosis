@@ -9,8 +9,9 @@ semantics and event ordering are documented in the
 
 `TUI / GUI / IM → resident Session Host → BridgeServer → RuntimeHost → agent_core`.
 A standalone TUI can own the Bridge when the resident host is absent. BridgeServer
-allocates one worker per Session. Interactive and scheduled turns use its Runtime
-queue, and the Bridge projects Runtime callbacks onto attached channels.
+allocates one worker per Session. User input, scheduled tasks and asynchronous
+results share its Runtime queue. The Bridge projects Runtime callbacks onto
+attached channels.
 
 | Surface | Current owner | Lifecycle / decision |
 | --- | --- | --- |
@@ -18,7 +19,7 @@ queue, and the Bridge projects Runtime callbacks onto attached channels.
 | `open_session`, `session_ready`, `session_open_failed` | Channel Bridge + SessionRuntimeController | Lightweight control plane; writer conflicts return recoverable `SessionInUseError`. Public. |
 | `session_snapshot` | Channel Bridge | Re-publishes the ready/snapshot pair without rebinding the Session or rebuilding the Agent. Public. |
 | `runtime_state`, embedded `runtime` | Channel Bridge projection of Runtime callbacks | Authoritative state; the initial standalone snapshot is the synchronization barrier. Public. |
-| `user_turn`, `user_turn_received`, `scheduled_turn_started`, model/tool/context/plan/job events, terminal events | Channel Bridge + TurnRunner/Core | One Session queue serializes accepted turns; Session jobs survive turn boundaries. Public. |
+| `user_turn`, `user_turn_received`, `scheduled_turn_started`, `job_result_turn_started`, model/tool/context/plan/job events, terminal events | Channel Bridge + TurnRunner/Core | One Session queue serializes turns. Session jobs survive turn boundaries. Public. |
 | `session_channel` | Managed Bridge and Session Host | Registers a Session opened by Scheduler. Internal. |
 | `idle_only`, `channel_busy` | BridgeServer and resident Session Host | Idle-only release is refused while turns or Session jobs are pending. Public. |
 | `user_steer`, `cancel`, interaction responses, `permission_set` | Channel Bridge routing → existing Runtime controls | Routed while a turn runs; IDs are unique only within their channel. Public. |
@@ -42,6 +43,12 @@ channels continue. A process-level `fatal` — malformed envelope, unknown
 transport message, failed startup — ends the process with exit code 1. Closing
 stdin routes the same Runtime shutdown as an explicit `shutdown`. There is no
 shutdown acknowledgment, and transport exit can happen without a terminal event.
+
+Major 10 allows a live Runtime to start a turn when a Job result becomes
+available, including each individual question outcome. Core commits the result
+and delivers it at an Agent safe point. Runtime checks for remaining results on
+the Session queue before allocating a new turn ID. Clients observe
+`job_result_turn_started` and use the usual turn controls and checkpoints.
 
 ## Contract decisions
 

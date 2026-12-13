@@ -36,6 +36,7 @@ UserAnchorSource = Literal[
     "question_response",
     "approval_response",
 ]
+TurnSource = Literal["user", "scheduled", "job_result", "delegation"]
 TurnStatus = Literal[
     "running", "completed", "cancelled", "interrupted", "unknown", "failed"
 ]
@@ -89,6 +90,8 @@ class JournalEvent:
 class Turn:
     turn_id: str
     status: TurnStatus
+    source: TurnSource = "user"
+    interactive: bool = True
     started_at: datetime | None = None
     finished_at: datetime | None = None
     error: RuntimeErrorInfo | None = None
@@ -253,6 +256,8 @@ class Session:
             self.turns[event.turn_id] = Turn(
                 event.turn_id,
                 "running",
+                source=payload["source"],
+                interactive=payload["interactive"],
                 started_at=event.timestamp_utc,
             )
         elif event.event_type.startswith("turn_") and event.turn_id:
@@ -442,13 +447,17 @@ class Session:
             self.apply_event(event)
         return tuple(recovered)
 
-    def begin_turn(self, turn_id: str | None = None) -> str:
+    def begin_turn(
+        self, turn_id: str | None = None, *, source: TurnSource = "user", interactive: bool = True,
+    ) -> str:
         # Client turn ids are correlation hints, not durable identities.  A
         # restarted frontend may reuse an old id, so never overwrite the
         # existing turn state during recovery.
         if turn_id is None or turn_id in self.turns:
             turn_id = str(uuid4())
-        self._event("turn_started", turn_id, {"status": "running"})
+        self._event("turn_started", turn_id, {
+            "status": "running", "source": source, "interactive": interactive,
+        })
         self._current_turn_id = turn_id
         return turn_id
 
@@ -616,18 +625,23 @@ class Session:
             payload["error"] = error
         self._event(f"job_{status}", turn_id, payload)
 
+    def pending_job_results(self) -> tuple[JobExecution, ...]:
+        with self._journal_lock:
+            return tuple(
+                job for job in self.jobs.values()
+                if job.result_content is not None or job.pending_results
+            )
+
     def deliver_job_results(self, timestamp_utc: datetime) -> bool:
         """Commit delivery and its provider-visible message in one journal event."""
         with self._journal_lock:
             if self._current_turn_id is None:
                 return False
-            ready = [
-                job for job in self.jobs.values()
-                if job.result_content is not None
-            ]
+            pending = self.pending_job_results()
+            ready = [job for job in pending if job.result_content is not None]
             updates = [
                 (job, result_id)
-                for job in self.jobs.values()
+                for job in pending
                 for result_id in job.pending_results
             ]
             if ready:

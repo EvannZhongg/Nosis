@@ -436,7 +436,7 @@ class ProtocolTest(unittest.TestCase):
             ),
             {
                 "type": "session_ready",
-                "protocol_version": 9,
+                "protocol_version": 10,
                 "session_id": "s1",
                 "workspace": "/tmp/work",
                 "provider": "test",
@@ -2209,7 +2209,10 @@ class WorkspaceActivityTest(BridgeTestCase):
             self.assertEqual(write.call_count, 2)
         self.assertTrue(result.startup_failed)
         self.assertEqual(result.status, "failed")
-        self.assertEqual(bridge.host.sessions.session.turns["startup"].status, "failed")
+        turn = bridge.host.sessions.session.turns["startup"]
+        self.assertEqual(turn.status, "failed")
+        self.assertEqual(turn.source, "scheduled")
+        self.assertFalse(turn.interactive)
 
     def test_open_refreshes_activity_once_and_failed_open_does_not(self) -> None:
         root = Path(self.enterContext(tempfile.TemporaryDirectory()))

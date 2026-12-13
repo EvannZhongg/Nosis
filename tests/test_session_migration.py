@@ -43,6 +43,39 @@ def run_migration(root: Path, *, check: bool = True) -> subprocess.CompletedProc
 
 class SessionMigrationTest(unittest.TestCase):
 
+    def test_turn_origins_are_migrated_per_turn_and_preserved_on_replay(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory) / "sessions"
+            path = session_log_path(root, Path(directory), "main")
+            child = path.parent / "subagents" / "child" / "child.jsonl"
+            old = event(1, "turn_started", {"status": "running"})
+            existing = event(3, "turn_started", {
+                "status": "running", "source": "job_result", "interactive": False,
+            })
+            original = write_journal(path, [
+                old,
+                {**event(2, "turn_started", {"status": "running"}), "turn_id": "timed"},
+                {**existing, "turn_id": "result"},
+            ])
+            write_journal(child, [old])
+            (root.parent / "schedule.jsonl").write_text(json.dumps({
+                "op": "run", "run": {
+                    "schedule_id": "sched", "run_id": "run", "session_id": "main",
+                    "turn_id": "timed", "status": "completed", "scheduled_for": old["timestamp_utc"],
+                },
+            }) + "\n", encoding="utf-8")
+            with self.assertRaisesRegex(KeyError, "source"):
+                JsonlSessionStore(root).load("main")
+            run_migration(root)
+            turns = JsonlSessionStore(root).load("main", recover=False).turns
+            self.assertEqual([(t.source, t.interactive) for t in turns.values()], [
+                ("user", True), ("scheduled", False), ("job_result", False),
+            ])
+            nested = JsonlSessionStore(child.parent.parent, group_by_workspace=False)
+            self.assertEqual(nested.load("child").turns["turn-1"].source, "delegation")
+            self.assertIn("Migrated 0 Session journal(s)", run_migration(root).stdout)
+            self.assertEqual(path.with_suffix(".jsonl.bak").read_bytes(), original)
+
     def test_single_question_calls_and_synchronous_answers_migrate_together(
         self,
     ) -> None:
@@ -444,7 +477,7 @@ class SessionMigrationTest(unittest.TestCase):
                     path = root / "s" / "s.jsonl"
                     content = f"first{separator}second"
                     records = [
-                        event(1, "turn_started", {"status": "running"}),
+                        event(1, "turn_started", {"status": "running", "source": "user", "interactive": True}),
                         event(2, "message_appended", {"message": {"role": "user", "content": "hello"}}),
                         event(3, "message_appended", {"message": {"role": "assistant", "content": content}}),
                     ]
@@ -495,7 +528,7 @@ class SessionMigrationTest(unittest.TestCase):
             with self.subTest(source=source), tempfile.TemporaryDirectory() as directory:
                 root = Path(directory)
                 path = root / "s" / "s.jsonl"
-                write_journal(path, [event(1, "turn_started", {"status": "running"})])
+                write_journal(path, [event(1, "turn_started", {"status": "running", "source": "user", "interactive": True})])
                 metadata = {"title": "已有标题", "title_source": source}
                 metadata_path = path.parent / "session.json"
                 metadata_path.write_text(json.dumps(metadata), encoding="utf-8")
@@ -518,7 +551,7 @@ class SessionMigrationTest(unittest.TestCase):
                 None,
                 {"input_tokens": None, "output_tokens": None, "total_tokens": None},
             ]
-            records = [event(1, "turn_started", {"status": "running"})]
+            records = [event(1, "turn_started", {"status": "running", "source": "user", "interactive": True})]
             records.extend(event(index + 2, "model_completed", {
                 "model_call_index": index + 1, "has_tool_calls": False, "usage": usage,
             }) for index, usage in enumerate(usages))

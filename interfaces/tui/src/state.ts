@@ -673,6 +673,9 @@ function applyMessage(state: State, message: TerminalEvent): State {
     case 'user_steer_received':
       return state;
 
+    case 'job_result_turn_started':
+      return { ...state, turnId: message.turn_id, status: 'starting' };
+
     case 'scheduled_turn_started':
       return {
         ...state,

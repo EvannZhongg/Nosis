@@ -114,6 +114,7 @@ class _Job:
     started_at: float | None = None
     progress: dict[str, JSONValue] | None = None
     progress_lock: Lock = field(default_factory=Lock)
+    wake_on_result: bool = True
 
 
 class JobManager:
@@ -123,8 +124,13 @@ class JobManager:
     outputs and appends provider-visible messages to the parent Session.
     """
 
-    def __init__(self, session: Session, *, max_workers: int = 8) -> None:
+    def __init__(
+        self, session: Session, *, max_workers: int = 8,
+        on_result_available: Callable[["JobManager"], None] | None = None,
+    ) -> None:
         self._session = session
+        # Called under the job lock after journal commit. Only enqueue work here.
+        self._on_result_available = on_result_available
         self._executor = ThreadPoolExecutor(
             max_workers=max_workers,
             thread_name_prefix="nosis-job",
@@ -333,6 +339,8 @@ class JobManager:
                 self._jobs.pop(job.job_id, None)
                 self._condition.notify_all()
                 raise
+            if job.wake_on_result and self._on_result_available is not None:
+                self._on_result_available(self)
             self._condition.notify_all()
             return True
 
@@ -427,6 +435,8 @@ class JobManager:
                 job.details,
             )
         )
+        if content is not None and job.wake_on_result and self._on_result_available is not None:
+            self._on_result_available(self)
         self._jobs.pop(job.job_id, None)
         self._condition.notify_all()
 
@@ -517,6 +527,9 @@ class JobManager:
     def cancel_all_and_wait(self) -> None:
         with self._condition:
             jobs = tuple(self._jobs.values())
+            # Tearing down an execution plane must not start a replacement Turn.
+            for job in jobs:
+                job.wake_on_result = False
         for job in jobs:
             self._cancel(job)
         self.wait_for_idle(timeout=_JOB_CANCEL_TIMEOUT_SECONDS)

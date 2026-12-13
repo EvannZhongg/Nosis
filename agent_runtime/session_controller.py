@@ -2,7 +2,7 @@
 
 from contextlib import ExitStack, contextmanager
 from pathlib import Path
-from typing import Iterator
+from typing import Callable, Iterator
 from agent_core import JsonlSessionStore, Session, Workspace, PlanManager, PermissionController, CompositeToolPolicy, JobManager
 from agent_core.session_paths import workspace_directory
 from agent_core.workspace_metadata import touch_workspace_metadata
@@ -13,12 +13,14 @@ from .callbacks import RuntimeCallbacks
 
 class SessionRuntimeController:
     def __init__(self, config_directory: Path, environment: EnvironmentReloader,
-                 callbacks: RuntimeCallbacks, approval_policy: CompositeToolPolicy) -> None:
+                 callbacks: RuntimeCallbacks, approval_policy: CompositeToolPolicy,
+                 on_result_available: Callable[[JobManager], None]) -> None:
         self._config_directory = config_directory
         self._config_path = config_directory / "provider_config.json"
         self._environment = environment
         self.callbacks = callbacks
         self.approval_policy = approval_policy
+        self._on_result_available = on_result_available
         self.session: Session | None = None
         self.store: JsonlSessionStore | None = None
         self.workspace: Workspace | None = None
@@ -97,7 +99,7 @@ class SessionRuntimeController:
                 self._journal = journal.pop_all()
             self.session = session
             if self.jobs is None:
-                self.jobs = JobManager(session)
+                self.jobs = JobManager(session, on_result_available=self._on_result_available)
             self.store = store
             self.workspace = workspace
             self.sessions_directory = sessions_directory
@@ -156,5 +158,5 @@ class SessionRuntimeController:
                     self.store.open_journal(self.session.session_id)
                 )
             )
-        self.jobs = JobManager(self.session)
+        self.jobs = JobManager(self.session, on_result_available=self._on_result_available)
         self.record_activity()

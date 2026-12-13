@@ -1,6 +1,6 @@
-// Public stdio Bridge protocol, major 9. Keep Python senders and the reference in sync.
+// Public stdio Bridge protocol, major 10. Keep Python senders and the reference in sync.
 
-export const PROTOCOL_VERSION = 9;
+export const PROTOCOL_VERSION = 10;
 
 export type JSONValue =
   | string
@@ -239,7 +239,7 @@ export type Incoming = (
   | RuntimeState
   | {
       type: 'session_ready';
-      protocol_version: 9;
+      protocol_version: typeof PROTOCOL_VERSION;
       session_id: string;
       workspace: string;
       provider: string;
@@ -298,6 +298,7 @@ export type Incoming = (
   | { type: 'user_steer_rejected'; turn_id: string | null; steer_id: string; text: string }
   | { type: 'user_turn_received'; turn_id: string }
   | { type: 'scheduled_turn_started'; turn_id: string; text: string }
+  | { type: 'job_result_turn_started'; turn_id: string }
   | {
       type: 'user_steer_applied';
       turn_id: string;
