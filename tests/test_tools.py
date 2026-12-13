@@ -5,6 +5,7 @@ import threading
 import unittest
 import tempfile
 from datetime import datetime, timezone
+from importlib.util import find_spec
 from dataclasses import replace
 from pathlib import Path
 from types import SimpleNamespace
@@ -1524,6 +1525,72 @@ class KeenableSearchToolTest(unittest.TestCase):
         self.request.assert_not_called()
 
 
+class WebRouterSearchToolTest(unittest.TestCase):
+    def setUp(self) -> None:
+        self.context = context_for(_TMP_WORKSPACE, tool_settings=ToolSettings(
+            web_search=WebSearchConfig(provider="webrouter"),
+        ))
+        self.tools = builtin_catalog().select(("web_search",), self.context)
+        self.call = ToolCall("search", "web_search", {"query": "python", "num_results": 1})
+
+    def test_missing_extra_returns_an_install_message(self) -> None:
+        with patch.dict("sys.modules", {"web_router": None}):
+            result = self.tools.execute(self.call)
+        self.assertEqual(result.error.type, "RuntimeError")
+        self.assertIn("nosis-agent[webrouter]", result.error.message)
+
+    @unittest.skipUnless(find_spec("web_router"), "requires the webrouter extra")
+    def test_recovers_from_throttling_or_empty_results_without_credentials(self) -> None:
+        def mcp_response(payload):
+            return httpx.Response(200, json={
+                "jsonrpc": "2.0", "id": 1, "result": {
+                    "content": [{"type": "text", "text": json.dumps(payload)}],
+                },
+            })
+
+        for exa_response in (httpx.Response(429), mcp_response({"results": []})):
+            with self.subTest(exa_status=exa_response.status_code):
+                hosts = []
+
+                def handle(request):
+                    hosts.append(request.url.host)
+                    self.assertNotIn("authorization", request.headers)
+                    self.assertNotIn("x-api-key", request.headers)
+                    params = json.loads(request.content)["params"]
+                    self.assertEqual(params["arguments"]["query"], "python")
+                    if request.url.host == "mcp.exa.ai":
+                        self.assertEqual(params["arguments"]["numResults"], 1)
+                        return exa_response
+                    self.assertEqual(request.url.host, "api.you.com")
+                    return mcp_response({"results": {"web": [
+                        {"title": "Python", "url": "https://python.org", "snippets": ["Python docs"]},
+                        {"title": "Docs", "url": "https://docs.python.org"},
+                    ]}})
+
+                client_type = httpx.Client
+                credentials = {key: "synthetic-key" for key in (
+                    "EXA_API_KEY", "YOU_API_KEY", "NIMBLE_API_KEY", "TAVILY_API_KEY", "PARALLEL_API_KEY",
+                )}
+                with patch.dict(os.environ, credentials, clear=True), patch(
+                    "httpx.Client",
+                    side_effect=lambda **options: client_type(
+                        **{**options, "transport": httpx.MockTransport(handle)},
+                    ),
+                ), patch("ddgs.DDGS") as ddgs:
+                    result = self.tools.execute(self.call)
+                    ddgs.assert_not_called()
+
+                self.assertIsNone(result.error)
+                self.assertEqual(hosts, ["mcp.exa.ai", "api.you.com"])
+                self.assertEqual(result.output, {
+                    "query": "python",
+                    "results": [{
+                        "title": "Python", "url": "https://python.org",
+                        "published_date": None, "highlights": ["Python docs"],
+                    }],
+                })
+
+
 class DuckDuckGoSearchToolTest(unittest.TestCase):
     def test_default_provider_returns_shared_result_format_without_api_key(self) -> None:
         tool = _Bound(WebSearchTool(), _TMP_WORKSPACE)
@@ -1555,7 +1622,7 @@ class DuckDuckGoSearchToolTest(unittest.TestCase):
 
     def test_schema_follows_context_for_shared_tool(self) -> None:
         shared = WebSearchTool()
-        for provider in ("duckduckgo", "exa", "deepseek", "keenable"):
+        for provider in ("duckduckgo", "exa", "deepseek", "keenable", "webrouter"):
             with self.subTest(provider=provider):
                 tool = _Bound(shared, _TMP_WORKSPACE, tool_settings=ToolSettings(
                     web_search=WebSearchConfig(provider=provider),

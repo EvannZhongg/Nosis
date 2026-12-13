@@ -168,6 +168,8 @@ Workspace 与 Session 元数据的首次登记由 Core 持久化层负责。成�
 
 `key` 可以是明文或 `${ENV_NAME}` 引用，引用从进程环境（含 `~/.nosis/.env`）解析。Runtime 只解析选中 provider 的密钥，作为 `tool_settings` 注入 Tool 执行上下文；Core 不读取配置文件或环境变量。两个工具分别配置 provider 和 key，可引用同一个 `DEEPSEEK_API_KEY`。
 
+如需使用 WebRouter，安装 `nosis-agent[webrouter]`（源码环境可运行 `uv sync --extra webrouter`），将 `tool_config.json` 中的 `web_search.provider` 设为 `"webrouter"`，并启用 `web_search` 工具。该模式无需配置密钥。查询先发给 Exa 的公开搜索端点，失败或无结果时再发给 You.com 的公开搜索端点。
+
 `tool_config.json` 只选择 provider 与密钥，工具是否可用仍由 `agent_config.json` 的 `main_agent.tools` 和对应角色开关决定，两个配置段都必须存在。配置或 `.env` 变化会在下次 Turn 重建执行面，主 Agent 与子 Agent 共用同一份解析后的设置。
 
 provider 的鉴权失败降级、403 处理以及查询与 URL 语义都属于 Tool 行为，由 Core 实现并记录在 [Core 的 Tool 系统](../agent_core/README.md#tool-系统)；本层只负责把选中的 provider 与密钥注入执行上下文。
