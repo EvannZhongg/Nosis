@@ -1666,7 +1666,7 @@ requires-dist = [
     { name = "tiktoken", specifier = ">=0.14.0" },
     { name = "tzdata", specifier = ">=2022.1" },
     { name = "uvicorn", marker = "extra == 'server'", specifier = ">=0.30" },
-    { name = "webrouter", marker = "extra == 'webrouter'", specifier = ">=0.17" },
+    { name = "webrouter", marker = "extra == 'webrouter'", specifier = ">=0.17,<0.19" },
     { name = "websockets", marker = "extra == 'server'", specifier = ">=13" },
 ]
 provides-extras = ["webrouter", "server"]

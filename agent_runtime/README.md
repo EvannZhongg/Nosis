@@ -168,7 +168,11 @@ Workspace 与 Session 元数据的首次登记由 Core 持久化层负责。成�
 
 `key` 可以是明文或 `${ENV_NAME}` 引用，引用从进程环境（含 `~/.nosis/.env`）解析。Runtime 只解析选中 provider 的密钥，作为 `tool_settings` 注入 Tool 执行上下文；Core 不读取配置文件或环境变量。两个工具分别配置 provider 和 key，可引用同一个 `DEEPSEEK_API_KEY`。
 
-如需使用 WebRouter，安装 `nosis-agent[webrouter]`（源码环境可运行 `uv sync --extra webrouter`），将 `tool_config.json` 中的 `web_search.provider` 设为 `"webrouter"`，并启用 `web_search` 工具。该模式无需配置密钥。查询先发给 Exa 的公开搜索端点，失败或无结果时再发给 You.com 的公开搜索端点。
+如需使用 WebRouter，安装 `nosis-agent[webrouter]`（源码环境可运行 `uv sync --extra webrouter`），将 `tool_config.json` 中的 `web_search.provider` 设为 `"webrouter"`，并启用 `web_search` 工具。无需添加 `providers.webrouter` 配置段。此模式忽略 `providers.webrouter.key` 和环境中的 API 密钥。WebRouter 先向 Exa 的公开搜索端点发送查询，失败或无结果时再尝试 You.com。最终错误由工具返回，且不会再降级到 DuckDuckGo。
+
+两个公开端点均有用量限制。提供方会收到查询文本，并按各自的隐私政策处理。Exa 的通用政策说明查询可用于改进服务，You.com 的通用政策说明查询会作为用户内容处理。请勿在查询中包含敏感信息。[Exa 端点说明](https://exa.ai/mcp) · [Exa 隐私政策](https://exa.ai/privacy-policy) · [You.com 端点说明](https://you.com/mcp) · [You.com 隐私政策](https://you.com/privacy)
+
+此可选依赖限定在 WebRouter 0.17 和 0.18 系列。放宽上限前应检查新版的端点、降级、超时和数据处理行为，并重新验证无密钥请求。
 
 `tool_config.json` 只选择 provider 与密钥，工具是否可用仍由 `agent_config.json` 的 `main_agent.tools` 和对应角色开关决定，两个配置段都必须存在。配置或 `.env` 变化会在下次 Turn 重建执行面，主 Agent 与子 Agent 共用同一份解析后的设置。
 

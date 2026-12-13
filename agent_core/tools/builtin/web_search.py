@@ -151,6 +151,8 @@ class WebSearchTool(Tool):
                 )
 
         if provider == "webrouter":
+            # WebRouter owns the Exa-to-You.com fallback. Surface any
+            # remaining error through the tool rather than trying DuckDuckGo.
             return {"query": query, "results": _search_webrouter(query, num_results)}
 
         fallback_reason = None
