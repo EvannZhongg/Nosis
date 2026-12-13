@@ -209,9 +209,11 @@ Responses 工具参数从 `response.completed` 的完整 output 读取，推理�
 
 `JobManager` 管理可取消的后台任务和状态事件，供子 Agent 等长任务使用。Job 快照（原始详情、耗时、progress、错误与结果摘要）随 Journal 持久化，Turn 恢复后仍可由 `job_control` 查询；已恢复的中断 Job 不能再取消。
 
+`job_control` 仅提供 `get` 和 `cancel`。`get` 默认立即返回快照；只有当前 Turn 需要等待结果时才传 `timeout_ms`（整数，0–900000 毫秒）。目标 Job 结束、有未投递的增量结果，或收到用户输入（steer、任意 `ask_user` 的回答或单题取消）时立即返回最新快照。超时也返回快照，不表示 Job 失败。查询不消费输入或结果，不取消 Job；Agent 在安全点处理它们。没有其他工作时可以直接结束 Turn，未投递的结果会唤醒空闲 Runtime。
+
 `ask_user` 接收非空 `questions` 数组，每题具有唯一 `id`、`question`、`options`，独立声明 `multiple` 与 `allow_free_text`。一次调用仍注册一个 Job，立即返回句柄；Bridge 逐题展示，选项和文字可以同时提交。用户取消当前题只记录该题的取消结果，剩余题目继续；`job_control.cancel` 取消整个 Job，撤下所有未处理问题。
 
-`JobContext.publish_result` 按结果 ID 写入 `job_result_available`，在 Job 运行期间提供持久化的增量结果。Agent 在既有安全点逐条投递为 `question_response` 用户输入锚点，并在同一个 `message_appended` 事件中记录交付的结果 ID。重复安全点与 Journal 回放不会再次交付；发布结果后 `job_control.wait` 可返回运行中的 Job，让 Agent 消费当前题答案后继续工作。
+`JobContext.publish_result` 按结果 ID 写入 `job_result_available`，在 Job 运行期间提供持久化的增量结果。Agent 在既有安全点逐条投递为 `question_response` 用户输入锚点，并在同一个 `message_appended` 事件中记录交付的结果 ID。重复安全点与 Journal 回放不会再次交付。
 
 全部题目处理后 Job 完成，`job_completed` 只记录完成状态与 `answered`、`cancelled`、`total` 汇总。Turn 结束或取消不撤销后台问题。每题回答或跳过都会在 `job_result_available` 写入成功后通知 Runtime，整组完成不会重复通知。重启前未完成的 Job 恢复为 interrupted，已经持久化的单题结果仍可独立交付。
 

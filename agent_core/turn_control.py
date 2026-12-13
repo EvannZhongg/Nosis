@@ -2,7 +2,7 @@
 
 from collections import deque
 from dataclasses import dataclass
-from threading import Lock
+from threading import Event, Lock
 from typing import Callable
 
 from .cancellation import CancellationSignal, CancellationSource
@@ -23,6 +23,7 @@ class UserSteeringMailbox:
 
     def __init__(self) -> None:
         self._items: deque[UserSteer] = deque()
+        self._waiters: set[Event] = set()
         self._received: set[str] = set()
         self._accepting = True
         self._lock = Lock()
@@ -35,7 +36,21 @@ class UserSteeringMailbox:
                 return True
             self._received.add(steer.steer_id)
             self._items.append(steer)
+            for waiter in self._waiters:
+                waiter.set()
             return True
+
+    def subscribe(self, waiter: Event) -> Callable[[], None]:
+        with self._lock:
+            if self._items:
+                waiter.set()
+            self._waiters.add(waiter)
+
+        def unsubscribe() -> None:
+            with self._lock:
+                self._waiters.discard(waiter)
+
+        return unsubscribe
 
     def drain(self) -> tuple[UserSteer, ...]:
         with self._lock:
@@ -88,6 +103,10 @@ class TurnControl:
             if self._cancelled or self._finished:
                 return ()
             return self._steering.drain()
+
+    def subscribe_steering(self, waiter: Event) -> Callable[[], None]:
+        """Wake on pending or new steering without consuming it before a safe point."""
+        return self._steering.subscribe(waiter)
 
     def finish(self) -> tuple[UserSteer, ...]:
         with self._lock:

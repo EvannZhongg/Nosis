@@ -1058,7 +1058,7 @@ class AskUserToolTest(unittest.TestCase):
         )
 
         self.assertEqual(result["kind"], "ask_user")
-        self.assertEqual(jobs.wait(result["job_id"]).status, "completed")
+        self.assertEqual(jobs.get(result["job_id"]).status, "completed")
         self.assertEqual(requests[0][0]["question"], "Which cache?")
         self.assertTrue(requests[0][0]["allow_free_text"])
         self.assertEqual(session.user_anchors, [])

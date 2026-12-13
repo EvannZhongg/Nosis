@@ -50,6 +50,16 @@ CONFIG = AgentConfig(
 CONSOLIDATOR_PROMPT = "Consolidate the conversation."
 
 
+class JobGetWaiter(threading.Event):
+    def __init__(self):
+        super().__init__()
+        self.entered = threading.Event()
+
+    def wait(self, timeout=None):
+        self.entered.set()
+        return super().wait(timeout)
+
+
 class SequencedProvider(LLMProvider):
     def __init__(self, responses) -> None:
         self._responses = iter(responses)

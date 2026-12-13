@@ -157,7 +157,7 @@ class ShellTool(Tool):
                 "type": "boolean",
                 "description": (
                     "Run in the background and return a job handle immediately. "
-                    "Use job_control to wait or cancel."
+                    "Results arrive automatically. Use job_control to inspect or cancel."
                 ),
                 "default": False,
             }

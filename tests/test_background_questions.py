@@ -1,4 +1,5 @@
 import threading
+from concurrent.futures import ThreadPoolExecutor
 from dataclasses import replace
 from datetime import datetime, timezone
 from pathlib import Path
@@ -10,7 +11,7 @@ from agent_core import Agent, AskUserTool, JobControlTool, JobManager, JobResult
 from agent_runtime.turn_runner import TurnResult
 from agent_core.tool_result import ToolResultNormalizer
 from tests.bridge_fixtures import BridgeTestCase, emitted, open_session_message
-from tests.test_jobs import CONFIG, CONSOLIDATOR_PROMPT, SequencedProvider
+from tests.test_jobs import CONFIG, CONSOLIDATOR_PROMPT, JobGetWaiter, SequencedProvider
 
 
 class BackgroundQuestionsTest(BridgeTestCase):
@@ -89,7 +90,7 @@ class BackgroundQuestionsTest(BridgeTestCase):
                 "answer": {"question_id": "first", "option_ids": ["a"]},
             }
         )
-        self.assertEqual(self.jobs.wait(handle["job_id"]).status, "running")
+        self.assertEqual(self.jobs.get(handle["job_id"], timeout_ms=2000).status, "running")
         self.assertTrue(self.drain())
         self.assertFalse(self.session.jobs[handle["job_id"]].delivered)
         self.assertEqual(len(self.session.user_anchors), 1)
@@ -252,7 +253,7 @@ class BackgroundQuestionsTest(BridgeTestCase):
         with patch.object(self.jobs._executor, "submit", side_effect=AssertionError("question occupied a worker")):
             handles = [self.ask(f"Question {index}?") for index in range(12)]
         shell = self.jobs.submit("shell", "first", lambda job: "independent work", details={})
-        self.assertEqual(self.jobs.wait(shell.job_id).status, "completed")
+        self.assertEqual(self.jobs.get(shell.job_id, timeout_ms=2000).status, "completed")
         self.assertEqual(len([event for event in emitted(self.output) if event["type"] == "user_question"]), 1)
         for index, handle in enumerate(handles):
             self.assertEqual(
@@ -269,7 +270,7 @@ class BackgroundQuestionsTest(BridgeTestCase):
                     "answer": {"question_id": "q1", "text": "duplicate"},
                 }
             )
-            snapshot = JobControlTool().execute({"action": "wait", "job_id": handle["job_id"]}, self.context)
+            snapshot = JobControlTool().execute({"action": "get", "job_id": handle["job_id"]}, self.context)
             self.assertEqual(
                 snapshot["job"]["result_summary"],
                 {"answered": 1, "cancelled": 0, "total": 1},
@@ -481,14 +482,30 @@ class BackgroundQuestionsTest(BridgeTestCase):
         self.assertFalse(self.drain())
         self.assertEqual(len(self.session.user_anchors), 1)
 
-    def test_agent_waits_with_job_control_and_receives_the_answer_before_continuing(self):
-        wait_arguments = {"action": "wait", "job_id": ""}
+    def test_answer_interrupts_get_for_another_job_but_unrelated_completion_does_not(self):
+        self.ask()
+        target = self.jobs.submit_external("shell", "first", lambda job, complete: None, details={})
+        waiter = JobGetWaiter()
+        with patch("agent_core.jobs.Event", return_value=waiter), ThreadPoolExecutor(1) as pool:
+            result = pool.submit(self.jobs.get, target.job_id, timeout_ms=5000)
+            self.assertTrue(waiter.entered.wait(2))
+            self.jobs.submit_external("shell", "first", lambda job, complete: complete(JobResult("ok", {})), details={})
+            self.assertFalse(waiter.is_set())
+            self.answer(text="new choice")
+            snapshot = result.result(timeout=2)
+        self.assertEqual(snapshot.status, "running")
+        self.assertFalse(snapshot.cancel_requested)
+        self.assertTrue(self.drain())
+        self.assertIn("new choice", self.session.user_anchors[-1].content)
+
+    def test_bounded_get_returns_on_first_answer_before_the_group_finishes(self):
+        get_arguments = {"action": "get", "job_id": "", "timeout_ms": 5000}
         test = self
 
         class WaitingProvider(SequencedProvider):
             def stream(self, request, on_text_delta, on_reasoning_delta=None):
                 if len(self.requests) == 1:
-                    wait_arguments["job_id"] = test.bridge._question["job_id"]
+                    get_arguments["job_id"] = test.bridge._question["job_id"]
                 return super().stream(request, on_text_delta, on_reasoning_delta)
 
         provider = WaitingProvider(
@@ -519,33 +536,21 @@ class BackgroundQuestionsTest(BridgeTestCase):
                     ),
                 ),
                 LLMResponse(
-                    None, tool_calls=(ToolCall("wait", "job_control", wait_arguments),)
+                    None, tool_calls=(ToolCall("get", "job_control", get_arguments),)
                 ),
                 LLMResponse("I will use SQLite."),
             )
         )
         tools = ToolCatalog((AskUserTool(), JobControlTool())).select(("ask_user", "job_control"), self.context)
-        wait_entered = threading.Event()
-        wait = self.jobs.wait
-
-        def wait_for_answer(*args, **kwargs):
-            wait_entered.set()
-            return wait(*args, **kwargs)
-
-        def reply():
-            if wait_entered.wait(2):
-                self.answer(text="use SQLite")
-
-        thread = threading.Thread(target=reply, daemon=True)
+        waiter = JobGetWaiter()
         self.session.finish_turn("completed")
         agent = Agent(provider, self.session, "system", CONSOLIDATOR_PROMPT, CONFIG, tools, self.context)
-        thread.start()
-        with patch.object(self.jobs, "wait", side_effect=wait_for_answer):
-            result = agent.run("start", turn_id="agent")
-        thread.join(2)
-        self.assertFalse(thread.is_alive())
-        self.assertEqual(result.content, "I will use SQLite.")
-        self.assertEqual(self.jobs.get(wait_arguments["job_id"]).status, "running")
+        with patch("agent_core.jobs.Event", return_value=waiter), ThreadPoolExecutor(1) as pool:
+            result = pool.submit(agent.run, "start", turn_id="agent")
+            self.assertTrue(waiter.entered.wait(2))
+            self.answer(text="use SQLite")
+            self.assertEqual(result.result(timeout=2).content, "I will use SQLite.")
+        self.assertEqual(self.jobs.get(get_arguments["job_id"]).status, "running")
         self.assertEqual(self.bridge._question["question"]["id"], "followup")
         self.assertEqual(len(provider.requests), 3)
         self.assertNotIn("use SQLite", str(provider.requests[1]))
@@ -620,7 +625,7 @@ class ExternalJobFailureTest(unittest.TestCase):
         }
         self.assertTrue(context.publish_result("q1", output))
         self.assertFalse(context.publish_result("q1", output))
-        self.assertEqual(jobs.wait(handle.job_id).status, "running")
+        self.assertEqual(jobs.get(handle.job_id, timeout_ms=2000).status, "running")
         self.assertTrue(jobs.drain_terminal_state(datetime.now(timezone.utc)))
         self.assertFalse(context.publish_result("q1", output))
         complete(JobResult(None, {"answered": 1, "cancelled": 0, "total": 1}))

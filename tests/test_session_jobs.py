@@ -1,6 +1,7 @@
 import tempfile
 import threading
 import unittest
+from concurrent.futures import ThreadPoolExecutor
 from dataclasses import replace
 from datetime import datetime, timezone
 from pathlib import Path
@@ -8,9 +9,9 @@ from unittest.mock import patch
 
 from agent_core import (
     Agent, AgentCancelled, AskUserTool, JobControlTool, JobManager, JsonlSessionStore,
-    LLMResponse, Session, ToolCatalog, ToolExecutionContext, TurnControl, Workspace,
+    LLMResponse, Session, ToolCall, ToolCatalog, ToolExecutionContext, TurnControl, Workspace,
 )
-from tests.test_jobs import CONFIG, CONSOLIDATOR_PROMPT, SequencedProvider
+from tests.test_jobs import CONFIG, CONSOLIDATOR_PROMPT, JobGetWaiter, SequencedProvider
 from tests.bridge_fixtures import BridgeTestCase, emitted, open_session_message
 from agent_runtime.turn_runner import TurnResult
 
@@ -180,23 +181,77 @@ class SessionJobsTest(unittest.TestCase):
         self.assertIn("status: interrupted", restored.items[-1].content)
         self.assertFalse(restored.deliver_job_results(datetime.now(timezone.utc)))
 
-    def test_cancelling_explicit_wait_leaves_job_running(self):
+    def test_get_timeout_returns_running_snapshot_without_cancelling(self):
+        self.session.begin_turn("first")
+        handle = self.submit()
+        arguments = {"action": "get", "job_id": handle.job_id}
+        with patch("agent_core.jobs.Event") as event:
+            for options in ({}, {"timeout_ms": 0}):
+                result = JobControlTool().execute(arguments | options, self.context)
+                self.assertEqual(result["job"]["status"], "running")
+            event.assert_not_called()
+        result = JobControlTool().execute(arguments | {"timeout_ms": 20}, self.context)
+        self.assertEqual(result["job"]["status"], "running")
+        self.assertFalse(result["job"]["cancel_requested"])
+        self.assertGreaterEqual(result["job"]["elapsed_seconds"], 0.015)
+
+    def test_steering_interrupts_get_and_reaches_next_model_request_once(self):
+        self.session.begin_turn("first")
+        handle = self.submit()
+        self.session.finish_turn("completed")
+        control = TurnControl()
+        call = ToolCall("get", "job_control", {"action": "get", "job_id": handle.job_id, "timeout_ms": 900_000})
+        provider = SequencedProvider((LLMResponse(None, tool_calls=(call,)), LLMResponse("updated")))
+        agent = Agent(
+            provider, self.session, "system", CONSOLIDATOR_PROMPT, CONFIG,
+            ToolCatalog((JobControlTool(),)).select(("job_control",), self.context), self.context,
+        )
+        waiter = JobGetWaiter()
+        with patch("agent_core.jobs.Event", return_value=waiter), ThreadPoolExecutor(1) as pool:
+            result = pool.submit(agent.run, "start", turn_id="second", turn_control=control)
+            self.assertTrue(waiter.entered.wait(2))
+            self.assertTrue(control.steer("new", "change direction"))
+            result.result(timeout=2)
+        self.assertIn("change direction", str(provider.requests[1]))
+        self.assertEqual(
+            [anchor.content for anchor in self.session.user_anchors if anchor.source == "steering"],
+            ["change direction"],
+        )
+        snapshot = self.jobs.get(handle.job_id)
+        self.assertEqual(snapshot.status, "running")
+        self.assertFalse(snapshot.cancel_requested)
+
+    def test_already_pending_steering_short_circuits_get_without_draining(self):
         self.session.begin_turn("first")
         handle = self.submit()
         control = TurnControl()
-        control.cancel()
-        with self.assertRaises(AgentCancelled):
-            JobControlTool().execute(
-                {"action": "wait", "job_id": handle.job_id},
+        self.assertTrue(control.steer("new", "change direction"))
+        snapshot = self.jobs.get(handle.job_id, timeout_ms=900_000, cancellation=control)
+        self.assertEqual(snapshot.status, "running")
+        self.assertEqual([steer.steer_id for steer in control.drain_steering()], ["new"])
+
+    def test_cancelling_bounded_get_leaves_job_running(self):
+        self.session.begin_turn("first")
+        handle = self.submit()
+        control = TurnControl()
+        waiter = JobGetWaiter()
+        with patch("agent_core.jobs.Event", return_value=waiter), ThreadPoolExecutor(1) as pool:
+            result = pool.submit(
+                JobControlTool().execute,
+                {"action": "get", "job_id": handle.job_id, "timeout_ms": 5000},
                 replace(self.context, cancellation=control),
             )
+            self.assertTrue(waiter.entered.wait(2))
+            control.cancel()
+            with self.assertRaises(AgentCancelled):
+                result.result(timeout=2)
         self.assertEqual(self.jobs.get(handle.job_id).status, "running")
 
-    def test_explicit_wait_returns_snapshot_and_result_remains_for_safe_point(self):
+    def test_bounded_get_returns_snapshot_and_result_remains_for_safe_point(self):
         self.session.begin_turn("first")
         handle = self.submit()
         self.release.set()
-        result = JobControlTool().execute({"action": "wait", "job_id": handle.job_id}, self.context)
+        result = JobControlTool().execute({"action": "get", "job_id": handle.job_id, "timeout_ms": 2000}, self.context)
         self.assertEqual(result["job"]["status"], "completed")
         self.assertNotIn("report from", str(result))
         self.assertTrue(self.drain())
@@ -307,7 +362,7 @@ class SessionJobRuntimeTest(BridgeTestCase):
 
         queued = self.jobs.submit("subagent", "first", run, details={})
         self.jobs.cancel(queued.job_id)
-        self.assertEqual(self.jobs.wait(queued.job_id).status, "cancelled")
+        self.assertEqual(self.jobs.get(queued.job_id, timeout_ms=2000).status, "cancelled")
         self.assertEqual(self.jobs.get(first.job_id).status, "running")
         self.assertEqual(self.bridge._approval["job_id"], first.job_id)
         self.assertEqual(len([event for event in emitted(self.output) if event["type"] == "approval_request"]), 1)

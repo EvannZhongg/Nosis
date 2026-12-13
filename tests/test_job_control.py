@@ -427,18 +427,26 @@ class JobControlTest(unittest.TestCase):
 
     def test_validation_and_unavailable_child_context(self):
         for arguments in (
-            {}, {"action": "wait"}, {"action": []}, {"action": "get"}, {"action": "list"},
+            {}, {"action": "wait", "job_id": "unused"}, {"action": []}, {"action": "get"}, {"action": "list"},
             {"action": "cancel", "job_id": ""}, {"action": "get", "job_id": 42},
             {"action": "list", "job_id": "unused"}, {"action": "list", "extra": True},
         ):
             with self.subTest(arguments=arguments), self.assertRaises(ValueError):
                 self.tool.execute(arguments, self.context)
+        for timeout_ms in (-1, 900_001, True, False, 1.5, "100", None):
+            with self.subTest(timeout_ms=timeout_ms), self.assertRaisesRegex(ValueError, "timeout_ms"):
+                self.tool.execute({"action": "get", "job_id": "unused", "timeout_ms": timeout_ms}, self.context)
+        with self.assertRaisesRegex(ValueError, "timeout_ms"):
+            self.tool.execute({"action": "cancel", "job_id": "unused", "timeout_ms": 0}, self.context)
         for action in ("get", "cancel"):
             with self.assertRaisesRegex(ValueError, "unknown job_id"):
                 self.call(action, "missing")
         catalog = builtin_catalog()
         schema = self.tool.definition(self.context).parameters
-        self.assertEqual(schema["properties"]["action"]["enum"], ["get", "wait", "cancel"])
+        self.assertEqual(schema["properties"]["action"]["enum"], ["get", "cancel"])
+        timeout = schema["properties"]["timeout_ms"]
+        self.assertEqual(timeout["type"], "integer")
+        self.assertEqual((timeout["minimum"], timeout["default"], timeout["maximum"]), (0, 0, 900_000))
         self.assertEqual(schema["required"], ["action", "job_id"])
         self.assertEqual(len(catalog.select(("job_control",), self.context).definitions), 1)
         child = replace(self.context, jobs=None)

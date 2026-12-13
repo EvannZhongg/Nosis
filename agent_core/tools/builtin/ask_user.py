@@ -25,8 +25,7 @@ class AskUserTool(Tool):
                 "Ask the user one or more questions, each with single or multiple choice, when their input is "
                 "needed to continue. Use this instead of guessing a preference. "
                 "Returns one job handle for the group immediately. Questions are shown one at a time; each answer is delivered independently. "
-                "Continue independent work, or use job_control with action=wait when further "
-                "work depends on the answer."
+                "Continue independent work or end the turn."
             ),
             parameters={
                 "type": "object",

@@ -161,9 +161,9 @@ class HookTest(unittest.TestCase):
         context = replace(self.context, jobs=jobs)
         call = ToolCall("tests", "shell", {"command": "python -m unittest", "background": True})
         self.catalog = self.catalog.extend((JobControlTool(),))
-        wait = ToolCall("wait", "job_control", {"action": "wait", "job_id": "job_test"})
+        get = ToolCall("get", "job_control", {"action": "get", "job_id": "job_test", "timeout_ms": 10_000})
         agent, _ = self.agent([LLMResponse(content=None, tool_calls=(call,)),
-                               LLMResponse(content=None, tool_calls=(wait,)), "done"], context)
+                               LLMResponse(content=None, tool_calls=(get,)), "done"], context)
         with patch("agent_core.jobs.uuid4", return_value=Mock(hex="test")):
             agent.run("test")
         self.assertTrue(all(job.status == "completed" and job.result_summary["exit_code"] == 0 for job in self.session.jobs.values()))

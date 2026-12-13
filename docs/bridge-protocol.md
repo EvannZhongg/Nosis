@@ -293,8 +293,7 @@ ignore unknown, queued, finished and approval request IDs. Attachment ownership 
 
 Each question's outcome is persisted as a `job_result_available` Journal event.
 Agent safe points deliver it as a `question_response` user anchor, including while
-the group Job is still running. `job_control.wait` returns when an undelivered
-outcome is available or the Job terminates. Delivered result IDs are committed in
+the group Job is still running. Delivered result IDs are committed in
 the same event as their context message, so replay and repeated safe points do not
 duplicate answers. Each answer or single-question cancellation wakes an idle
 Runtime immediately, even while other questions in the Job remain open.
@@ -337,8 +336,14 @@ Session Runtime and can outlive their originating turn. `turn_completed` does no
 imply that `runtime.jobs` is empty. `cancel` stops only the addressed turn and its
 foreground work. Background jobs are cancelled through the existing
 `job_control` Tool or by closing the Session Runtime. `user_question_cancel`
-resolves only the current question within its Job. The Tool's `wait` action explicitly
-waits for one job when that result is required before answering.
+resolves only the current question within its Job.
+
+The `job_control` Tool supports `get` and `cancel`. `get` returns a snapshot
+immediately unless given `timeout_ms` (integer, 0–900000, default 0). A bounded
+query returns on job termination, an undelivered result update for that job,
+pending steering, an answer or single-question cancellation in any group, or
+timeout. It never cancels the job or consumes input or results. These are Tool
+arguments, not Bridge commands.
 
 Job completion persists the normalized result without changing conversation
 history from a worker thread. The next Agent safe point, including in a later

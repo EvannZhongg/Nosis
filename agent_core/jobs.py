@@ -2,10 +2,11 @@
 
 import json
 from concurrent.futures import Future, ThreadPoolExecutor
+from contextlib import ExitStack
 from copy import deepcopy
 from dataclasses import dataclass, field
 from datetime import datetime
-from threading import Condition, Lock
+from threading import Condition, Event, Lock
 from time import monotonic
 from typing import Callable, Literal, TypeAlias
 from uuid import uuid4
@@ -14,12 +15,13 @@ from .cancellation import CancellationIncompleteError, CancellationSignal, Cance
 from .session import JobExecutionStatus, Session
 from .tools.base import JSONValue, ToolError, ToolOutput, ToolResult
 from .tool_result import ToolResultNormalizer
-from .turn_control import AgentCancelled
+from .turn_control import AgentCancelled, TurnControl
 
 
 JobStatus: TypeAlias = JobExecutionStatus
 JobOutput: TypeAlias = JSONValue | ToolOutput
 _JOB_CANCEL_TIMEOUT_SECONDS = 10
+MAX_GET_TIMEOUT_MS = 900_000
 
 
 class JobCancellationTimeout(CancellationIncompleteError):
@@ -137,6 +139,7 @@ class JobManager:
         )
         self._jobs: dict[str, _Job] = {}
         self._condition = Condition(Lock())
+        self._get_waiters: dict[Event, str] = {}
         self._closed = False
         self._execution_error: BaseException | None = None
         self._on_update: Callable[[JobUpdate], None] | None = None
@@ -156,6 +159,13 @@ class JobManager:
     def invalidate(self, error: CancellationIncompleteError) -> None:
         with self._condition:
             self._execution_error = error
+            self._notify_result_locked()
+
+    def _notify_result_locked(self, job_id: str | None = None) -> None:
+        for waiter, target in self._get_waiters.items():
+            if job_id is None or target == job_id:
+                waiter.set()
+        self._condition.notify_all()
 
     def set_result_normalizer(self, normalizer: ToolResultNormalizer) -> None:
         with self._condition:
@@ -247,7 +257,7 @@ class JobManager:
             with self._condition:
                 self._execution_error = error
                 self._jobs.pop(job.job_id, None)
-                self._condition.notify_all()
+                self._notify_result_locked()
 
     def _run(
         self,
@@ -337,11 +347,11 @@ class JobManager:
             except BaseException as failure:
                 self._execution_error = failure
                 self._jobs.pop(job.job_id, None)
-                self._condition.notify_all()
+                self._notify_result_locked()
                 raise
             if job.wake_on_result and self._on_result_available is not None:
                 self._on_result_available(self)
-            self._condition.notify_all()
+            self._notify_result_locked(None if job.kind == "ask_user" else job.job_id)
             return True
 
     def _report_progress(self, job: _Job, progress: dict[str, JSONValue]) -> None:
@@ -424,7 +434,7 @@ class JobManager:
         except BaseException as failure:
             self._execution_error = failure
             self._jobs.pop(job.job_id, None)
-            self._condition.notify_all()
+            self._notify_result_locked()
             raise
         self._publish_locked(
             JobUpdate(
@@ -438,7 +448,7 @@ class JobManager:
         if content is not None and job.wake_on_result and self._on_result_available is not None:
             self._on_result_available(self)
         self._jobs.pop(job.job_id, None)
-        self._condition.notify_all()
+        self._notify_result_locked(job.job_id)
 
     def drain_terminal_state(self, timestamp_utc: datetime) -> bool:
         self.ensure_available()
@@ -477,9 +487,47 @@ class JobManager:
             ),
         )
 
-    def get(self, job_id: str) -> JobSnapshot:
-        with self._condition:
-            return self._snapshot_locked(job_id)
+    def get(
+        self, job_id: str, *, timeout_ms: int = 0, cancellation: CancellationSignal | None = None,
+    ) -> JobSnapshot:
+        """Return a snapshot without consuming results or tying the job to the caller."""
+        if (
+            isinstance(timeout_ms, bool) or not isinstance(timeout_ms, int)
+            or not 0 <= timeout_ms <= MAX_GET_TIMEOUT_MS
+        ):
+            raise ValueError(f"'timeout_ms' must be an integer between 0 and {MAX_GET_TIMEOUT_MS}")
+        if not timeout_ms:
+            with self._condition:
+                return self._snapshot_locked(job_id)
+
+        waiter = Event()
+        with ExitStack() as subscriptions:
+            if cancellation is not None:
+                subscriptions.callback(cancellation.subscribe(waiter.set))
+            if isinstance(cancellation, TurnControl):
+                subscriptions.callback(cancellation.subscribe_steering(waiter))
+            with self._condition:
+                should_wait = (
+                    self._execution_error is None and job_id in self._jobs
+                    and not any(
+                        job.pending_results and (job.job_id == job_id or job.kind == "ask_user")
+                        for job in self._session.pending_job_results()
+                    )
+                )
+                if should_wait:
+                    self._get_waiters[waiter] = job_id
+            if should_wait:
+                try:
+                    waiter.wait(timeout_ms / 1000)
+                finally:
+                    with self._condition:
+                        del self._get_waiters[waiter]
+            if cancellation is not None and cancellation.cancelled:
+                raise AgentCancelled
+            with self._condition:
+                if self._execution_error is not None:
+                    raise self._execution_error
+                return self._snapshot_locked(job_id)
 
     def list(self) -> tuple[JobSnapshot, ...]:
         with self._condition:
@@ -498,22 +546,6 @@ class JobManager:
         with self._condition:
             return self._snapshot_locked(job_id)
 
-    def wait(self, job_id: str, cancellation: CancellationSignal | None = None) -> JobSnapshot:
-        """Wait for one dependency without tying its lifetime to the caller."""
-        with self._condition:
-            while True:
-                if cancellation is not None and cancellation.cancelled:
-                    raise AgentCancelled
-                if self._execution_error is not None:
-                    raise self._execution_error
-                snapshot = self._snapshot_locked(job_id)
-                if (
-                    snapshot.status not in {"submitted", "running"}
-                    or self._session.jobs[job_id].pending_results
-                ):
-                    return snapshot
-                self._condition.wait(0.1)
-
     def _cancel(self, job: _Job) -> None:
         # Subscribers may inspect jobs or stop external work. Never invoke
         # them while holding the manager lock needed by finishing workers.
@@ -522,7 +554,6 @@ class JobManager:
             if job.status in {"submitted", "running"}:
                 if job.future is None or job.future.cancel():
                     self._finish_locked(job, "cancelled")
-            self._condition.notify_all()
 
     def cancel_all_and_wait(self) -> None:
         with self._condition:
@@ -547,6 +578,7 @@ class JobManager:
                             f"Jobs did not stop after cancellation: {job_ids}. "
                             "Restart this session runtime before executing more work."
                         )
+                        self._notify_result_locked()
                         raise self._execution_error
                     raise TimeoutError(f"Timed out waiting for jobs: {job_ids}")
                 self._condition.wait(remaining)
