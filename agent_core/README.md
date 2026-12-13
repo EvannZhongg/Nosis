@@ -73,7 +73,7 @@ Runtime 通过 `JsonlSessionStore.open_journal()` 持有当前 Session 的写入
 | 字段 | 含义 |
 | --- | --- |
 | `item_cursor` | 最近一次 Turn 结束时的 `len(session.items)`，包含失败、取消和中断恢复，初始为 0 |
-| `routing_summary` | 主 Session 的路由摘要，以一段自然语言字符串保存。未生成时为 `null` |
+| `routing_summary` | 主 Session 的路由摘要，合并换行和连续空白后保留前 600 个字符。未生成时为 `null` |
 | `routing_summary_item_cursor` | 摘要输入快照的结束位置，未生成时为 0 |
 
 摘要与其游标原子写入。即使生成期间已有新 Turn 完成，摘要游标仍指向原快照边界。分叉时按保留的 Turn 重建当前位置，编辑首条消息会同时清空原摘要和摘要游标。

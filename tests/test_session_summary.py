@@ -43,7 +43,7 @@ class SessionSummaryTest(BridgeTestCase):
     def test_inherited_provider_reuses_tool_context_and_includes_final_answer(self):
         main = MockProvider([
             LLMResponse(None, tool_calls=(ToolCall("c", "echo", {"text": "ok"}),)),
-            "检查完成", "  已检查加载流程，等待确认测试结果。\n", "第二轮",
+            "检查完成", "  已检查加载流程。\r\n\n\t等待确认测试结果。\n", "第二轮",
         ])
         plane = self.open(main)
         plane.agent = make_agent(main, self.session, tools=(EchoTool(),))
@@ -56,7 +56,7 @@ class SessionSummaryTest(BridgeTestCase):
         self.assertEqual(summary.messages[:-2], answer.messages)
         self.assertEqual(summary.messages[-2].content, "检查完成")
         self.assertEqual(summary.messages[-1].content, plane.prompts.session_summary)
-        self.assertEqual(self.metadata()["routing_summary"], "已检查加载流程，等待确认测试结果。")
+        self.assertEqual(self.metadata()["routing_summary"], "已检查加载流程。 等待确认测试结果。")
         self.assertEqual(self.metadata()["routing_summary_item_cursor"], 4)
         self.assertEqual(len(self.session.items), 4)
         self.assertIsNone(self.session.archived_summary)
@@ -67,6 +67,23 @@ class SessionSummaryTest(BridgeTestCase):
         self.assertEqual(len(main.requests), 4)
         self.assertEqual(self.metadata()["item_cursor"], 6)
         self.assertEqual(self.metadata()["routing_summary_item_cursor"], 4)
+
+    def test_summary_truncates_after_normalization_without_a_generation_limit(self):
+        provider = MockProvider(["  进展\r\n\t" + "甲" * 598], input_tokens=600, max_context_tokens=1000)
+        summary = generate_session_summary(
+            provider, "summary", LLMRequest("", (), max_generation_tokens=128),
+            lambda: None, lambda _call: None,
+        )
+        self.assertIsNone(provider.requests[0].max_generation_tokens)
+        self.assertEqual(summary, "进展 " + "甲" * 597)
+
+    def test_summary_rejects_input_that_fills_the_context_window(self):
+        provider = MockProvider([], input_tokens=1000, max_context_tokens=1000)
+        with self.assertRaisesRegex(ValueError, "context budget"):
+            generate_session_summary(
+                provider, "summary", LLMRequest("", ()), lambda: None, lambda _call: None,
+            )
+        self.assertFalse(provider.requests)
 
     def test_fast_provider_finishes_after_next_turn_without_advancing_summary(self):
         started, release = threading.Event(), threading.Event()
