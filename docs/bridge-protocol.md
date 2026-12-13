@@ -1,4 +1,4 @@
-# Public Bridge protocol, major 10
+# Public Bridge protocol, major 11
 
 This is the local client API for third-party frontends. Install `nosis-agent`,
 start **`nosis-bridge`** as a child process, and exchange UTF-8 newline-delimited
@@ -15,7 +15,7 @@ There is no fixed small line limit: checkpoints can contain the full transcript.
 
 ## Stability and scope
 
-Every `session_ready` advertises `protocol_version: 10`. Clients must check this
+Every `session_ready` advertises `protocol_version: 11`. Clients must check this
 before using the session. A breaking change to documented public fields or
 semantics increments this major and is recorded in this document. Additive fields
 and event kinds may appear within a major; ignore unknown fields/events. This is
@@ -27,7 +27,7 @@ for a new Session. Use the stored Session ID to resume one.
 
 A standalone owner initializes configuration and warms the default provider SDK,
 tokenizer and TLS trust context once, without resolving credentials or calling a
-model, then emits `{"type":"bridge_ready","protocol_version":10}`. With a resident
+model, then emits `{"type":"bridge_ready","protocol_version":11}`. With a resident
 `nosis-server` for the same configuration directory, the process instead relays
 protocol messages to that host over its authenticated local endpoint; the host owns
 configuration initialization, warmup and `bridge_ready`.
@@ -134,7 +134,9 @@ with `SessionAlreadyOpenError` and preserves the current binding. Use
 ordinary turn events. The scheduled Turn can send output and terminal events to
 an attached client. It uses the Session's permission preset and runs unattended.
 
-Major 10 also allows asynchronous results to start a turn on a live channel.
+In major 11, opening a Session with undelivered Job results can start a model
+turn immediately after the initial `session_ready` and `runtime_state` pair.
+Clients must be ready to handle this event even before sending any user input.
 `{"type":"job_result_turn_started","turn_id":"…"}` announces a fresh ID
 before ordinary turn events. It carries no prompt. Use this ID for steering and
 cancellation. Clients should neither send a follow-up command to trigger processing
@@ -352,8 +354,10 @@ Each newly available result queues a check on the Session worker. Results alread
 consumed by an active turn require no further work. If results remain, the worker
 starts one turn to consume them together. This includes arrivals after the last
 safe point of the previous turn. A batch containing results from an unattended
-turn runs unattended. Opening a Session alone never calls the model. Undelivered
-results survive restart and unfinished jobs recover as `interrupted`.
+turn runs unattended. On open, the Runtime recovers unfinished jobs as
+`interrupted` and queues the same check for all undelivered results, including
+question outcomes. An empty check never starts a turn. A committed delivery
+is not repeated, even if the process exited before the model replied.
 
 For `job_status`, `turn_id` identifies the originating turn even after that turn
 has ended. Background approvals and questions carry `job_id` and `session_id`;
@@ -366,7 +370,7 @@ than clearing them on terminal turn events.
 `idle` means no active turn; jobs can remain active. Idle-only channel release is
 rejected while jobs run or a result check is queued. Rebuilding an ExecutionPlane
 first cancels and joins its jobs. These teardown cancellations remain available
-for later delivery without starting a turn. Provider and Workspace changes use
+for delivery at the next safe point or Session reopen. Provider and Workspace changes use
 this same resource boundary.
 
 ## Events, order and transcript checkpoints
@@ -453,9 +457,9 @@ Forced termination cannot guarantee completed persistence.
 
 ```text
 spawn nosis-bridge (pipes)
-receive bridge_ready; check protocol_version == 10
+receive bridge_ready; check protocol_version == 11
 send channel_command(chat-1, open_session)
-receive channel_event(chat-1, session_ready); check protocol_version == 10; apply checkpoint
+receive channel_event(chat-1, session_ready); check protocol_version == 11; apply checkpoint
 receive channel_event(chat-1, runtime_state); apply snapshot
 send channel_command(chat-1, user_turn) with a fresh turn_id
 receive/render events; answer interactions by request_id

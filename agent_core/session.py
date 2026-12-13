@@ -47,6 +47,34 @@ JobExecutionStatus = Literal[
     "submitted", "running", "completed", "failed", "cancelled", "interrupted"
 ]
 
+# Missing edges are illegal. None denotes an identity not yet in this Session.
+TURN_TRANSITIONS: dict[TurnStatus | None, dict[str, TurnStatus]] = {
+    None: {"turn_started": "running"},
+    "running": {
+        "turn_completed": "completed",
+        "turn_failed": "failed",
+        "turn_cancelled": "cancelled",
+        "turn_interrupted": "interrupted",
+        "turn_recovered": "unknown",
+    },
+}
+JOB_TRANSITIONS: dict[JobExecutionStatus | None, dict[str, JobExecutionStatus]] = {
+    None: {"job_submitted": "submitted"},
+    "submitted": {
+        "job_started": "running",
+        "job_failed": "failed",
+        "job_cancelled": "cancelled",
+        "job_interrupted": "interrupted",
+    },
+    "running": {
+        "job_result_available": "running",
+        "job_completed": "completed",
+        "job_failed": "failed",
+        "job_cancelled": "cancelled",
+        "job_interrupted": "interrupted",
+    },
+}
+
 
 @dataclass(frozen=True)
 class Message:
@@ -129,10 +157,17 @@ class JobExecution:
     delivered_result_ids: set[str] = field(default_factory=set)
 
     @property
+    def active(self) -> bool:
+        return self.status in JOB_TRANSITIONS
+
+    def has_result(self, result_id: str) -> bool:
+        return result_id in self.pending_results or result_id in self.delivered_result_ids
+
+    @property
     def delivered(self) -> bool:
         return (
             self.delivered_turn_id is not None
-            and self.status not in {"submitted", "running"}
+            and not self.active
             and not self.pending_results
             and self.result_content is None
         )
@@ -209,7 +244,60 @@ class Session:
         self._sink = sink
 
     def apply_event(self, event: JournalEvent) -> None:
-        """Replay one durable event into runtime state."""
+        """Replay one durable event through the same checks as a live append."""
+        self._validate_event(event)
+        self._project(event)
+
+    def _validate_event(self, event: JournalEvent) -> None:
+        name, payload, turn_id = event.event_type, event.payload, event.turn_id
+        if name.startswith("turn_"):
+            if not turn_id:
+                raise ValueError(f"missing Turn ID for {name}")
+            turn = self.turns.get(turn_id)
+            state = turn.status if turn else None
+            target = TURN_TRANSITIONS.get(state, {}).get(name)
+            if target is None or payload.get("status") != target:
+                raise ValueError(
+                    f"illegal Turn transition {turn_id}: {state} -> {name} ({payload.get('status')})"
+                )
+            if name == "turn_started":
+                if self._current_turn_id is not None:
+                    raise ValueError(f"Turn {self._current_turn_id} is still running")
+                if payload["source"] not in get_args(TurnSource) or not isinstance(payload["interactive"], bool):
+                    raise ValueError(f"invalid Turn source or interactivity: {turn_id}")
+        elif name.startswith("job_"):
+            job_id = payload.get("job_id")
+            if not isinstance(job_id, str) or not job_id or turn_id not in self.turns:
+                raise ValueError(f"invalid Job identity or origin: {job_id}, {turn_id}")
+            job = self.jobs.get(job_id)
+            state = job.status if job else None
+            target = JOB_TRANSITIONS.get(state, {}).get(name)
+            incremental = name == "job_result_available"
+            status = state if incremental else payload.get("status")
+            if target is None or status != target:
+                raise ValueError(f"illegal Job transition {job_id}: {state} -> {name} ({status})")
+            if job is not None:
+                if job.origin_turn_id != turn_id or (not incremental and payload.get("kind") != job.kind):
+                    raise ValueError(f"Job identity changed: {job_id}")
+                if incremental and job.has_result(payload["result_id"]):
+                    raise ValueError(f"duplicate Job result: {job_id}/{payload['result_id']}")
+                if name == "job_completed" and job.kind == "ask_user" and "result_content" in payload:
+                    raise ValueError("ask_user results must be published per question")
+        elif name == "message_appended" and ("job_ids" in payload or "job_result_ids" in payload):
+            if not turn_id or turn_id != self._current_turn_id:
+                raise ValueError("Job delivery requires a running Turn")
+            ids = payload.get("job_ids", ())
+            updates = [(r["job_id"], r["result_id"]) for r in payload.get("job_result_ids", ())]
+            if len(ids) != len(set(ids)) or len(updates) != len(set(updates)):
+                raise ValueError("duplicate Job delivery")
+            for job_id in ids:
+                if job_id not in self.jobs or self.jobs[job_id].result_content is None:
+                    raise ValueError(f"no pending Job result: {job_id}")
+            for job_id, result_id in updates:
+                if job_id not in self.jobs or result_id not in self.jobs[job_id].pending_results:
+                    raise ValueError(f"no pending Job result: {job_id}/{result_id}")
+
+    def _project(self, event: JournalEvent) -> None:
         payload = event.payload
         if event.event_type == "message_appended" and isinstance(
             payload.get("message"), dict
@@ -252,20 +340,19 @@ class Session:
                         previous.input_tokens + input_tokens,
                         previous.cache_read_tokens + cache_read_tokens,
                     )
-        elif event.event_type == "turn_started" and event.turn_id:
+        elif event.event_type == "turn_started":
+            self._current_turn_id = event.turn_id
             self.turns[event.turn_id] = Turn(
                 event.turn_id,
-                "running",
+                payload["status"],
                 source=payload["source"],
                 interactive=payload["interactive"],
                 started_at=event.timestamp_utc,
             )
-        elif event.event_type.startswith("turn_") and event.turn_id:
-            turn = self.turns.get(event.turn_id)
-            if turn is None:
-                turn = Turn(event.turn_id, "unknown")
-                self.turns[event.turn_id] = turn
-            turn.status = payload.get("status", "unknown")
+        elif event.event_type.startswith("turn_"):
+            self._current_turn_id = None
+            turn = self.turns[event.turn_id]
+            turn.status = payload["status"]
             turn.finished_at = event.timestamp_utc
             turn.error = (
                 runtime_error_from_dict(payload["error"])
@@ -311,69 +398,30 @@ class Session:
                 execution.status = "unknown"
                 execution.completed_at = event.timestamp_utc
         elif event.event_type == "job_submitted":
-            job_id = payload.get("job_id")
-            if isinstance(job_id, str) and event.turn_id is not None:
-                self.jobs[job_id] = JobExecution(
-                    job_id=job_id,
-                    origin_turn_id=event.turn_id,
-                    kind=str(payload.get("kind", "")),
-                    status="submitted",
-                    submitted_at=event.timestamp_utc,
-                    details=dict(payload["details"]),
-                )
-        elif event.event_type == "job_result_available":
-            self.jobs[payload["job_id"]].pending_results[payload["result_id"]] = (
-                payload["output"]
+            job_id = payload["job_id"]
+            self.jobs[job_id] = JobExecution(
+                job_id=job_id,
+                origin_turn_id=event.turn_id,
+                kind=payload["kind"],
+                status=payload["status"],
+                submitted_at=event.timestamp_utc,
+                details=dict(payload["details"]),
             )
+        elif event.event_type == "job_result_available":
+            self.jobs[payload["job_id"]].pending_results[payload["result_id"]] = payload["output"]
         elif event.event_type == "job_started":
-            job_id = payload.get("job_id")
-            if isinstance(job_id, str) and event.turn_id is not None:
-                job = self.jobs.get(job_id)
-                if job is None:
-                    job = JobExecution(
-                        job_id, event.turn_id, str(payload.get("kind", "")), "running"
-                    )
-                    self.jobs[job_id] = job
-                job.status = "running"
-                job.started_at = event.timestamp_utc
-        elif event.event_type in {
-            "job_completed", "job_failed", "job_cancelled", "job_interrupted"
-        }:
-            job_id = payload.get("job_id")
-            if isinstance(job_id, str) and event.turn_id is not None:
-                job = self.jobs.get(job_id)
-                if job is None:
-                    job = JobExecution(
-                        job_id,
-                        event.turn_id,
-                        str(payload.get("kind", "")),
-                        "interrupted",
-                    )
-                    self.jobs[job_id] = job
-                status = payload.get("status")
-                job.status = (
-                    status
-                    if status in {
-                        "submitted",
-                        "running",
-                        "completed",
-                        "failed",
-                        "cancelled",
-                        "interrupted",
-                    }
-                    else "interrupted"
-                )
-                job.completed_at = event.timestamp_utc
-                job.elapsed_seconds = payload["elapsed_seconds"]
-                job.result_summary = payload["result_summary"]
-                if job.kind != "ask_user" or job.status != "completed":
-                    job.result_content = payload.get("result_content")
-                job.progress = payload["progress"]
-                job.error = (
-                    payload.get("error")
-                    if isinstance(payload.get("error"), str)
-                    else None
-                )
+            job = self.jobs[payload["job_id"]]
+            job.status = payload["status"]
+            job.started_at = event.timestamp_utc
+        elif event.event_type.startswith("job_"):
+            job = self.jobs[payload["job_id"]]
+            job.status = payload["status"]
+            job.completed_at = event.timestamp_utc
+            job.elapsed_seconds = payload["elapsed_seconds"]
+            job.result_summary = payload["result_summary"]
+            job.result_content = payload.get("result_content")
+            job.progress = payload["progress"]
+            job.error = payload.get("error")
         elif event.event_type == "context_archived":
             self.input_token_anchor = None
             self.archived_summary = (
@@ -391,61 +439,56 @@ class Session:
             self.plan = plan_snapshot_from_dict(payload["plan"])
 
     def recover(self) -> tuple[JournalEvent, ...]:
-        recovered: list[JournalEvent] = []
-        next_seq = self.journal[-1].seq + 1 if self.journal else 1
-        for turn in self.turns.values():
-            if turn.status == "running":
-                recovered.append(
-                    JournalEvent(
-                        seq=next_seq + len(recovered),
-                        event_id=str(uuid4()),
-                        event_type="turn_recovered",
-                        turn_id=turn.turn_id,
-                        timestamp_utc=datetime.now(timezone.utc),
-                        payload={"status": "unknown"},
+        with self._journal_lock:
+            recovered: list[JournalEvent] = []
+            next_seq = self.journal[-1].seq + 1 if self.journal else 1
+            if self._current_turn_id is not None:
+                recovered.append(JournalEvent(
+                    seq=next_seq,
+                    event_id=str(uuid4()),
+                    event_type="turn_recovered",
+                    turn_id=self._current_turn_id,
+                    timestamp_utc=datetime.now(timezone.utc),
+                    payload={"status": "unknown"},
+                ))
+            for execution in self.tool_executions.values():
+                if execution.status == "started":
+                    recovered.append(
+                        JournalEvent(
+                            seq=next_seq + len(recovered),
+                            event_id=str(uuid4()),
+                            event_type="tool_recovered",
+                            turn_id=execution.turn_id,
+                            timestamp_utc=datetime.now(timezone.utc),
+                            tool_call_id=execution.tool_call_id,
+                            payload={"status": "unknown"},
+                        )
                     )
-                )
-        for execution in self.tool_executions.values():
-            if execution.status == "started":
-                recovered.append(
-                    JournalEvent(
-                        seq=next_seq + len(recovered),
-                        event_id=str(uuid4()),
-                        event_type="tool_recovered",
-                        turn_id=execution.turn_id,
-                        timestamp_utc=datetime.now(timezone.utc),
-                        tool_call_id=execution.tool_call_id,
-                        payload={"status": "unknown"},
+            for job in self.jobs.values():
+                if job.active:
+                    recovered.append(
+                        JournalEvent(
+                            seq=next_seq + len(recovered),
+                            event_id=str(uuid4()),
+                            event_type="job_interrupted",
+                            turn_id=job.origin_turn_id,
+                            timestamp_utc=datetime.now(timezone.utc),
+                            payload={
+                                "job_id": job.job_id,
+                                "kind": job.kind,
+                                "status": "interrupted",
+                                # A crash has no reliable finish time. Do not count
+                                # process downtime as execution time.
+                                "elapsed_seconds": None if job.started_at is not None else 0.0,
+                                "result_summary": None,
+                                "progress": None,
+                                "result_content": '{"ok": false, "error": {"type": "interrupted"}}',
+                            },
+                        )
                     )
-                )
-        for job in self.jobs.values():
-            if job.status in {"submitted", "running"}:
-                recovered.append(
-                    JournalEvent(
-                        seq=next_seq + len(recovered),
-                        event_id=str(uuid4()),
-                        event_type="job_interrupted",
-                        turn_id=job.origin_turn_id,
-                        timestamp_utc=datetime.now(timezone.utc),
-                        payload={
-                            "job_id": job.job_id,
-                            "kind": job.kind,
-                            "status": "interrupted",
-                            # A crash has no reliable finish time. Do not count
-                            # process downtime as execution time.
-                            "elapsed_seconds": None if job.started_at is not None else 0.0,
-                            "result_summary": None,
-                            "progress": None,
-                            "result_content": '{"ok": false, "error": {"type": "interrupted"}}',
-                        },
-                    )
-                )
-        if recovered and self._sink is not None:
-            self._sink(tuple(recovered))
-        self.journal.extend(recovered)
-        for event in recovered:
-            self.apply_event(event)
-        return tuple(recovered)
+            if recovered:
+                self._commit(tuple(recovered))
+            return tuple(recovered)
 
     def begin_turn(
         self, turn_id: str | None = None, *, source: TurnSource = "user", interactive: bool = True,
@@ -458,7 +501,6 @@ class Session:
         self._event("turn_started", turn_id, {
             "status": "running", "source": source, "interactive": interactive,
         })
-        self._current_turn_id = turn_id
         return turn_id
 
     @property
@@ -488,7 +530,7 @@ class Session:
     ) -> None:
         turn_id = turn_id or self._current_turn_id
         if turn_id is None:
-            return
+            raise ValueError("no running Turn to finish")
         payload: dict[str, object] = {"status": status}
         if error is not None:
             payload["error"] = {
@@ -497,8 +539,6 @@ class Session:
                 "details": dict(error.details),
             }
         self._event(f"turn_{status}", turn_id, payload)
-        if turn_id == self._current_turn_id:
-            self._current_turn_id = None
 
     def tool_started(self, call: ToolCall, turn_id: str | None = None) -> None:
         turn_id = turn_id or self._current_turn_id
@@ -587,16 +627,17 @@ class Session:
 
     def job_result_available(
         self, job_id: str, result_id: str, output: JSONValue, turn_id: str
-    ) -> None:
-        self._event(
-            "job_result_available",
-            turn_id,
-            {
-                "job_id": job_id,
-                "result_id": result_id,
-                "output": output,
-            },
-        )
+    ) -> bool:
+        with self._journal_lock:
+            job = self.jobs.get(job_id)
+            if job and job.has_result(result_id):
+                return False
+            self._event(
+                "job_result_available",
+                turn_id,
+                {"job_id": job_id, "result_id": result_id, "output": output},
+            )
+            return True
 
     def job_finished(
         self,
@@ -763,11 +804,18 @@ class Session:
                 tool_call_id=tool_call_id,
                 payload=payload,
             )
-            if self._sink is not None:
-                self._sink((event,))
-            self.journal.append(event)
-            self.apply_event(event)
+            self._commit((event,))
         return event
+
+    def _commit(self, events: tuple[JournalEvent, ...]) -> None:
+        # Recovery batches contain one independent transition per identity.
+        for event in events:
+            self._validate_event(event)
+        if self._sink is not None:
+            self._sink(events)
+        self.journal.extend(events)
+        for event in events:
+            self._project(event)
 
 
 def message_to_dict(

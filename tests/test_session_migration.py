@@ -34,6 +34,21 @@ def write_journal(path: Path, records: list[dict[str, object]]) -> bytes:
     return body
 
 
+def write_job_journal(path: Path, records: list[dict], **jobs: str) -> bytes:
+    events = [event(1, "turn_started", {"status": "running", "source": "user", "interactive": True})]
+    for job_id, kind in jobs.items():
+        identity = {"job_id": job_id, "kind": kind}
+        events.extend([
+            event(len(events) + 1, "job_submitted", {**identity, "status": "submitted", "details": {}}),
+            event(len(events) + 2, "job_started", {**identity, "status": "running"}),
+        ])
+    events.extend(records)
+    events.append(event(len(events) + 1, "turn_completed", {"status": "completed"}))
+    return write_journal(path, [
+        {**record, "seq": seq, "event_id": f"event-{seq}"} for seq, record in enumerate(events, 1)
+    ])
+
+
 def run_migration(root: Path, *, check: bool = True) -> subprocess.CompletedProcess[str]:
     return subprocess.run(
         [sys.executable, str(SCRIPT), "--sessions-dir", str(root)],
@@ -49,12 +64,14 @@ class SessionMigrationTest(unittest.TestCase):
             path = session_log_path(root, Path(directory), "main")
             child = path.parent / "subagents" / "child" / "child.jsonl"
             old = event(1, "turn_started", {"status": "running"})
-            existing = event(3, "turn_started", {
+            existing = event(5, "turn_started", {
                 "status": "running", "source": "job_result", "interactive": False,
             })
             original = write_journal(path, [
                 old,
-                {**event(2, "turn_started", {"status": "running"}), "turn_id": "timed"},
+                event(2, "turn_completed", {"status": "completed"}),
+                {**event(3, "turn_started", {"status": "running"}), "turn_id": "timed"},
+                {**event(4, "turn_completed", {"status": "completed"}), "turn_id": "timed"},
                 {**existing, "turn_id": "result"},
             ])
             write_journal(child, [old])
@@ -234,7 +251,7 @@ class SessionMigrationTest(unittest.TestCase):
                         },
                     ),
                 ]
-                original = write_journal(path, records)
+                original = write_job_journal(path, records, answer="ask_user")
                 run_migration(root)
                 restored = JsonlSessionStore(root, group_by_workspace=False).load(
                     "s", recover=False
@@ -285,7 +302,7 @@ class SessionMigrationTest(unittest.TestCase):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
             path = root / "s" / "s.jsonl"
-            write_journal(
+            write_job_journal(
                 path,
                 [
                     event(
@@ -307,6 +324,7 @@ class SessionMigrationTest(unittest.TestCase):
                         },
                     )
                 ],
+                answer="ask_user",
             )
             run_migration(root)
             restored = JsonlSessionStore(root, group_by_workspace=False).load(
@@ -340,21 +358,21 @@ class SessionMigrationTest(unittest.TestCase):
                 "questions": [*batch["questions"], {"id": "q2", "question": "Client?"}],
                 "answers": [*batch["answers"], {"question_id": "q2", "cancelled": True}],
             }
-            write_journal(path, [
+            write_job_journal(path, [
                 event(1, "job_completed", {**terminal, "job_id": "delivered"}),
                 event(2, "message_appended", {
                     "message": {"role": "user", "content": "Redis", "origin": "user_interaction"},
                     "job_ids": ["delivered"], "user_source": "question_response",
                 }),
-                event(3, "job_submitted", {"job_id": "pending", "kind": "ask_user", "details": {}}),
                 event(4, "job_result_available", {"job_id": "pending", "result_id": "q1", "output": batch}),
                 event(5, "job_completed", {**terminal, "job_id": "pending"}),
                 event(6, "job_completed", {**terminal, "job_id": "group", "result_content": json.dumps(grouped)}),
-            ])
+            ], delivered="ask_user", pending="ask_user", group="ask_user")
             run_migration(root)
             self.assertIn("Migrated 0 Session journal(s)", run_migration(root).stdout)
             restored = JsonlSessionStore(root, group_by_workspace=False).load("s", recover=False)
-            self.assertEqual([e.seq for e in restored.journal], list(range(1, 9)))
+            self.assertEqual([e.seq for e in restored.journal], list(range(1, 17)))
+            self.assertTrue(restored.jobs["delivered"].delivered)
             self.assertEqual(restored.jobs["group"].result_summary, {"answered": 1, "cancelled": 1, "total": 2})
             restored.begin_turn("next")
             self.assertTrue(restored.deliver_job_results(datetime.now(timezone.utc)))
@@ -364,14 +382,53 @@ class SessionMigrationTest(unittest.TestCase):
             self.assertIn("Question [q2]: Client?\nUser cancelled", restored.user_anchors[3].content)
             self.assertFalse(restored.deliver_job_results(datetime.now(timezone.utc)))
 
+    def test_previously_appended_answer_moves_before_completion_without_changing_ids(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            path = root / "s" / "s.jsonl"
+            original = write_job_journal(path, [
+                event(1, "job_completed", {
+                    "job_id": "ask", "kind": "ask_user", "status": "completed",
+                    "elapsed_seconds": 1, "progress": None, "result_summary": {"answered": 1},
+                }),
+                event(2, "job_result_available", {
+                    "job_id": "ask", "result_id": "q1",
+                    "output": {
+                        "questions": [{"id": "q1", "question": "Store?"}],
+                        "answers": [{"question_id": "q1", "text": "Redis"}],
+                    },
+                }),
+            ], ask="ask_user")
+            store = JsonlSessionStore(root, group_by_workspace=False)
+            with self.assertRaisesRegex(ValueError, "illegal Job transition"):
+                store.load("s")
+            run_migration(root)
+            restored = store.load("s")
+            self.assertEqual([e.event_id for e in restored.journal[3:5]], ["event-5", "event-4"])
+            self.assertEqual(list(restored.jobs["ask"].pending_results), ["q1"])
+            self.assertIn("Migrated 0 Session journal(s)", run_migration(root).stdout)
+            self.assertEqual(path.with_suffix(".jsonl.bak").read_bytes(), original)
+
+    def test_invalid_transition_aborts_before_rewriting(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            path = root / "s" / "s.jsonl"
+            original = write_journal(path, [
+                event(1, "turn_started", {"status": "running"}),
+                event(2, "turn_completed", {"status": "completed"}),
+                event(3, "turn_failed", {"status": "failed"}),
+            ])
+            result = run_migration(root, check=False)
+            self.assertNotEqual(result.returncode, 0)
+            self.assertIn("illegal Turn transition", result.stderr)
+            self.assertEqual(path.read_bytes(), original)
+            self.assertFalse(path.with_suffix(".jsonl.bak").exists())
+
     def test_migration_strips_a_cancelled_question_result_without_publishing_it(self):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
             path = root / "s" / "s.jsonl"
-            write_journal(path, [
-                event(1, "job_submitted", {
-                    "job_id": "cancelled", "kind": "ask_user", "details": {},
-                }),
+            write_job_journal(path, [
                 event(2, "job_completed", {
                     "job_id": "cancelled", "kind": "ask_user", "status": "cancelled",
                     "elapsed_seconds": 1.0, "result_summary": None, "progress": None,
@@ -379,7 +436,7 @@ class SessionMigrationTest(unittest.TestCase):
                         {"ok": False, "error": {"type": "cancelled"}}
                     ),
                 }),
-            ])
+            ], cancelled="ask_user")
             run_migration(root)
             restored = JsonlSessionStore(root, group_by_workspace=False).load(
                 "s", recover=False
@@ -600,16 +657,11 @@ class SessionMigrationTest(unittest.TestCase):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
             path = root / "session-1" / "session-1.jsonl"
-            body = write_journal(path, [
-                event(1, "job_submitted", {
-                    "job_id": "job-1", "kind": "shell", "status": "submitted",
-                    "details": {"command": "echo hi"},
-                }),
+            body = write_job_journal(path, [
                 event(2, "job_completed", {
                     "job_id": "job-1", "kind": "shell", "status": "completed",
                     "elapsed_seconds": 1.0, "result_summary": {"exit_code": 0}, "progress": None, "result_content": "hi",
                 }),
-                event(3, "job_submitted", {"job_id": "answer", "kind": "ask_user", "details": {}}),
                 event(4, "job_result_available", {
                     "job_id": "answer", "result_id": "q1",
                     "output": {
@@ -622,7 +674,7 @@ class SessionMigrationTest(unittest.TestCase):
                     "elapsed_seconds": 1.0, "progress": None,
                     "result_summary": {"answered": 1, "cancelled": 0, "total": 1},
                 }),
-            ])
+            ], **{"job-1": "shell", "answer": "ask_user"})
 
             result = run_migration(root)
 

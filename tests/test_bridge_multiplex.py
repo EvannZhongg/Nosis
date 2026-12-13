@@ -14,7 +14,7 @@ from threading import Event, Thread
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, patch
 
-from agent_core import IntervalTrigger, JsonlSessionStore, OneShotTrigger, SchedulerService, Workspace
+from agent_core import IntervalTrigger, JsonlSessionStore, OneShotTrigger, SchedulerService, Session, Workspace
 from interfaces.application_host import application_lock
 from interfaces.bridge_process import BridgeProcess
 from interfaces.local_bridge import ENDPOINT_FILENAME, LocalBridge
@@ -142,7 +142,7 @@ class MultiplexBridgeTest(unittest.IsolatedAsyncioTestCase):
         channel = self.bridge.open_channel(session_id)
         channel.send({**self.opening, "session_id": session_id})
         ready, _ = await self.until(channel, "session_ready")
-        self.assertEqual(ready["protocol_version"], 10)
+        self.assertEqual(ready["protocol_version"], 11)
         await self.until(channel, "runtime_state")
         return channel
 
@@ -164,6 +164,48 @@ class MultiplexBridgeTest(unittest.IsolatedAsyncioTestCase):
                     if run.schedule_id == schedule.schedule_id and run.status == status:
                         return run
                 await asyncio.sleep(0.025)
+
+    async def test_open_recovers_pending_results_in_one_unattended_turn(self):
+        store = JsonlSessionStore(self.root / "sessions")
+        session = Session("resumed")
+        session.begin_turn("user")
+        session.job_submitted("answer", "ask_user", "user", details={})
+        session.job_started("answer", "ask_user", "user")
+        session.finish_turn("completed")
+        session.job_result_available("answer", "q1", {
+            "questions": [{"id": "q1", "question": "Store?"}],
+            "answers": [{"question_id": "q1", "text": "Redis"}],
+        }, "user")
+        session.job_finished(
+            "answer", "ask_user", "completed", turn_id="user", result_content=None,
+            progress=None, elapsed_seconds=1, result_summary={"answered": 1},
+        )
+        session.begin_turn("scheduled", source="scheduled", interactive=False)
+        session.job_submitted("lost", "shell", "scheduled", details={})
+        store.append_events(session.session_id, session.journal, workspace=self.root)
+
+        channel = await self.open(session.session_id)
+        done, events = await self.until(channel, "turn_completed")
+        starts = [e["turn_id"] for e in events if e["type"] == "job_result_turn_started"]
+        self.assertEqual(starts, [done["turn_id"]])
+        self.assertEqual(len(self.http.requests), 1)
+        self.assertIn("User answer: Redis", self.http.requests[0][0])
+        await channel.close()
+
+        restored = store.load(session.session_id, recover=False)
+        turn = restored.turns[done["turn_id"]]
+        self.assertEqual(turn.source, "job_result")
+        self.assertFalse(turn.interactive)
+        self.assertEqual(restored.turns["scheduled"].status, "unknown")
+        self.assertEqual(restored.jobs["lost"].status, "interrupted")
+        self.assertTrue(all(job.delivered_turn_id == turn.turn_id for job in restored.jobs.values()))
+        self.assertFalse(restored.pending_job_results())
+
+        reopened = await self.open(session.session_id)
+        reopened.send({"type": "session_snapshot"})
+        _, events = await self.until(reopened, "session_ready")
+        self.assertFalse(any(e["type"] == "job_result_turn_started" for e in events))
+        self.assertEqual(len(self.http.requests), 1)
 
     async def test_each_idle_question_outcome_starts_a_turn_before_group_completion(self):
         channel = await self.open("questions")

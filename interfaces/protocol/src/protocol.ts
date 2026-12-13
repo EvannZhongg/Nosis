@@ -1,6 +1,6 @@
-// Public stdio Bridge protocol, major 10. Keep Python senders and the reference in sync.
+// Public stdio Bridge protocol, major 11. Keep Python senders and the reference in sync.
 
-export const PROTOCOL_VERSION = 10;
+export const PROTOCOL_VERSION = 11;
 
 export type JSONValue =
   | string
