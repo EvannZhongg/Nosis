@@ -402,7 +402,7 @@ class Session:
                         event_type="turn_recovered",
                         turn_id=turn.turn_id,
                         timestamp_utc=datetime.now(timezone.utc),
-                        payload={"status": "unknown"},
+                        payload={"status": "unknown", "item_cursor": len(self.items)},
                     )
                 )
         for execution in self.tool_executions.values():
@@ -489,7 +489,7 @@ class Session:
         turn_id = turn_id or self._current_turn_id
         if turn_id is None:
             return
-        payload: dict[str, object] = {"status": status}
+        payload: dict[str, object] = {"status": status, "item_cursor": len(self.items)}
         if error is not None:
             payload["error"] = {
                 "type": error.type,

@@ -277,6 +277,7 @@ class SessionJournalTest(unittest.TestCase):
             session.journal[-1].payload,
             {
                 "status": "failed",
+                "item_cursor": 0,
                 "error": {
                     "type": "ProviderProtocolError",
                     "message": "invalid streamed arguments",

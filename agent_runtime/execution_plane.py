@@ -23,7 +23,7 @@ from agent_core.hooks import HookRunner
 from .desktop import DesktopCapability
 
 if TYPE_CHECKING:
-    from .session_title import SessionTitleTask
+    from .session_metadata import SessionSummaryTask, SessionTitleTask
     from agent_core.mcp.manager import McpClientManager
     from .config import PromptTemplates
     from .plugins import PluginAgent
@@ -54,6 +54,7 @@ class ExecutionPlane:
     tool_settings: ToolSettings = field(default_factory=ToolSettings)
     memory: MemoryManager | None = None
     title_task: "SessionTitleTask | None" = None
+    summary_task: "SessionSummaryTask | None" = None
     agent: Agent | None = None
     jobs: JobManager | None = None
     context_window: ContextWindow | None = None
@@ -83,10 +84,11 @@ class ExecutionPlane:
             self.jobs.cancel_all_and_wait()
         if self.computer is not None:
             self.computer.clear_observation()
-        title_task = self.title_task
+        for task in (self.title_task, self.summary_task):
+            if task is not None:
+                task.close()
         self.title_task = None
-        if title_task is not None:
-            title_task.close()
+        self.summary_task = None
         self.jobs = None
         self.agent = None
         self.memory = None

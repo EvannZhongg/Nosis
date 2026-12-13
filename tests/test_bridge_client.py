@@ -319,6 +319,7 @@ print(json.dumps({'helper': str(_sandbox_executable()), 'exit_code': result.exit
         agent = json.loads(agent_path.read_text(encoding="utf-8"))
         agent["memory"]["enabled"] = False
         agent["generate_session_title"] = False
+        agent["generate_session_summary"] = False
         agent["mcp"]["enabled"] = False
         agent["provider"]["max_retries"] = 0
         agent["skills"] = {"global_paths": [], "workspace_paths": []}
@@ -407,6 +408,7 @@ print(json.dumps({'helper': str(_sandbox_executable()), 'exit_code': result.exit
         path = config / "agent_config.json"
         agent = json.loads(path.read_text(encoding="utf-8"))
         agent["generate_session_title"] = False
+        agent["generate_session_summary"] = False
         agent["memory"]["enabled"] = False
         agent["mcp"]["enabled"] = False
         agent["provider"]["max_retries"] = 0

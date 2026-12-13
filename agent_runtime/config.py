@@ -39,6 +39,7 @@ PROMPT_FILENAMES = (
     "GlobalMemory.md",
     "WorkspaceMemory.md",
     "SessionTitle.md",
+    "SessionSummary.md",
 )
 _ENV_REFERENCE = re.compile(r"\$\{([A-Za-z_][A-Za-z0-9_]*)\}")
 
@@ -88,6 +89,7 @@ class PromptTemplates:
     global_memory: str
     workspace_memory: str
     session_title: str
+    session_summary: str
 
 
 def default_config_directory() -> Path:
@@ -344,6 +346,9 @@ def load_prompt_templates(directory: Path) -> PromptTemplates:
         ),
         session_title=(
             (directory / "SessionTitle.md").read_text(encoding="utf-8").strip()
+        ),
+        session_summary=(
+            (directory / "SessionSummary.md").read_text(encoding="utf-8").strip()
         ),
     )
 

@@ -148,6 +148,7 @@ def open_session_message(
         "GlobalMemory.md": "Reconcile global memory as JSON.",
         "WorkspaceMemory.md": "Reconcile workspace memory as JSON.",
         "SessionTitle.md": "Name this conversation: {{conversation}}",
+        "SessionSummary.md": "Summarize this session for routing.",
     }.items():
         path = prompts / filename
         if not path.exists():
@@ -182,6 +183,7 @@ def open_session_message(
     resolved_agent_config = {
         "default_permission_preset": "ask_for_approval",
         "generate_session_title": False,
+        "generate_session_summary": False,
         "provider": {
             "request_timeout_seconds": 300,
             "max_retries": 2,

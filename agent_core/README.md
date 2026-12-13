@@ -68,6 +68,16 @@ Workspace 分组按 `workspace.json` 的 `updated` 降序排列，时间相同�
 
 Runtime 通过 `JsonlSessionStore.open_journal()` 持有当前 Session 的写入句柄，Session 关闭或切换时释放；子 Agent 在执行期间持有自己的句柄。Windows 句柄仅共享读取，阻止同用户子进程删除、重命名或覆盖打开的 Journal，Runtime 继续通过原句柄追加并 fsync。保护不覆盖已关闭的 Session、其他 Session 文件、POSIX 删除语义或能够终止 Runtime 的进程，不等同于独立权限的审计存储。
 
+`session.json` 还记录以下三个字段。游标按原始 `Session.items` 计数，包含工具调用和工具结果，不受上下文压缩影响。
+
+| 字段 | 含义 |
+| --- | --- |
+| `item_cursor` | 最近一次 Turn 结束时的 `len(session.items)`，包含失败、取消和中断恢复，初始为 0 |
+| `routing_summary` | 主 Session 的路由摘要，以一段自然语言字符串保存。未生成时为 `null` |
+| `routing_summary_item_cursor` | 摘要输入快照的结束位置，未生成时为 0 |
+
+摘要与其游标原子写入。即使生成期间已有新 Turn 完成，摘要游标仍指向原快照边界。分叉时按保留的 Turn 重建当前位置，编辑首条消息会同时清空原摘要和摘要游标。
+
 `PlanManager` 从最新 `plan_updated` 事件恢复当前计划。计划可跨 Turn 延续，每个步骤记录状态以及不超过 500 字符的结果或阻塞原因。
 
 较大的 Tool 输出由 `ToolResultNormalizer` 保存为 Session Artifact，只把可控大小的预览和 Artifact 引用送回模型。Artifact 是按行读取的文本阅读视图：结构化结果按字段路径展开，字符串保留正文换行，超长行分段写入；Shell spool 也经过同一落盘处理。该视图不作为原始 JSON 解析。
@@ -80,6 +90,7 @@ Runtime 通过 `JsonlSessionStore.open_journal()` 持有当前 Session 的写入
 | `workspace_metadata.py` | Workspace 元数据、使用时间与并发写入 |
 | `plan.py` | 计划状态、更新与序列化 |
 | `session_title.py` | 首条输入生成初始标题、首个完成单元后异步生成标题 |
+| `session_summary.py` | 生成并校验独立于上下文压缩的路由摘要 |
 | `tool_result.py` | Tool 输出预算、预览和 Artifact 落盘 |
 
 ## 上下文与内容

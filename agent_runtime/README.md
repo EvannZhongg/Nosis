@@ -137,7 +137,7 @@ Workspace 与 Session 元数据的首次登记由 Core 持久化层负责。成�
 | `tool_config.json` | Web Search、Web Fetch 的 provider 与密钥配置 |
 | `im_channels.json` | 移动端 / IM 通道配置，默认提供禁用的飞书模板；由 `interfaces/mobile` 读取 |
 | `.env` | `${ENV_NAME}` 引用的密钥，由 `settings.py` 读写 |
-| `prompts/` | `Soul.md`、`SubAgent.md`、`Consolidator.md`、`GlobalMemory.md`、`WorkspaceMemory.md`、`SessionTitle.md` |
+| `prompts/` | `Soul.md`、`SubAgent.md`、`Consolidator.md`、`GlobalMemory.md`、`WorkspaceMemory.md`、`SessionTitle.md`、`SessionSummary.md` |
 | `skills/` | standalone Skill |
 | `plugins/` | Plugin 安装目录 |
 | `AGENTS.md` | 用户级全局 Workspace Instruction |
@@ -182,7 +182,9 @@ Provider 路由按以下链解析：
 具体 subagent role → subagent 默认值 → main_agent
 ```
 
-空字符串表示继续继承。`fast_model` 是独立的一路，只服务长期记忆合并，不参与上面的子 Agent 链；未配置时沿用当前选中的主模型，主 Agent 与子 Agent 的记忆合并共享这个 Provider。上下文压缩始终使用当前 Agent 自己的 LLM，复用原请求前缀。压缩和记忆调用直接写入所属 Session 的 JSONL Journal，记录实际模型、任务、状态、耗时和用量，不进入对话上下文；子 Agent 调用保存在子 Session 中。图片生成使用独立 `image_generation` 配置；模型请求超时和额外重试次数来自 `agent_config.json` 的 `provider` 字段。
+空字符串表示继续继承。`fast_model` 用于长期记忆合并、Session 标题和路由摘要，未配置时沿用当前选中的主模型。主 Agent 与子 Agent 的记忆合并共享这个 Provider。上下文压缩始终使用当前 Agent 自己的 LLM，复用原请求前缀。辅助调用在所属 Session 的 JSONL Journal 中记录实际模型、任务、状态、耗时和用量。图片生成使用独立 `image_generation` 配置，模型请求超时和额外重试次数来自 `agent_config.json` 的 `provider` 字段。
+
+`agent_config.json` 中的 `generate_session_summary` 默认为 `true`，与标题开关相互独立。主 Session 首轮成功结束后，Runtime 按 `SessionSummary.md` 在后台生成一次路由摘要。继承主模型时沿用主请求的系统提示、工具定义和上下文前缀，独立快速模型只接收用户与助手的文本及附件说明。摘要写入 `session.json`，不进入后续对话，也不改变压缩检查点。首轮失败、取消或摘要生成失败后，后续 Turn 不补生成。
 
 图片生成的尺寸按 `image_generation.model` 的 LiteLLM 路由映射：OpenRouter 使用 `image_config.aspect_ratio/image_size`，Gemini（含 Vertex AI Gemini）使用 `imageConfig.aspectRatio/imageSize`，OpenAI 与 Azure 使用原生 `size`。OpenAI 的 `1K/2K/4K` 分别以最长边 `1024/2048/3840` 像素为目标，在 16 像素网格上保持精确比例；`1K` 在必要时增大到满足最小像素数。例如 GPT Image 2 的 `1K + 16:9` 为 `1280x720`，`2K + 16:9` 为 `2048x1152`，`4K + 16:9` 为 `3840x2160`。也可直接指定 `image_size: "1536x864"` 或 `"auto"`；显式尺寸须与所配置的比例一致，`auto` 不可同时指定固定比例。超出模型像素或边长限制的组合直接报错（例如 `4K + 1:1`），不会自动降低尺寸；分辨率不映射到 `quality`。OpenRouter 的文本生图和参考图生图统一通过 LiteLLM Chat Completions 传递尺寸与图片，避免图片编辑适配器丢弃尺寸配置。
 
@@ -270,7 +272,7 @@ Scheduler 使用任务的 `schedule_session_id` 提交 Turn，Runtime 使用该 
 | `turn_runner.py` | Turn、steer、cancel 和结果 |
 | `scheduled_turn.py` | 定时 Turn 请求与完成结果 |
 | `role_tools.py` | 把角色声明在装配完成的 Catalog 与 MCP 选择上展开为 ToolSet |
-| `session_title.py` | 执行面持有的 Session 命名任务 |
+| `session_metadata.py` | 执行面持有的 Session 标题和路由摘要任务 |
 | `config.py` | 配置目录初始化、Provider 与 Prompt 读取 |
 | `settings.py` | 配置快照、校验、写入和 fingerprint |
 | `plugins.py` | Plugin manifest、Skill、MCP、Agent 与 Hook component 发现 |

@@ -197,7 +197,10 @@ def benchmark(args):
                 provider_document = original
             else:
                 agent = json.loads((config / "agent_config.json").read_text(encoding="utf-8"))
-                agent.update(generate_session_title=False, max_generation_tokens=256, subagent_roles={})
+                agent.update(
+                    generate_session_title=False, generate_session_summary=False,
+                    max_generation_tokens=256, subagent_roles={},
+                )
                 agent["provider"] = {"request_timeout_seconds": 60, "max_retries": 0}
                 agent["memory"]["enabled"] = False
                 agent["mcp"]["enabled"] = False

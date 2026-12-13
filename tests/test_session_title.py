@@ -191,7 +191,7 @@ class SessionTitleRuntimeTest(unittest.TestCase):
                 if cancel:
                     plane.title_task._control.cancel()
                 if failure:
-                    with self.assertLogs("agent_runtime.session_title", level="ERROR"):
+                    with self.assertLogs("agent_runtime.session_metadata", level="ERROR"):
                         fast.release.set()
                         plane.title_task._thread.join(3)
                 else:

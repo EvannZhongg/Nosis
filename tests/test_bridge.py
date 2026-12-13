@@ -1061,7 +1061,8 @@ class BridgeCancellationTest(BridgeTestCase):
                         results.append(bridge.host.turns.run_turn(
                             "t1", "work",
                             lambda: SimpleNamespace(
-                                agent=WaitingAgent(), memory=None, computer=None, runtime_warnings=(),
+                                agent=WaitingAgent(), memory=None, summary_task=None,
+                                computer=None, runtime_warnings=(),
                             ),
                             lambda: (),
                         ))
@@ -2085,6 +2086,7 @@ class ScheduledTurnTest(unittest.TestCase):
                     (),
                     {
                         "agent": ScheduledAgent(state.session),
+                        "summary_task": None,
                         "jobs": type("Jobs", (), {"snapshot": lambda self: []})(),
                         "memory": None,
                         "computer": None,

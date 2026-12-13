@@ -483,7 +483,9 @@ class DesktopTurnCleanupTest(unittest.TestCase):
                 computer = Mock()
                 agent = Mock()
                 agent.run.side_effect = error
-                plane = SimpleNamespace(agent=agent, memory=None, computer=computer, runtime_warnings=())
+                plane = SimpleNamespace(
+                    agent=agent, memory=None, summary_task=None, computer=computer, runtime_warnings=(),
+                )
                 result = runner.run_turn("turn", "request", lambda: plane, tuple)
                 self.assertEqual(result.status, expected)
                 computer.release_input.assert_called_once_with()

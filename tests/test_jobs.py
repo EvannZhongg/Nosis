@@ -188,7 +188,7 @@ class BackgroundJobTest(unittest.TestCase):
             )
             agent = Agent(provider, session, "system", CONSOLIDATOR_PROMPT, CONFIG,
                           ToolCatalog((ShellTool(),)).select(("shell",), context), context)
-            plane = SimpleNamespace(agent=agent, memory=None, computer=None, runtime_warnings=())
+            plane = SimpleNamespace(agent=agent, memory=None, summary_task=None, computer=None, runtime_warnings=())
 
             def on_event(event, turn_id):
                 if isinstance(event, ModelCompletedEvent) and event.model_call_index == 2:
@@ -241,7 +241,7 @@ class BackgroundJobTest(unittest.TestCase):
         )
         agent = Agent(provider, session, "system", CONSOLIDATOR_PROMPT, CONFIG,
                       ToolCatalog((ShellTool(),)).select(("shell",), context), context)
-        plane = SimpleNamespace(agent=agent, memory=None, computer=None, runtime_warnings=())
+        plane = SimpleNamespace(agent=agent, memory=None, summary_task=None, computer=None, runtime_warnings=())
 
         def on_event(event, turn_id):
             if isinstance(event, ModelCompletedEvent) and event.model_call_index == 2:

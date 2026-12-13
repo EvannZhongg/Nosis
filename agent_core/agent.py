@@ -8,6 +8,7 @@ from .context_manager import ContextManager, ContextWindow, ContextWindowExceede
 from .llm import (
     AuxiliaryModelCall,
     LLMProvider,
+    LLMRequest,
     with_generation_limit,
 )
 from .session import Session, TurnSource
@@ -195,8 +196,11 @@ class Agent:
             media_root=context.workspace.path,
         )
 
+    def build_request(self, turn_control: TurnControl | None = None) -> LLMRequest:
+        return self._context.build_request(self._tools.definitions_for(turn_control))
+
     def context_window(self, turn_control: TurnControl | None = None) -> ContextWindow:
-        request = self._context.build_request(self._tools.definitions_for(turn_control))
+        request = self.build_request(turn_control)
         return self._context.window(self._context.measure_input_tokens(request).tokens)
 
     def run(
@@ -310,7 +314,7 @@ class Agent:
         while True:
             check_execution()
             continuation.apply_jobs()
-            request = self._context.build_request(self._tools.definitions_for(turn_control))
+            request = self.build_request(turn_control)
             token_estimate = self._context.measure_input_tokens(request)
             input_tokens = token_estimate.tokens
             if on_event is not None:

@@ -56,7 +56,7 @@ from .settings import EnvironmentReloader, configuration_fingerprint
 from .callbacks import RuntimeCallbacks
 from .desktop import DesktopCapability
 from .session_controller import SessionRuntimeController
-from .session_title import SessionTitleTask
+from .session_metadata import SessionSummaryTask, SessionTitleTask
 
 
 class ExecutionPlaneManager:
@@ -470,6 +470,10 @@ class ExecutionPlaneManager:
                 plane.title_task = SessionTitleTask(
                     session.session, session.store, fast_provider, prompts.session_title,
                     self.callbacks.on_session_title,
+                )
+            if agent_config.generate_session_summary and not session.session.turns:
+                plane.summary_task = SessionSummaryTask(
+                    session.session, session.store, fast_provider, prompts.session_summary,
                 )
             plane.agent = agent
             plane.context_window = agent.context_window(turn_control)

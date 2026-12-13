@@ -75,6 +75,39 @@ class SessionMetadataTest(unittest.TestCase):
         self.store.list_sessions()
         self.assertEqual(self.metadata("session")["updated"], format_utc(self.now))
 
+    def test_cursor_tracks_only_finished_turns_including_recovery(self) -> None:
+        session = Session("s")
+        with self.store.open_journal("s", self.root) as sink:
+            session.attach_journal_sink(sink)
+            for index, status in enumerate(("completed", "cancelled", "failed", "interrupted")):
+                session.begin_turn()
+                session.add_item("user", "hello")
+                self.assertEqual(self.metadata("s")["item_cursor"], index)
+                session.finish_turn(status)
+                self.assertEqual(self.metadata("s")["item_cursor"], index + 1)
+            session.begin_turn()
+            session.add_item("user", "interrupted")
+            session.recover()
+            self.assertEqual(self.metadata("s")["item_cursor"], 5)
+
+    def test_fork_projects_the_retained_cursor_and_summary(self) -> None:
+        session = Session("source")
+        for turn in ("one", "two"):
+            session.begin_turn(turn)
+            session.add_item("user", turn)
+            session.add_item("assistant", "done")
+            session.finish_turn("completed")
+        self.store.append_events("source", session.journal, self.root)
+        summary = "本次会话负责代码审查。"
+        self.store.set_routing_summary("source", summary, 2)
+        for source, target, cursor in (("source", "fork", 2), ("fork", "empty", 0)):
+            anchor = self.store.editable_user_messages(source)[0]["anchor_id"]
+            self.store.fork_session(source, target, anchor)
+            metadata = self.metadata(target)
+            self.assertEqual(metadata["item_cursor"], cursor)
+            self.assertEqual(metadata["routing_summary_item_cursor"], cursor)
+            self.assertEqual(metadata["routing_summary"], summary if cursor else None)
+
     def test_fork_has_its_own_identity_and_creation_time(self) -> None:
         session = Session("source")
         session.begin_turn("turn")

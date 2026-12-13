@@ -133,9 +133,14 @@ class JsonlSessionStore:
                 new_session_id, metadata["workspace_id"], created=now, updated=now,
             ))
             prefix = tuple(source.journal[:turn_start])
+            # Replaying the retained turn boundaries advances this cursor.
+            metadata["item_cursor"] = 0
             # Editing the first message starts a new conversation to be named.
             if not any(event.event_type == "message_appended" for event in prefix):
-                metadata.update(title="", title_source="initial")
+                metadata.update(
+                    title="", title_source="initial",
+                    routing_summary=None, routing_summary_item_cursor=0,
+                )
 
             with self._locked_session(new_session_id):
                 if self._find_session_directory(new_session_id) is not None:
@@ -450,6 +455,17 @@ class JsonlSessionStore:
             _write_session_metadata(directory, metadata)
             return True
 
+    def set_routing_summary(
+        self, session_id: str, summary: str, item_cursor: int,
+    ) -> None:
+        with self._locked_session(session_id):
+            directory = self._find_session_directory(session_id)
+            if directory is None:
+                raise ValueError(f"session does not exist: {session_id!r}")
+            metadata = _session_metadata(directory)
+            metadata.update(routing_summary=summary, routing_summary_item_cursor=item_cursor)
+            _write_session_metadata(directory, metadata)
+
     @contextmanager
     def open_journal(
         self, session_id: str, workspace: Path | str | None = None,
@@ -721,6 +737,7 @@ def _new_session_metadata(session_id: str, workspace_id: str | None) -> dict[str
     now = datetime.now(timezone.utc)
     return {
         "title": "", "title_source": "initial", "has_activity": False,
+        "item_cursor": 0, "routing_summary": None, "routing_summary_item_cursor": 0,
         **_session_identity_metadata(session_id, workspace_id, created=now, updated=now),
     }
 
@@ -740,6 +757,9 @@ def _update_session_metadata(
     metadata = _session_metadata(directory)
     changed = False
     for event in events:
+        if event.event_type.startswith("turn_") and "item_cursor" in event.payload:
+            metadata["item_cursor"] = event.payload["item_cursor"]
+            changed = True
         if event.event_type == "permission_preset_changed":
             metadata["permission_preset"] = PermissionPreset(str(event.payload["preset"])).value
             changed = True

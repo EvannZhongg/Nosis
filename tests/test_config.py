@@ -11,6 +11,7 @@ from agent_core import DirectorySkillSource, PermissionPreset, SkillLoader, load
 from agent_core.providers import ModelProvider
 from agent_runtime.config import (
     DEFAULT_CONFIG_FILENAMES,
+    PROMPT_FILENAMES,
     ModelConfig,
     load_tool_settings,
     configured_role_names,
@@ -74,13 +75,14 @@ class ConfigTest(unittest.TestCase):
                 PermissionPreset.ASK_FOR_APPROVAL,
             )
 
-    def test_existing_agent_config_can_omit_session_title_generation_switch(self) -> None:
+    def test_existing_agent_config_can_omit_session_generation_switches(self) -> None:
         with tempfile.TemporaryDirectory() as directory:
             config_directory = Path(directory)
             initialize_config_directory(config_directory)
             path = config_directory / "agent_config.json"
             document = json.loads(path.read_text(encoding="utf-8"))
             del document["generate_session_title"]
+            del document["generate_session_summary"]
             path.write_text(json.dumps(document), encoding="utf-8")
             preserved = path.read_bytes()
 
@@ -88,6 +90,7 @@ class ConfigTest(unittest.TestCase):
 
             self.assertEqual(path.read_bytes(), preserved)
             self.assertTrue(load_agent_config(path).generate_session_title)
+            self.assertTrue(load_agent_config(path).generate_session_summary)
 
     def test_fast_model_selection_and_inheritance(self) -> None:
         with tempfile.TemporaryDirectory() as directory:
@@ -276,6 +279,7 @@ class ConfigTest(unittest.TestCase):
                     config_directory / "prompts" / "GlobalMemory.md",
                     config_directory / "prompts" / "WorkspaceMemory.md",
                     config_directory / "prompts" / "SessionTitle.md",
+                    config_directory / "prompts" / "SessionSummary.md",
                     config_directory / "skills" / "plugin-creator",
                     config_directory / "skills" / "skill-creator",
                     config_directory / "plugins" / "playwright",
@@ -347,6 +351,9 @@ class ConfigTest(unittest.TestCase):
             self.assertIn("compact replacement checkpoint", prompts.consolidator)
             self.assertIn("global long-term memory", prompts.global_memory)
             self.assertIn("currently bound workspace", prompts.workspace_memory)
+            self.assertTrue(agent_config["generate_session_summary"])
+            self.assertIn("one concise, self-contained paragraph", prompts.session_summary)
+            self.assertNotIn("JSON", prompts.session_summary)
             skill_directory = config_directory / "skills" / "skill-creator"
             self.assertTrue((skill_directory / "SKILL.md").is_file())
             self.assertTrue((skill_directory / "license.txt").is_file())
@@ -413,6 +420,7 @@ class ConfigTest(unittest.TestCase):
                     config_directory / "prompts" / "GlobalMemory.md",
                     config_directory / "prompts" / "WorkspaceMemory.md",
                     config_directory / "prompts" / "SessionTitle.md",
+                    config_directory / "prompts" / "SessionSummary.md",
                     config_directory / "skills" / "plugin-creator",
                 ),
             )
@@ -443,10 +451,7 @@ class ConfigTest(unittest.TestCase):
                 (defaults / filename).write_text("{}", encoding="utf-8")
             prompts = defaults / "prompts_template"
             prompts.mkdir()
-            for filename in (
-                "Soul.md", "SubAgent.md", "Consolidator.md",
-                "GlobalMemory.md", "WorkspaceMemory.md", "SessionTitle.md",
-            ):
+            for filename in PROMPT_FILENAMES:
                 (prompts / filename).write_text(filename, encoding="utf-8")
             (defaults / "plugins").mkdir()
 
@@ -486,10 +491,7 @@ class ConfigTest(unittest.TestCase):
                 (defaults / filename).write_text("{}", encoding="utf-8")
             prompts = defaults / "prompts_template"
             prompts.mkdir()
-            for filename in (
-                "Soul.md", "SubAgent.md", "Consolidator.md",
-                "GlobalMemory.md", "WorkspaceMemory.md", "SessionTitle.md",
-            ):
+            for filename in PROMPT_FILENAMES:
                 (prompts / filename).write_text(filename, encoding="utf-8")
             (defaults / "skills").mkdir()
 
@@ -528,10 +530,7 @@ class ConfigTest(unittest.TestCase):
                 (defaults / filename).write_text("{}", encoding="utf-8")
             prompts = defaults / "prompts_template"
             prompts.mkdir()
-            for filename in (
-                "Soul.md", "SubAgent.md", "Consolidator.md",
-                "GlobalMemory.md", "WorkspaceMemory.md", "SessionTitle.md",
-            ):
+            for filename in PROMPT_FILENAMES:
                 (prompts / filename).write_text(filename, encoding="utf-8")
             (defaults / "plugins").mkdir()
 

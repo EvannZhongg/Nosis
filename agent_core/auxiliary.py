@@ -4,7 +4,7 @@ from datetime import datetime, timezone
 from time import monotonic
 from typing import Callable, Literal
 
-from .llm import AuxiliaryModelCall, LLMResponse
+from .llm import AuxiliaryModelCall, AuxiliaryTask, LLMResponse
 from .turn_control import AgentCancelled
 
 
@@ -13,7 +13,7 @@ class AuxiliaryCallTracker:
         self,
         on_call: Callable[[AuxiliaryModelCall], None] | None,
         *,
-        task: Literal["compression", "memory", "session_title"],
+        task: AuxiliaryTask,
         scope: str | None = None,
         attempt: int = 1,
     ) -> None:
