@@ -4,7 +4,7 @@ from typing import Callable, TypeAlias
 
 from .config import AgentConfig
 from .cancellation import CancellationIncompleteError
-from .context_manager import ContextManager, ContextWindow, ContextWindowExceededError
+from .context_manager import ContextManager, ContextWindow
 from .llm import (
     AuxiliaryModelCall,
     LLMProvider,
@@ -323,14 +323,7 @@ class Agent:
                 self._context.archive(request, check_execution, on_compression_call)
                 continuation.apply_steering()
                 continue
-            if input_tokens > self._context.hard_limit:
-                raise ContextWindowExceededError(
-                    input_tokens=input_tokens,
-                    max_context_tokens=self._provider.max_context_tokens,
-                    output_reserve_tokens=(
-                        self._config.output_reserve_tokens
-                    ),
-                )
+            self._context.check_input_limit(input_tokens)
             request = with_generation_limit(
                 request,
                 self._provider,

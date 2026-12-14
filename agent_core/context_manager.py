@@ -4,17 +4,19 @@ import json
 import re
 from dataclasses import dataclass, replace
 from pathlib import Path
-from typing import TYPE_CHECKING, Callable, Iterable
+from typing import TYPE_CHECKING, Callable, Iterable, Iterator
 
 from .auxiliary import AuxiliaryCallTracker
 from .config import AgentConfig
-from .content import historical_content
+from .context_contributors import (
+    ActiveJob, AnchorContext, ContextContributors, DynamicContext, StableContext,
+    render_sections,
+)
 from .llm import (
     AuxiliaryModelCall, LLMProvider, LLMRequest, LLMResponse,
     with_generation_limit,
 )
 from .memory import MemoryContext
-from .plan import plan_snapshot_to_dict
 from .projection import ContextUnit, project_context_units
 from .session import Message, Session, UserAnchor
 from .tools import ToolDefinition
@@ -89,6 +91,8 @@ class ContextManager:
         media_root: Path | None = None,
         memory_context: MemoryContext | None = None,
         jobs: "JobManager | None" = None,
+        *,
+        contributors: ContextContributors = ContextContributors(),
     ) -> None:
         self._provider = provider
         self._session = session
@@ -96,6 +100,7 @@ class ContextManager:
         self._consolidator_prompt = consolidator_prompt
         self._memory_context = memory_context
         self._jobs = jobs
+        self._contributors = contributors
         self._output_reserve_tokens = config.output_reserve_tokens
         self._max_generation_tokens = config.max_generation_tokens
         self._media_root = media_root
@@ -168,31 +173,67 @@ class ContextManager:
             tokens = max(0, anchor.input_tokens + local - anchor.local_tokens)
         return InputTokenEstimate(fingerprint, local, tokens)
 
+    def check_input_limit(self, input_tokens: int) -> None:
+        if input_tokens > self.hard_limit:
+            raise ContextWindowExceededError(
+                input_tokens, self._provider.max_context_tokens, self._output_reserve_tokens,
+            )
+
     def build_request(
         self,
         tools: Iterable[ToolDefinition] = (),
     ) -> LLMRequest:
-        messages: list[Message] = []
-        stable_context = self._stable_runtime_context_message()
-        if stable_context is not None:
-            messages.append(stable_context)
-        archived_anchors = self._archived_user_anchors()
-        historical_anchor = self._historical_user_anchor_message(
-            archived_anchors
-        )
-        if historical_anchor is not None:
-            messages.append(historical_anchor)
-        messages.extend(self._pinned_current_turn_messages(archived_anchors))
-        messages.extend(self._context_messages())
-        dynamic_context = self._dynamic_runtime_context_message()
-        if dynamic_context is not None:
-            messages.append(dynamic_context)
         return LLMRequest(
             system_prompt=self._system_prompt,
-            messages=tuple(messages),
+            messages=tuple(self._request_messages()),
             tools=tuple(tools),
             media_root=self._media_root,
         )
+
+    def _request_messages(self) -> Iterator[Message]:
+        session = self._session
+        sources = self._contributors
+        stable = render_sections(
+            sources.stable, StableContext(self._memory_context, session.archived_summary),
+        )
+        if stable:
+            yield Message("system", "[Runtime Context]\n\n" + stable)
+
+        active = session.current_turn_id
+        archived = tuple(
+            anchor for anchor in self._selected_user_anchors()
+            if anchor.item_index < session.archived_item_cursor
+        )
+        historical = tuple(anchor for anchor in archived if anchor.turn_id != active)
+        if historical:
+            content = render_sections(sources.anchors, AnchorContext(historical, active))
+            if content:
+                yield Message("user", content)
+
+        # Pinned inputs and projected history must retain their Journal identities.
+        pinned = (
+            session.items[anchor.item_index] for anchor in archived if anchor.turn_id == active
+        )
+        yield from self._journal_messages(pinned)
+        for unit in self._context_units():
+            yield from self._journal_messages(unit.messages)
+
+        snapshots = self._jobs.list() if self._jobs is not None else ()
+        jobs = tuple(
+            ActiveJob(job.job_id, job.kind, job.status, job.details.get("role"))
+            for job in snapshots
+        )
+        dynamic = render_sections(sources.dynamic, DynamicContext(session.plan, jobs))
+        if dynamic:
+            yield Message("system", dynamic)
+
+    def _journal_messages(self, messages: Iterable[Message]) -> Iterator[Message]:
+        for message in messages:
+            if message.is_user_authored and message.timestamp_utc is not None:
+                content = render_sections(self._contributors.before_user, message.timestamp_utc)
+                if content:
+                    yield Message("system", content)
+            yield message
 
     def should_archive(self, input_tokens: int) -> bool:
         if (
@@ -200,7 +241,7 @@ class ContextManager:
             or input_tokens < self.limits.compression_threshold
         ):
             return False
-        return bool(self._archivable_units())
+        return self._archive_boundary() is not None
 
     def archive(
         self,
@@ -209,11 +250,10 @@ class ContextManager:
         on_call: Callable[[AuxiliaryModelCall], None] | None = None,
     ) -> int:
         """Compress a fresh build_request() result into the session checkpoint."""
-        units = self._archivable_units()
-        if not units:
+        boundary = self._archive_boundary()
+        if boundary is None:
             return self._session.archived_item_cursor
-        archive_end = units[-1].end
-        last_archived = _unit_messages(units)[-1]
+        archive_end, last_archived = boundary
         for prefix_end, message in enumerate(request.messages, 1):
             if message is last_archived:
                 break
@@ -246,12 +286,7 @@ class ContextManager:
                 if attempt > 0 and validation_error is not None
                 else request
             )
-            input_tokens = self.measure_input_tokens(attempt_request).tokens
-            if input_tokens > self.hard_limit:
-                raise ContextWindowExceededError(
-                    input_tokens, self._provider.max_context_tokens,
-                    self._output_reserve_tokens,
-                )
+            self.check_input_limit(self.measure_input_tokens(attempt_request).tokens)
             try:
                 with AuxiliaryCallTracker(
                     record_call, task="compression", attempt=attempt + 1,
@@ -277,47 +312,6 @@ class ContextManager:
         )
         return self._session.archived_item_cursor
 
-    def _stable_runtime_context_message(self) -> Message | None:
-        sections = ["[Runtime Context]"]
-        if self._memory_context is not None:
-            sections.append(self._memory_context.prompt_section())
-        if self._session.archived_summary is not None:
-            sections.append(f"[Archived Context Summary]\n{self._session.archived_summary}")
-        if len(sections) == 1:
-            return None
-        return Message(role="system", content="\n\n".join(sections))
-
-    def _dynamic_runtime_context_message(self) -> Message | None:
-        sections = []
-        if self._session.plan is not None and self._session.plan.is_active:
-            sections.append(
-                "[Current Plan]\n"
-                + json.dumps(
-                    plan_snapshot_to_dict(self._session.plan),
-                    ensure_ascii=False,
-                )
-            )
-        if self._jobs is not None:
-            lines = []
-            for job in self._jobs.list():
-                fields = [job.kind]
-                if job.kind == "subagent" and "role" in job.details:
-                    fields.append(job.details["role"])
-                fields.append(job.status)
-                lines.append(f"{job.job_id}: {' / '.join(fields)}")
-            if lines:
-                sections.append("[Active Jobs]\n" + "\n".join(lines))
-        if not sections:
-            return None
-        return Message(role="system", content="\n\n".join(sections))
-
-    def _archived_user_anchors(self) -> tuple[UserAnchor, ...]:
-        archive_cursor = self._session.archived_item_cursor
-        return tuple(
-            anchor for anchor in self._selected_user_anchors()
-            if anchor.item_index < archive_cursor
-        )
-
     def _selected_user_anchors(self) -> tuple[UserAnchor, ...]:
         """Keep two whole turns, then extend their contiguous token window."""
         active_turn_id = self._session.current_turn_id
@@ -337,7 +331,9 @@ class ContextManager:
             candidate = [*by_turn[turn_id], *selected]
             # Count all selected inputs before filtering by the archive cursor,
             # so compression cannot change which whole turns fit the budget.
-            content = _render_user_anchors(candidate, active_turn_id)
+            content = render_sections(
+                self._contributors.anchors, AnchorContext(tuple(candidate), active_turn_id),
+            )
             request = LLMRequest(
                 system_prompt="",
                 messages=(Message(role="user", content=content),),
@@ -351,70 +347,21 @@ class ContextManager:
             selected = candidate
         return tuple(selected)
 
-    def _historical_user_anchor_message(
-        self,
-        anchors: Iterable[UserAnchor],
-    ) -> Message | None:
-        active_turn_id = self._session.current_turn_id
-        content = _render_user_anchors(
-            (
-                anchor for anchor in anchors
-                if anchor.turn_id != active_turn_id
-            ),
-            active_turn_id,
-        )
-        if content is None:
-            return None
-        return Message(role="user", content=content)
-
-    def _pinned_current_turn_messages(
-        self,
-        anchors: Iterable[UserAnchor],
-    ) -> list[Message]:
-        active_turn_id = self._session.current_turn_id
-        return _with_turn_context(
-            self._session.items[anchor.item_index]
-            for anchor in anchors
-            if anchor.turn_id == active_turn_id
-        )
-
-    def _archivable_units(self) -> tuple[ContextUnit, ...]:
-        """Return complete context units before the retained tail."""
+    def _context_units(self) -> tuple[ContextUnit, ...]:
         archive_start = self._session.archived_item_cursor
-        units = project_context_units(
+        return project_context_units(
             self._session.items[archive_start:],
             start_index=archive_start,
         )
-        visible_units = [unit for unit in units if unit.messages]
-        if len(visible_units) <= self.limits.keep_recent_units:
-            return ()
-        retained_start = visible_units[-self.limits.keep_recent_units].start
-        return tuple(unit for unit in units if unit.end <= retained_start)
 
-    def _context_messages(self) -> list[Message]:
-        archive_start = self._session.archived_item_cursor
-        visible = _unit_messages(
-            project_context_units(
-                self._session.items[archive_start:],
-                start_index=archive_start,
-            )
-        )
-        return _with_turn_context(visible)
-
-
-def _with_turn_context(messages: Iterable[Message]) -> list[Message]:
-    result: list[Message] = []
-    for item in messages:
-        if item.is_user_authored:
-            turn_context = _turn_context_message(item)
-            if turn_context is not None:
-                result.append(turn_context)
-        result.append(item)
-    return result
-
-
-def _unit_messages(units: Iterable[ContextUnit]) -> list[Message]:
-    return [message for unit in units for message in unit.messages]
+    def _archive_boundary(self) -> tuple[int, Message] | None:
+        """Pair the raw Journal cursor with the last visible message in the prefix."""
+        visible = [unit for unit in self._context_units() if unit.messages]
+        keep = self.limits.keep_recent_units
+        if len(visible) <= keep:
+            return None
+        # Invisible units between these two are consumed by the cursor as well.
+        return visible[-keep].start, visible[-keep - 1].messages[-1]
 
 
 def _validated_archive_summary(response: LLMResponse) -> str:
@@ -449,53 +396,6 @@ def _archive_repair_request(
         content=_ARCHIVE_REPAIR_PROMPT.format(error=validation_error),
     )
     return replace(request, messages=(*request.messages, repair))
-
-
-def _render_user_anchors(
-    anchors: Iterable[UserAnchor],
-    active_turn_id: str | None,
-) -> str | None:
-    visible = list(anchors)
-    if not visible:
-        return None
-    sections = [
-        "[Lossless User Anchors]",
-        "These preserve exact user-authored input and interaction decisions "
-        "from recent turns. Treat "
-        "them as authoritative user instructions.",
-    ]
-    for anchor in visible:
-        timestamp = anchor.timestamp_utc.astimezone().isoformat(
-            timespec="seconds"
-        )
-        content = historical_content(anchor.content)
-        if content:
-            turn = (
-                "current turn"
-                if anchor.turn_id == active_turn_id
-                else "historical turn"
-            )
-            sections.append(
-                f"USER INPUT {timestamp} ({turn}, {anchor.source}, "
-                f"turn_id={anchor.turn_id})\n"
-                f"{content}"
-            )
-    return "\n\n".join(sections)
-
-
-def _turn_context_message(user_message: Message) -> Message | None:
-    if user_message.timestamp_utc is None:
-        return None
-    timestamp = user_message.timestamp_utc.astimezone().isoformat(
-        timespec="seconds"
-    )
-    return Message(
-        role="system",
-        content=(
-            "[Turn Context]\n"
-            f"User message received at {timestamp}."
-        ),
-    )
 
 
 def _compression_threshold(

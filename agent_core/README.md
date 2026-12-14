@@ -112,7 +112,11 @@ Runtime 通过 `JsonlSessionStore.open_journal()` 持有当前 Session 的写入
 
 消息内容统一表示为文本、图片和文件 part。图片可以进入支持视觉的 Provider；普通附件以 Workspace 文件引用进入上下文。
 
-`ContextManager` 按完整语义单元投影 Session 历史，计算窗口占用，并在达到阈值时压缩较早上下文、保留近期单元和用户锚点。压缩使用当前 Agent 的模型，保留主请求的 system、工具定义和原始待归档消息前缀，在尾部追加压缩指令；近期尾部不送入压缩，格式修复指令也追加在尾部。
+`ContextContributors` 按位置组合只读函数。每个函数只接收该位置需要的不可变数据，返回一段文本或 `None`。同一位置的文本按声明顺序合并，全部为空时省略该消息。函数无法通过参数访问 Session、原始消息或 JobManager。
+
+`ContextManager` 固定消息顺序，依次放置稳定前缀（长期记忆、归档摘要）、已归档的历史用户锚点、当前 Turn 中已归档的用户原文、未归档的历史单元和动态尾部（当前计划、后台任务）。带时间戳的用户原文前会插入时间提示。计划和任务变化只更新尾部，保留可缓存的请求前缀。
+
+用户原文和历史单元直接复用 Journal 投影中的消息对象。压缩时，`ContextManager` 按完整单元确定 Journal 游标，用最后一条可见原消息定位主请求中的切分点。压缩使用当前 Agent 的模型，保留主请求的 system、工具定义和原始待归档消息前缀，在尾部追加压缩指令。近期单元和动态尾部不送入压缩，格式修复指令也追加在尾部。
 
 阈值从可用输入预算推导：预算为模型窗口减去 `output_reserve_tokens`，小窗口与超大窗口使用不同的默认比例，配置 `trigger_ratio` 时以配置为准。用户锚点先保留最近两整轮，再按 `user_anchor_token_budget` 向前扩展连续 Turn，判断时计入已选中的全部输入，压缩不会改变保留范围。压缩结果验证后写回 Session，压缩返回的 Tool Call 不执行；超过硬上限时明确失败。默认比例与上限定义在 `context_manager.py`，不在本文档重复列举。
 
@@ -120,7 +124,8 @@ Runtime 通过 `JsonlSessionStore.open_journal()` 持有当前 Session 的写入
 | --- | --- |
 | `content.py` | 文本、图片、文件与附件数据类型 |
 | `projection.py` | 从 Session Journal 投影模型上下文单元 |
-| `context_manager.py` | token 预算、上下文压缩和窗口快照 |
+| `context_contributors.py` | 各位置的只读输入、默认来源和文本渲染 |
+| `context_manager.py` | 请求组装、token 预算、上下文压缩和窗口快照 |
 | `media.py` | 图片格式探测、尺寸、编码与 token 估算 |
 | `public_url.py` | Web 资源访问前的公网 URL 校验 |
 
