@@ -8,7 +8,7 @@ from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import patch
 
-from agent_core import LLMResponse, McpConfig, McpServerConfig, ToolCall
+from agent_core import LLMResponse, McpConfig, McpServerConfig, PermissionPreset, ToolCall
 from agent_core.tools import ROLE_TOOL_NAMES
 from agent_runtime.plane_manager import ExecutionPlaneManager
 from agent_core.mcp.manager import McpClientManager
@@ -105,6 +105,41 @@ class PluginInteropTest(BridgeTestCase):
             },
         }))
         return bridge, stdout
+
+    def test_command_tool_without_mcp_through_main_and_explicit_role(self) -> None:
+        name = "plugin__review_kit__echo_text"
+        entry = {
+            "name": "echo.text", "description": "Echo input", "scope": "host",
+            "parameters": {"type": "object", "required": ["text"]},
+            "command": sys.executable, "args": ["${PLUGIN_ROOT}/echo.py"],
+        }
+        manifest = write_manifest(self.root / "plugins", "review.kit", tools=[entry])
+        (manifest.parent / "echo.py").write_text(
+            "import json, sys\nprint('received=' + json.loads(sys.stdin.buffer.read())['text'])\n",
+            encoding="utf-8",
+        )
+        write_agent(self.plugin, fields=f"tools: [{name}]\n")
+        self.main = MockProvider([
+            calls(ToolCall("echo", name, {"text": "main"})),
+            calls(ToolCall("delegate", "subagent", {"role": "review-kit:reviewer", "task": "Echo"})),
+            "done",
+        ])
+        self.child = MockProvider([calls(ToolCall("child-echo", name, {"text": "child"})), "done"])
+        bridge, stdout = self.open(mcp_enabled=False)
+        bridge.host.set_permission_preset(PermissionPreset.FULL_ACCESS)
+        bridge.run_turn({"turn_id": "test", "text": "Echo"})
+        self.assertTrue(any(m["type"] == "turn_completed" for m in emitted(stdout)), emitted(stdout))
+        for provider, value in ((self.main, "main"), (self.child, "child")):
+            definition, = [t for t in provider.requests[0].tools if t.name == name]
+            self.assertEqual(definition.parameters, entry["parameters"])
+            self.assertEqual(definition.description, entry["description"])
+            self.assertIn(f"received={value}", str(provider.requests[1].messages))
+        write_agent(self.plugin)
+        bridge.host.refresh_runtime()
+        self.assertNotIn(name, bridge.host.planes.current.role_tools["review-kit:reviewer"])
+        manifest.write_text(json.dumps({"name": "review.kit", "tools": [entry], "enabled": False}), encoding="utf-8")
+        bridge.host.refresh_runtime()
+        self.assertNotIn(name, bridge.host.planes.current.catalog.names)
 
     def test_skill_to_reviewer_to_mcp_uses_shared_catalog_and_policy(self) -> None:
         self.main = MockProvider([

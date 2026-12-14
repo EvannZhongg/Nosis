@@ -1,6 +1,5 @@
 import base64
 import binascii
-import re
 import uuid
 from io import BytesIO
 from pathlib import Path
@@ -10,23 +9,15 @@ from ..media import image_extension, probe_image_stream
 from ..content import ImagePart
 from ..files import bind_file
 from ..tools import JSONValue, Tool, ToolDefinition, ToolOutput
+from ..tools.base import namespaced_tool_name
 from ..tools.context import ToolExecutionContext
 
 if TYPE_CHECKING:
     from .manager import McpClientManager
 
 
-_INVALID_TOOL_NAME = re.compile(r"[^A-Za-z0-9_-]")
-
-
 def qualified_tool_name(server_name: str, tool_name: str) -> str:
-    server_name = _INVALID_TOOL_NAME.sub("_", server_name)
-    normalized = _INVALID_TOOL_NAME.sub("_", tool_name)
-    if not server_name or not normalized:
-        raise ValueError(
-            f"MCP server '{server_name}' returned an empty tool name"
-        )
-    return f"mcp__{server_name}__{normalized}"
+    return namespaced_tool_name("mcp", server_name, tool_name)
 
 
 class McpTool(Tool):

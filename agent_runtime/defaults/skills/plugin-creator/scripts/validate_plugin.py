@@ -23,6 +23,7 @@ PLUGIN_FIELDS = {
     "enabled",
     "capabilities",
     "components",
+    "tools",
 }
 COMPONENT_KINDS = ("skills", "agents", "mcp", "hooks")
 ROLE_TOOL_NAMES = (
@@ -42,7 +43,8 @@ FRONT_MATTER = re.compile(
     re.DOTALL,
 )
 MCP_SERVER_NAME = re.compile(r"^[A-Za-z0-9_-]+$")
-MCP_TOOL_REFERENCE = re.compile(r"^mcp__[A-Za-z0-9_-]+__[A-Za-z0-9_-]+$")
+DYNAMIC_TOOL_REFERENCE = re.compile(r"(?:mcp|plugin)__[A-Za-z0-9_-]+__[A-Za-z0-9_-]+")
+COMMAND_FIELDS = {"command", "args", "scope", "timeout_seconds"}
 MCP_SHARED_FIELDS = {
     "enabled",
     "transport",
@@ -107,6 +109,7 @@ def validate_plugin(plugin_root: Path) -> tuple[list[str], list[str]]:
     )
 
     namespace = plugin_name or ""
+    validate_tools(manifest.get("tools", []), namespace, errors, registered)
     for kind, validate in (
         ("skills", validate_skill_directory),
         ("agents", validate_agent),
@@ -121,6 +124,49 @@ def validate_plugin(plugin_root: Path) -> tuple[list[str], list[str]]:
             errors.append(f"duplicate {kind} registration: {entry}")
         registered.extend(entries)
     return errors, registered
+
+
+def validate_command(entry: dict, label: str, errors: list[str]) -> None:
+    require_string(entry, "command", label, errors)
+    args = entry.get("args", [])
+    if not isinstance(args, list) or any(not isinstance(arg, str) for arg in args):
+        errors.append(f"{label} args must be an array of strings")
+    scope = entry.get("scope", "workspace")
+    if not isinstance(scope, str) or scope not in {"workspace", "host"}:
+        errors.append(f"{label} invalid scope")
+    timeout = entry.get("timeout_seconds", 10)
+    if type(timeout) is not int or not 1 <= timeout <= 24 * 60 * 60:
+        errors.append(f"{label} invalid timeout_seconds")
+
+
+def validate_tools(entries: object, namespace: str, errors: list[str], registered: list[str]) -> None:
+    if not isinstance(entries, list):
+        errors.append("plugin.json field `tools` must be an array")
+        return
+    for index, entry in enumerate(entries):
+        label = f"tools[{index}]"
+        if not isinstance(entry, dict):
+            errors.append(f"{label} must be an object")
+            continue
+        reject_unknown(entry, {"name", "description", "parameters"} | COMMAND_FIELDS, label, errors)
+        name = require_string(entry, "name", label, errors)
+        if name is not None:
+            qualified = re.sub(r"[^A-Za-z0-9_-]", "_", f"plugin__{namespace}__{name}")
+            if qualified in registered:
+                errors.append(f"duplicate qualified tool name '{qualified}'")
+            registered.append(qualified)
+        require_string(entry, "description", label, errors)
+        validate_command(entry, label, errors)
+        parameters = entry.get("parameters")
+        if not isinstance(parameters, dict) or parameters.get("type") != "object":
+            errors.append(f"{label}.parameters must be an object schema with type 'object'")
+            continue
+        from jsonschema import Draft202012Validator, SchemaError
+
+        try:
+            Draft202012Validator.check_schema(parameters)
+        except SchemaError as error:
+            errors.append(f"{label}.parameters: {error.message}")
 
 
 def validate_hooks(path: Path, namespace: str, errors: list[str], registered: list[str]) -> None:
@@ -144,25 +190,16 @@ def validate_hooks(path: Path, namespace: str, errors: list[str], registered: li
             if not isinstance(entry, dict):
                 errors.append(f"{label} hook must be an object")
                 continue
-            reject_unknown(entry, {"name", "tools", "command", "args", "scope", "timeout_seconds"}, label, errors)
+            reject_unknown(entry, {"name", "tools"} | COMMAND_FIELDS, label, errors)
             name = require_string(entry, "name", label, errors)
             if name is not None:
                 if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._-]*", name):
                     errors.append(f"{label} invalid hook name {name}")
                 registered.append(f"{namespace}:{name}")
-            require_string(entry, "command", label, errors)
-            args = entry.get("args", [])
-            if not isinstance(args, list) or any(not isinstance(arg, str) for arg in args):
-                errors.append(f"{label} args must be an array of strings")
+            validate_command(entry, label, errors)
             string_array(entry, "tools", label, errors)
             if "tools" in entry and event not in {"PreToolUse", "PostToolUse"}:
                 errors.append(f"{label} tools matching requires a tool event")
-            scope = entry.get("scope", "workspace")
-            if not isinstance(scope, str) or scope not in {"workspace", "host"}:
-                errors.append(f"{label} invalid scope")
-            timeout = entry.get("timeout_seconds", 10)
-            if type(timeout) is not int or not 1 <= timeout <= 24 * 60 * 60:
-                errors.append(f"{label} invalid timeout_seconds")
 
 
 def component_paths(
@@ -303,7 +340,7 @@ def validate_agent_tools(
         return
     unknown = sorted(
         name for name in tools
-        if name not in ROLE_TOOL_NAMES and not MCP_TOOL_REFERENCE.fullmatch(name)
+        if name not in ROLE_TOOL_NAMES and not DYNAMIC_TOOL_REFERENCE.fullmatch(name)
     )
     if unknown:
         errors.append(

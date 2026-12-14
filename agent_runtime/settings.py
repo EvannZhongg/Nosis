@@ -193,6 +193,7 @@ class SettingsStore:
         plugin_mcp, plugin_mcp_warnings = plugins.load_mcp_servers()
         plugin_agents, plugin_agent_warnings = plugins.load_agents()
         _, plugin_hook_warnings = plugins.load_hooks()
+        _, plugin_tool_warnings = plugins.load_tools()
 
         skill_items = []
         for skill in skills:
@@ -292,7 +293,10 @@ class SettingsStore:
                 "model": agent.model,
                 "source": str(agent.source),
             } for agent in plugin_agents],
-            "warnings": list(skills.warnings) + list(plugin_mcp_warnings) + list(plugin_agent_warnings) + list(plugin_hook_warnings),
+            "warnings": [
+                *skills.warnings, *plugin_mcp_warnings, *plugin_agent_warnings,
+                *plugin_hook_warnings, *plugin_tool_warnings,
+            ],
         }
 
     @staticmethod

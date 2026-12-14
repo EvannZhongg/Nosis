@@ -43,6 +43,7 @@ class ExecutionPlane:
     vision_provider: LLMProvider | None
     image_generator: ImageGenerator | None
     catalog: ToolCatalog
+    dynamic_tool_names: tuple[str, ...]
     skills: SkillRegistry
     prompts: "PromptTemplates"
     plugin_agents: tuple["PluginAgent", ...]

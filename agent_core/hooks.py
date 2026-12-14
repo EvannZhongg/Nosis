@@ -81,21 +81,16 @@ class HookCommandTool(Tool):
     def execute(
         self, arguments: dict[str, JSONValue], context: ToolExecutionContext,
     ) -> JSONValue | ToolOutput:
-        from .tools.builtin.shell import _command_output
+        from .tools.command import execute_json_command
 
         invocation = context.hook_invocation
-        route = context.execution
-        if invocation is None or route is None or route.executor is None:
+        if invocation is None:
             raise RuntimeError("hook command execution is not bound")
         definition = invocation.definition
         command = (arguments["command"], *arguments["args"])
-        return _command_output(route.executor.execute(
-            command,
-            definition.timeout_seconds,
-            cancellation=context.cancellation,
-            stdin=json.dumps(invocation.payload, ensure_ascii=False).encode("utf-8"),
-            read_only_paths=(definition.root,),
-        ))
+        return execute_json_command(
+            context, command, invocation.payload, definition.timeout_seconds, definition.root,
+        )
 
 
 class HookRunner:

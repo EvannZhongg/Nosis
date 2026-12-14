@@ -28,7 +28,7 @@ GUI ── HTTP / WebSocket ──────┼── Bridge ── agent_runt
 - **可恢复 Session**：对话和执行事件写入 append-only JSONL Journal，TUI 与 GUI 可读取同一类 Session。
 - **记忆与定时任务**：维护全局及 Workspace 长期记忆，并可创建 one-shot、interval 和 cron 任务。
 - **模型与媒体**：OpenAI-compatible 端点通过原生 OpenAI SDK 接入，其他路由及图片生成使用 LiteLLM；可为主 Agent、视觉、图片生成、辅助模型调用及不同子 Agent 角色独立路由 Provider。
-- **扩展系统**：支持 standalone Skill、Plugin 提供的 Skill / Agent / MCP / [Hook](docs/plugin-hooks.md) 组件，以及独立 MCP Server。
+- **扩展系统**：支持 standalone Skill、Plugin 提供的 Skill / Agent / [命令工具](docs/plugin-interop.md#直接声明命令工具) / MCP / [Hook](docs/plugin-hooks.md) 组件，以及独立 MCP Server。
 - **多种前端**：TUI 适合终端工作流；GUI 提供多会话、附件、文件树、设置、记忆和定时任务管理；飞书支持工作区与会话选择、文本流式对话、提问和审批卡片。
 
 ## 快速开始

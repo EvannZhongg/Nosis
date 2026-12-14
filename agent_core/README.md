@@ -156,6 +156,7 @@ Runtime 通过 `JsonlSessionStore.open_journal()` 持有当前 Session 的写入
 | --- | --- |
 | `base.py` | Tool 抽象和结构化输入输出 |
 | `catalog.py` | Catalog 与按名称选取的 ToolSet |
+| `command.py` | 固定命令工具的参数校验，以及与 Hook 共享的 JSON 标准输入和执行结果处理 |
 | `config.py` | Tool 开关配置与 Runtime 注入的参数结构 |
 | `context.py` | 每次调用所需的 Workspace、Session、执行器等依赖 |
 | `paths.py` | 读取路径解析与 Workspace 包含校验 |

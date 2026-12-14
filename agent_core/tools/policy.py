@@ -1,7 +1,7 @@
-import subprocess
 from typing import Callable
 
 from ..approval import approval_description
+from ..execution.process import command_display
 from ..execution.router import WORKSPACE_WRITE_TOOLS
 from .base import ToolCall, ToolPolicy
 from .context import ToolExecutionContext
@@ -17,14 +17,20 @@ class ShellApprovalPolicy:
     def authorize(
         self, call: ToolCall, context: ToolExecutionContext
     ) -> bool:
-        if call.name not in {"shell", "_hook_command"}:
+        route = context.execution
+        if route is not None and route.command is not None:
+            command = (
+                f"[{route.command.scope.value}] {command_display(route.command.argv)}\n"
+                f"{approval_description(call)}"
+            )
+        elif call.name in {"shell", "_hook_command"}:
+            command = call.arguments.get("command")
+            if not isinstance(command, str) or not command:
+                return False
+            if call.name == "_hook_command":
+                command = "[Hook] " + command_display((command, *call.arguments["args"]))
+        else:
             return False
-
-        command = call.arguments.get("command")
-        if not isinstance(command, str) or not command:
-            return False
-        if call.name == "_hook_command":
-            command = "[Hook] " + subprocess.list2cmdline([command, *call.arguments["args"]])
         if not context.interactive or not self._request_permission(command, context=context):
             raise PermissionError("shell command was not approved")
         return True

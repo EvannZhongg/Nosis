@@ -51,7 +51,7 @@ def resolve_role_tools(
         )
 
     # Keep the builtin schema prefix stable; discovery and JSON key order must
-    # not change the MCP schema order sent to the provider.
+    # not change the dynamic schema order sent to the provider.
     return (
         *(name for name in ROLE_TOOL_NAMES if name in selected),
         *sorted(selected - set(ROLE_TOOL_NAMES)),

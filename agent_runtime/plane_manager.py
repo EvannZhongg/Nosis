@@ -214,8 +214,9 @@ class ExecutionPlaneManager:
             )
             # One catalog of stateless Tool instances is shared by the main
             # Agent and by every sub-agent role.
-            catalog = builtin_catalog()
-            catalog = catalog.extend(mcp.wait_ready(cancellation))
+            plugin_tools, plugin_tool_warnings = plugins.load_tools()
+            dynamic_tools = (*mcp.wait_ready(cancellation), *plugin_tools)
+            catalog = builtin_catalog().extend(dynamic_tools)
             role_tools = {}
             if agent_config.tools.is_enabled("subagent"):
                 for name, role in agent_config.subagent_roles.items():
@@ -237,8 +238,8 @@ class ExecutionPlaneManager:
                 except ValueError as error:
                     tool_warnings.append(
                         f"Skipping Agent '{agent.name}' at '{agent.source}': "
-                        f"{error}. Check MCP enablement, "
-                        "server status, tools.enabled and the qualified tool name."
+                        f"{error}. Check the qualified tool name, enabled plugins "
+                        "and MCP server configuration."
                     )
                     continue
                 role_tools[agent.name] = tools
@@ -268,6 +269,7 @@ class ExecutionPlaneManager:
                 vision_provider=vision_provider,
                 image_generator=image_generator,
                 catalog=catalog,
+                dynamic_tool_names=tuple(tool.name for tool in dynamic_tools),
                 skills=skills,
                 prompts=prompts,
                 plugin_agents=tuple(resolved_agents),
@@ -280,6 +282,7 @@ class ExecutionPlaneManager:
                 runtime_warnings=(
                     *plugins.warnings,
                     *mcp_warnings,
+                    *plugin_tool_warnings,
                     *agent_warnings,
                     *hook_warnings,
                     *tool_warnings,
@@ -441,7 +444,7 @@ class ExecutionPlaneManager:
                     "ask_user",
                     "present_file",
                     "update_plan",
-                    *mcp.tool_names,
+                    *plane.dynamic_tool_names,
                     *(("remember",) if memory is not None else ()),
                 ),
                 context,

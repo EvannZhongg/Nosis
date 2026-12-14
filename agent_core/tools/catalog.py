@@ -156,7 +156,7 @@ class ToolSet:
             if context.execution_router is not None:
                 context = replace(
                     context,
-                    execution=context.execution_router.resolve(call),
+                    execution=context.execution_router.resolve(call, tool.declared_command),
                 )
             if self._policy is not None:
                 self._policy.authorize(call, context)

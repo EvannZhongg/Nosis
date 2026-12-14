@@ -1,4 +1,5 @@
 import json
+import re
 from abc import ABC, abstractmethod
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -7,6 +8,7 @@ from typing import TYPE_CHECKING, Callable, ClassVar, Protocol, TypeAlias
 from ..content import AttachmentPart
 
 if TYPE_CHECKING:
+    from ..execution.router import DeclaredCommand
     from .context import ToolExecutionContext
 
 
@@ -92,6 +94,12 @@ class ToolCall:
             data["id"], data["name"], data["arguments"],
             ToolError(**error) if error is not None else None,
         )
+
+
+def namespaced_tool_name(namespace: str, source: str, name: str) -> str:
+    if not source or not name:
+        raise ValueError("tool source and name must be non-empty")
+    return re.sub(r"[^A-Za-z0-9_-]", "_", f"{namespace}__{source}__{name}")
 
 
 @dataclass(frozen=True)
@@ -199,6 +207,9 @@ class Tool(ABC):
 
     #: Whether a batch of calls to this tool may run on separate threads.
     concurrent: ClassVar[bool] = False
+
+    #: Fixed process metadata for routing and approval, independent of model input.
+    declared_command: "DeclaredCommand | None" = None
 
     @abstractmethod
     def definition(self, context: "ToolExecutionContext") -> ToolDefinition:
