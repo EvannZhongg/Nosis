@@ -1,7 +1,9 @@
 import json
 from pathlib import Path
+import sqlite3
 import tempfile
 import threading
+from contextlib import closing
 from unittest.mock import patch
 
 from agent_core import LLMRequest, LLMResponse, ToolCall
@@ -38,14 +40,25 @@ class SessionSummaryTest(BridgeTestCase):
         return self.host.planes.ensure(self.host.sessions)
 
     def metadata(self):
-        return json.loads(self.path.read_text(encoding="utf-8"))
+        metadata = json.loads(self.path.read_text(encoding="utf-8"))
+        with closing(sqlite3.connect(self.host.sessions.store.directory.parent / "directory.sqlite")) as db:
+            row = db.execute(
+                "SELECT item_cursor, routing_summary, routing_summary_item_cursor "
+                "FROM sessions WHERE session_id = ?", (self.session.session_id,),
+            ).fetchone()
+        self.assertEqual(row, tuple(metadata[key] for key in (
+            "item_cursor", "routing_summary", "routing_summary_item_cursor",
+        )))
+        return metadata
 
-    def test_inherited_provider_reuses_tool_context_and_includes_final_answer(self):
+    def test_main_provider_reuses_tool_context_even_with_a_fast_provider(self):
         main = MockProvider([
             LLMResponse(None, tool_calls=(ToolCall("c", "echo", {"text": "ok"}),)),
             "检查完成", "  已检查加载流程。\r\n\n\t等待确认测试结果。\n", "第二轮",
         ])
-        plane = self.open(main)
+        fast = MockProvider([])
+        plane = self.open(main, fast=fast)
+        self.assertIs(plane.summary_task._provider, main)
         plane.agent = make_agent(main, self.session, tools=(EchoTool(),))
         self.assertEqual(self.host.run_turn("first", "检查加载").status, "completed")
         plane.summary_task._thread.join(3)
@@ -58,12 +71,13 @@ class SessionSummaryTest(BridgeTestCase):
         self.assertEqual(summary.messages[-1].content, plane.prompts.session_summary)
         self.assertEqual(self.metadata()["routing_summary"], "已检查加载流程。 等待确认测试结果。")
         self.assertEqual(self.metadata()["routing_summary_item_cursor"], 4)
+        self.assertFalse(fast.requests)
         self.assertEqual(len(self.session.items), 4)
         self.assertIsNone(self.session.archived_summary)
         self.assertEqual(self.session.archived_item_cursor, 0)
         self.host.open_session(self.host.sessions.workspace.path, self.session.session_id)
         self.assertEqual(self.host.run_turn("next", "继续").status, "completed")
-        self.assertIsNone(plane.summary_task)
+        self.assertIsNone(plane.summary_task._thread)
         self.assertEqual(len(main.requests), 4)
         self.assertEqual(self.metadata()["item_cursor"], 6)
         self.assertEqual(self.metadata()["routing_summary_item_cursor"], 4)
@@ -85,19 +99,21 @@ class SessionSummaryTest(BridgeTestCase):
             )
         self.assertFalse(provider.requests)
 
-    def test_fast_provider_finishes_after_next_turn_without_advancing_summary(self):
+    def test_pending_summary_finishes_after_next_turn_without_advancing_its_cursor(self):
         started, release = threading.Event(), threading.Event()
 
         class SlowProvider(MockProvider):
             def stream(self, request, *args):
-                started.set()
-                if not release.wait(5):
-                    raise TimeoutError()
+                if request.messages[-1].content == plane.prompts.session_summary:
+                    started.set()
+                    if not release.wait(5):
+                        raise TimeoutError()
                 return super().stream(request, *args)
 
-        fast = SlowProvider(["已完成首轮分析。"])
-        main = MockProvider([LLMResponse("首轮完成", reasoning="private"), "第二轮完成"])
-        plane = self.open(main, fast=fast)
+        main = SlowProvider([
+            LLMResponse("首轮完成", reasoning="private"), "第二轮完成", "已完成首轮分析。",
+        ])
+        plane = self.open(main)
         self.addCleanup(release.set)
         self.assertEqual(self.host.run_turn("first", "分析").status, "completed")
         self.assertTrue(started.wait(3))
@@ -106,11 +122,13 @@ class SessionSummaryTest(BridgeTestCase):
         self.assertEqual(self.host.run_turn("next", "继续").status, "completed")
         release.set()
         plane.summary_task._thread.join(3)
-        self.assertEqual(len(fast.requests), 1)
-        request = fast.requests[0]
-        self.assertEqual([m.content for m in request.messages[:-1]], ["分析", "首轮完成"])
-        self.assertFalse(request.tools)
-        self.assertIsNone(request.messages[1].reasoning)
+        self.assertEqual(len(main.requests), 3)
+        request = main.requests[-1]
+        self.assertEqual(request.messages[:-2], main.requests[0].messages)
+        self.assertEqual(request.messages[-2].content, "首轮完成")
+        self.assertEqual(request.system_prompt, main.requests[0].system_prompt)
+        self.assertEqual(request.tools, main.requests[0].tools)
+        self.assertEqual(request.messages[-2].reasoning, "private")
         self.assertEqual(self.metadata()["item_cursor"], 4)
         self.assertEqual(self.metadata()["routing_summary_item_cursor"], 2)
         self.assertEqual(self.metadata()["routing_summary"], "已完成首轮分析。")
@@ -126,16 +144,22 @@ class SessionSummaryTest(BridgeTestCase):
         self.assertEqual(self.metadata()["item_cursor"], 2)
         self.assertEqual(self.metadata()["routing_summary_item_cursor"], 0)
 
-    def test_failed_first_turn_is_not_summarized_on_a_later_success(self):
-        main = MockProvider(["done"])
+    def test_failed_first_turn_is_summarized_on_a_later_success(self):
+        main = MockProvider(["done", "已完成后续分析。"])
         fast = MockProvider([])
         plane = self.open(main, fast=fast)
         with patch.object(main, "stream", side_effect=RuntimeError("failed")):
             self.assertEqual(self.host.run_turn("first", "hello").status, "failed")
         self.assertEqual(self.metadata()["item_cursor"], 1)
-        self.assertEqual(self.host.run_turn("second", "continue").status, "completed")
-        self.assertEqual(self.metadata()["item_cursor"], 3)
         self.assertIsNone(plane.summary_task._thread)
+        self.host.open_session(self.host.sessions.workspace.path, self.session.session_id)
+        plane = self.host.planes.ensure(self.host.sessions)
+        self.assertIsNotNone(plane.summary_task)
+        self.assertEqual(self.host.run_turn("second", "continue").status, "completed")
+        plane.summary_task._thread.join(3)
+        self.assertEqual(self.metadata()["item_cursor"], 3)
+        self.assertEqual(self.metadata()["routing_summary"], "已完成后续分析。")
+        self.assertEqual(self.metadata()["routing_summary_item_cursor"], 3)
         self.assertFalse(fast.requests)
 
     def test_closing_session_cancels_pending_summary(self):
@@ -143,12 +167,14 @@ class SessionSummaryTest(BridgeTestCase):
 
         class CancellableProvider(MockProvider):
             def stream_cancellable(self, request, on_text, on_reasoning, check_cancelled):
+                if request.messages[-1].content != plane.prompts.session_summary:
+                    return super().stream_cancellable(request, on_text, on_reasoning, check_cancelled)
                 started.set()
                 if not cancelled.wait(3):
                     raise TimeoutError("summary was not cancelled")
                 check_cancelled()
 
-        plane = self.open(MockProvider(["done"]), fast=CancellableProvider([]))
+        plane = self.open(CancellableProvider(["done"]))
         plane.summary_task._control.subscribe(cancelled.set)
         self.assertEqual(self.host.run_turn("first", "hello").status, "completed")
         self.assertTrue(started.wait(3))
@@ -158,16 +184,25 @@ class SessionSummaryTest(BridgeTestCase):
         self.assertIsNone(self.metadata()["routing_summary"])
         self.assertEqual(self.metadata()["routing_summary_item_cursor"], 0)
 
-    def test_invalid_response_does_not_fail_turn_or_retry(self):
-        fast = MockProvider(["   "])
-        plane = self.open(MockProvider(["done", "next"]), fast=fast)
+    def test_missing_summary_is_generated_after_the_next_completed_turn(self):
+        main = MockProvider(["done", "   ", "next", "已完成分析。", "third"])
+        plane = self.open(main)
         with self.assertLogs("agent_runtime.session_metadata", level="ERROR"):
             self.assertEqual(self.host.run_turn("first", "hello").status, "completed")
             plane.summary_task._thread.join(3)
-        self.assertEqual(self.host.run_turn("second", "more").status, "completed")
-        self.assertEqual(len(fast.requests), 1)
         self.assertIsNone(self.metadata()["routing_summary"])
         self.assertEqual(self.metadata()["routing_summary_item_cursor"], 0)
+        self.assertEqual(self.host.run_turn("second", "more").status, "completed")
+        plane.summary_task._thread.join(3)
+        self.assertEqual(self.metadata()["routing_summary"], "已完成分析。")
+        self.assertEqual(self.metadata()["routing_summary_item_cursor"], 4)
+        self.assertEqual(self.host.run_turn("third", "continue").status, "completed")
+        self.assertEqual(len(main.requests), 5)
+        self.assertEqual(self.metadata()["routing_summary_item_cursor"], 4)
+        calls = [e for e in self.session.journal if e.event_type == "session_summary_completed"]
+        self.assertEqual([(e.turn_id, e.payload["status"]) for e in calls], [
+            ("first", "invalid_response"), ("second", "completed"),
+        ])
 
     def test_rejects_unusable_or_tool_responses(self):
         for response in (

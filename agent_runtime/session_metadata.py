@@ -7,7 +7,7 @@ from typing import Callable
 
 from agent_core import Agent, AgentCancelled, JsonlSessionStore, Session, TurnControl
 from agent_core.llm import AuxiliaryModelCall, LLMProvider
-from agent_core.session_summary import generate_session_summary, summary_text_context
+from agent_core.session_summary import generate_session_summary
 from agent_core.session_title import generate_session_title
 
 logger = logging.getLogger(__name__)
@@ -81,15 +81,14 @@ class SessionTitleTask(_SessionMetadataTask):
 
 
 class SessionSummaryTask(_SessionMetadataTask):
-    def start(self, turn_id: str, agent: Agent, control: TurnControl, *, reuse_context: bool) -> None:
-        if self._thread is not None or len(self._session.turns) != 1:
+    def start(self, turn_id: str, agent: Agent, control: TurnControl) -> None:
+        if self._thread is not None and self._thread.is_alive():
+            return
+        if self._store.has_routing_summary(self._session.session_id):
             return
         # Capture both before the next turn can append more items.
         cursor = len(self._session.items)
-        context = (
-            agent.build_request(control) if reuse_context
-            else summary_text_context(self._session.items)
-        )
+        context = agent.build_request(control)
 
         def generate() -> None:
             summary = generate_session_summary(

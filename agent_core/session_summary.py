@@ -4,7 +4,6 @@ from dataclasses import replace
 from typing import Callable
 
 from .auxiliary import AuxiliaryCallTracker
-from .content import historical_content
 from .llm import AuxiliaryModelCall, LLMProvider, LLMRequest
 from .session import Message
 
@@ -36,14 +35,3 @@ def generate_session_summary(
         if call.response.tool_calls or not summary:
             raise ValueError("Session summary must contain non-empty text only")
         return summary[:SUMMARY_MAX_CHARS].rstrip()
-
-
-def summary_text_context(items: list[Message]) -> LLMRequest:
-    """Keep a separate fast provider independent of tools and native media."""
-    messages = []
-    for item in items:
-        if item.is_user_authored or item.role == "assistant":
-            text = historical_content(item.content)
-            if text:
-                messages.append(Message(item.role, text))
-    return LLMRequest(system_prompt="", messages=tuple(messages))

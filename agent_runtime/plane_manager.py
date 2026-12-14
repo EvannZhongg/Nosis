@@ -471,9 +471,9 @@ class ExecutionPlaneManager:
                     session.session, session.store, fast_provider, prompts.session_title,
                     self.callbacks.on_session_title,
                 )
-            if agent_config.generate_session_summary and not session.session.turns:
+            if agent_config.generate_session_summary:
                 plane.summary_task = SessionSummaryTask(
-                    session.session, session.store, fast_provider, prompts.session_summary,
+                    session.session, session.store, main_provider, prompts.session_summary,
                 )
             plane.agent = agent
             plane.context_window = agent.context_window(turn_control)

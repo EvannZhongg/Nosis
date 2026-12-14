@@ -114,7 +114,7 @@ class TurnRunner:
             if plane.summary_task is not None:
                 try:
                     plane.summary_task.start(
-                        turn_id, plane.agent, control, reuse_context=plane.fast_provider is plane.provider,
+                        turn_id, plane.agent, control,
                     )
                 except Exception as error:
                     warnings.append(f"Session summary generation failed: {error}")

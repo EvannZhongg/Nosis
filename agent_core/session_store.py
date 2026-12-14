@@ -448,6 +448,13 @@ class JsonlSessionStore:
             self._save_metadata(directory, metadata)
             return True
 
+    def has_routing_summary(self, session_id: str) -> bool:
+        with self._locked_session(session_id):
+            directory = self._find_session_directory(session_id)
+            if directory is None:
+                raise ValueError(f"session does not exist: {session_id!r}")
+            return bool(_session_metadata(directory)["routing_summary"])
+
     def set_routing_summary(
         self, session_id: str, summary: str, item_cursor: int,
     ) -> None:
