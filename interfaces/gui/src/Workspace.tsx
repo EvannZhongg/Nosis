@@ -1,9 +1,9 @@
-import { useEffect, useState } from "react";
+import { memo, useEffect, useState } from "react";
 import { ChevronDown, ChevronRight, File, Folder, FolderOpen, PanelRightClose, RefreshCw } from "lucide-react";
 import { get, openWorkspaceFolder, type Directory } from "./api";
 import { CopyTextButton } from "./CopyTextButton";
 
-function DirectoryTree({ path, version, workspace }: { path: string; version: number; workspace: string }) {
+const DirectoryTree = memo(function DirectoryTreeView({ path, version, workspace }: { path: string; version: number; workspace: string }) {
   const [directory, setDirectory] = useState<Directory>();
   const [expanded, setExpanded] = useState<Set<string>>(new Set());
   const [error, setError] = useState("");
@@ -72,9 +72,9 @@ function DirectoryTree({ path, version, workspace }: { path: string; version: nu
       </ul>
     </>
   );
-}
+});
 
-export function Workspace({ version, workspace, collapsed, onCollapsedChange }: { version: number; workspace?: string | null; collapsed: boolean; onCollapsedChange: (collapsed: boolean) => void }) {
+export const Workspace = memo(function Workspace({ version, workspace, collapsed, onCollapsedChange }: { version: number; workspace?: string | null; collapsed: boolean; onCollapsedChange: (collapsed: boolean) => void }) {
   const [refresh, setRefresh] = useState(0);
   const [error, setError] = useState("");
   const selectedWorkspace = workspace?.trim() ?? "";
@@ -96,4 +96,4 @@ export function Workspace({ version, workspace, collapsed, onCollapsedChange }: 
       </div>
     </div>
   </aside>;
-}
+});

@@ -1,11 +1,13 @@
-import { useCallback, useMemo, useRef, useState, useEffect, useEffectEvent } from "react";
-import { useExternalStoreRuntime, type AppendMessage } from "@assistant-ui/react";
+import { useCallback, useMemo, useRef, useState, useEffect, useEffectEvent, useLayoutEffect } from "react";
+import { useExternalStoreRuntime, type AppendMessage, type ExternalStoreAdapter, type ThreadMessageLike } from "@assistant-ui/react";
 import { initialRuntimeState, runtimeIsActive, type CacheUsage, type ContextWindow, type PermissionPreset, type PlanSnapshot, type RuntimePhase, type UserQuestion, type UserQuestionAnswer } from "@nosis/protocol";
 import { createScratchWorkspace, releaseActiveSession, selectWorkspace, uploadAttachments, type ModelOption, type Session, type UserAttachment, type WorkspaceOption } from "../api";
 import { SessionSocket } from "../session";
 import { applyMessage, isTurnActivity, toMessages, type Feedback, type TranscriptItem } from "../transcript";
 import { composerConnectionGate } from "./composerState";
 import { jobKindLabel, shouldShowPlan, updateBackgroundJobs, userMessagePreview, type Approval, type BackgroundJob } from "./runtimeState";
+
+const convertMessage = (message: ThreadMessageLike) => message;
 
 export type SessionRuntimeOptions = {
   session: Session;
@@ -538,10 +540,13 @@ export function useSessionRuntime({
     }
   }
 
-  async function onNew(message: AppendMessage) {
+  // The adapter keeps its identity while submissions use the latest files and connection state.
+  const submitMessageRef = useRef(submitMessage);
+  useLayoutEffect(() => { submitMessageRef.current = submitMessage; });
+  const onNew = useCallback(async (message: AppendMessage) => {
     const text = message.content.filter((part) => part.type === "text").map((part) => part.text).join("\n").trim();
-    await submitMessage(text);
-  }
+    await submitMessageRef.current(text);
+  }, []);
 
   useEffect(() => {
     if (!selected || !initialPrompt || initialPromptSubmittedRef.current) return;
@@ -638,15 +643,19 @@ export function useSessionRuntime({
     if (turnId) socketRef.current?.send({ type: "cancel", turn_id: turnId });
   }
 
-  const assistantRuntime = useExternalStoreRuntime({
+  const queue = useMemo(() => ({
+    items: [], steerItems: [], enqueue: onNew, steer: onNew, move: () => {}, edit: () => {}, remove: () => {},
+  }), [onNew]);
+  const adapter = useMemo<ExternalStoreAdapter<ThreadMessageLike>>(() => ({
     messages,
-    convertMessage: (message) => message,
+    convertMessage,
     isRunning: running,
     isDisabled: composerGate.inputDisabled,
     isSendDisabled: composerGate.sendDisabled,
     onNew,
-    queue: { items: [], steerItems: [], enqueue: onNew, steer: onNew, move: () => {}, edit: () => {}, remove: () => {} },
-  });
+    queue,
+  }), [messages, running, composerGate.inputDisabled, composerGate.sendDisabled, onNew, queue]);
+  const assistantRuntime = useExternalStoreRuntime(adapter);
 
   return {
     assistantRuntime,

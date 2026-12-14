@@ -82,7 +82,8 @@ React 应用提供可折叠的 Session 列表、对话区和 Workspace 文件树
 | 模块 | 职责 |
 | --- | --- |
 | `src/main.tsx` | React 入口 |
-| `src/App.tsx` | 应用布局、多 Session、设置入口和 Workspace 分组 |
+| `src/App.tsx` | 多 Session 状态、会话操作和设置入口 |
+| `src/AppLayout.tsx` | 三栏布局、折叠状态、会话列表和 Workspace 分组；布局更新不驱动会话内容重渲染 |
 | `src/Chat.tsx` | 单 Session 对话容器 |
 | `src/chat/useSessionRuntime.ts` | 协议连接与 assistant-ui Runtime 适配 |
 | `src/chat/runtimeState.ts` | Job、计划与审批请求的运行状态投影 |
