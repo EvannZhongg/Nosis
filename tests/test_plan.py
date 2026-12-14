@@ -243,11 +243,11 @@ class PlanPersistenceTest(unittest.TestCase):
 
         self.assertEqual(request.system_prompt, "System")
         stable_context = request.messages[0].content
-        self.assertIn("[Archived Context Summary]", stable_context)
-        self.assertNotIn("[Current Plan]", stable_context)
+        self.assertIn("<archived_context_summary>", stable_context)
+        self.assertNotIn("<current_plan>", stable_context)
         runtime_context = request.messages[-1].content
-        self.assertIn("[Current Plan]", runtime_context)
-        self.assertNotIn("[Archived Context Summary]", runtime_context)
+        self.assertIn("<current_plan>", runtime_context)
+        self.assertNotIn("<archived_context_summary>", runtime_context)
         self.assertIn('"goal": "Persistent plan"', runtime_context)
         self.assertIn('"status": "in_progress"', runtime_context)
 

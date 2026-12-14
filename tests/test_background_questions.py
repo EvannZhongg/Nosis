@@ -428,7 +428,7 @@ class BackgroundQuestionsTest(BridgeTestCase):
         class AnsweringProvider(SequencedProvider):
             def stream(self, request, on_text_delta, on_reasoning_delta=None):
                 if len(self.requests) == 1:
-                    test.assertIn("[Active Jobs]", str(request))
+                    test.assertIn("<active_jobs>", str(request))
                     test.answer(text="use SQLite")
                     test.assertFalse(any(anchor.source == "question_response" for anchor in test.session.user_anchors))
                 return super().stream(request, on_text_delta, on_reasoning_delta)

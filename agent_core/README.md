@@ -112,6 +112,10 @@ Runtime 通过 `JsonlSessionStore.open_journal()` 持有当前 Session 的写入
 
 消息内容统一表示为文本、图片和文件 part。图片可以进入支持视觉的 Provider；普通附件以 Workspace 文件引用进入上下文。
 
+主 Agent 和子 Agent 通过 `prompting.py` 的 `prompt_block`、`prompt_entry` 渲染注入内容。系统提示包含 `<role_instructions>`（仅子 Agent）、`<workspace_instructions>`、`<available_skills>` 和 `<mcp_server_instructions>`。运行时按需加入 `<long_term_memory>`、`<archived_context_summary>`、`<lossless_user_anchors>`、`<turn_context>`、`<current_plan>` 和 `<active_jobs>`。
+
+标签名由 Core 固定。来源名称等元数据写入属性，正文作为文本传入，统一在 XML 序列化时转义一次。正文里的 Markdown 标题、代码和同名闭合标签都属于原文。标签用于划分内容，权限仍由执行层判定。基础提示模板保留自己的格式，Journal 原消息、工具结果和 `MEMORY.md` 文件保持原样。预算按渲染后的请求计算。
+
 `ContextContributors` 按位置组合只读函数。每个函数只接收该位置需要的不可变数据，返回一段文本或 `None`。同一位置的文本按声明顺序合并，全部为空时省略该消息。函数无法通过参数访问 Session、原始消息或 JobManager。
 
 `ContextManager` 固定消息顺序，依次放置稳定前缀（长期记忆、归档摘要）、已归档的历史用户锚点、当前 Turn 中已归档的用户原文、未归档的历史单元和动态尾部（当前计划、后台任务）。带时间戳的用户原文前会插入时间提示。计划和任务变化只更新尾部，保留可缓存的请求前缀。

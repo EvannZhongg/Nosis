@@ -581,7 +581,7 @@ class AgentTest(unittest.TestCase):
         )
         self.assertEqual(provider.requests[1].system_prompt, "You are helpful.")
         self.assertIn(
-            "[Archived Context Summary]\n- [ephemeral] Old turn summary.",
+            "<archived_context_summary>\n- [ephemeral] Old turn summary.",
             provider.requests[1].messages[0].content,
         )
         self.assertEqual(
@@ -630,7 +630,7 @@ class AgentTest(unittest.TestCase):
         self.assertEqual(session.compression_count, 2)
         self.assertEqual(provider.requests[1].system_prompt, "You are helpful.")
         self.assertIn(
-            "[Archived Context Summary]\n- [durable] First summary.",
+            "<archived_context_summary>\n- [durable] First summary.",
             provider.requests[1].messages[0].content,
         )
         self.assertIn(Message("user", "second"), provider.requests[1].messages[:-1])
@@ -638,7 +638,7 @@ class AgentTest(unittest.TestCase):
         request = context.build_request()
         self.assertEqual(request.system_prompt, "You are helpful.")
         self.assertIn(
-            "[Archived Context Summary]\n- [durable] Second summary.",
+            "<archived_context_summary>\n- [durable] Second summary.",
             request.messages[0].content,
         )
         self.assertNotIn("First summary.", request.messages[0].content)
@@ -705,11 +705,11 @@ class AgentTest(unittest.TestCase):
         self.assertEqual(compressed.messages[-1], Message("user", CONSOLIDATOR_PROMPT))
         self.assertIs(compressed.messages[-3], session.items[3])
         self.assertIs(compressed.messages[-2], session.items[4])
-        self.assertIn("[Archived Context Summary]", compressed.messages[0].content)
+        self.assertIn("<archived_context_summary>", compressed.messages[0].content)
         self.assertIn("Persistent memory fact.", compressed.messages[0].content)
-        self.assertIn("[Lossless User Anchors]", compressed.messages[1].content)
-        self.assertIn("[Current Plan]", original.messages[-1].content)
-        self.assertNotIn("[Current Plan]", str(compressed.messages))
+        self.assertIn("<lossless_user_anchors>", compressed.messages[1].content)
+        self.assertIn("<current_plan>", original.messages[-1].content)
+        self.assertNotIn("<current_plan>", str(compressed.messages))
         self.assertNotIn("retained user instruction", str(compressed.messages))
         self.assertEqual(session.archived_item_cursor, 5)
         self.assertEqual(session.items[3].reasoning, "original reasoning")
@@ -1148,14 +1148,14 @@ class AgentTest(unittest.TestCase):
         request = context.build_request()
 
         stable_context = request.messages[0].content or ""
-        self.assertIn("[Archived Context Summary]\nlossy state", stable_context)
+        self.assertIn("<archived_context_summary>\nlossy state", stable_context)
         anchors = request.messages[1].content or ""
-        self.assertIn("[Lossless User Anchors]", anchors)
-        self.assertIn("historical turn, user_input, turn_id=turn-1", anchors)
+        self.assertIn("<lossless_user_anchors>", anchors)
+        self.assertIn('turn="historical" source="user_input" turn_id="turn-1"', anchors)
         self.assertIn("first command", anchors)
         self.assertIn("Which target?", anchors)
         self.assertIn("User answer: api", anchors)
-        self.assertNotIn("current turn", anchors)
+        self.assertNotIn('turn="current"', anchors)
         self.assertEqual(
             [
                 message.content for message in request.messages
@@ -1219,7 +1219,7 @@ class AgentTest(unittest.TestCase):
             message.content or "" for message in request.messages
             if message.role == "user"
             and isinstance(message.content, str)
-            and "[Lossless User Anchors]" in message.content
+            and "<lossless_user_anchors>" in message.content
         )
         self.assertIn("first command", anchors)
         self.assertNotIn("second command", anchors)
@@ -1261,7 +1261,7 @@ class AgentTest(unittest.TestCase):
             message.content or "" for message in request.messages
             if message.role == "user"
             and isinstance(message.content, str)
-            and "[Lossless User Anchors]" in message.content
+            and "<lossless_user_anchors>" in message.content
         )
         self.assertIn("previous command", anchors)
         self.assertNotIn("current command", anchors)
@@ -1289,7 +1289,7 @@ class AgentTest(unittest.TestCase):
         second = context.build_request()
 
         self.assertEqual(first.messages, second.messages[:len(first.messages)])
-        self.assertIn("[Archived Context Summary]", first.messages[0].content)
+        self.assertIn("<archived_context_summary>", first.messages[0].content)
         self.assertEqual(first.messages[-1].role, "user")
         self.assertEqual(first.messages[-1].content, "finish the migration")
         self.assertIs(first.messages[-1], session.items[0])
@@ -1540,14 +1540,14 @@ class AgentTest(unittest.TestCase):
 
         self.assertEqual(result.content, "hello back")
         request_messages = provider.requests[0].messages
-        self.assertNotIn("[Turn Context]", provider.requests[0].system_prompt)
+        self.assertNotIn("<turn_context>", provider.requests[0].system_prompt)
         self.assertIsNone(provider.requests[0].max_generation_tokens)
         self.assertEqual(request_messages[0].role, "system")
         self.assertEqual(
             request_messages[0].content,
-            "[Turn Context]\n"
+            "<turn_context>\n"
             "User message received at "
-            f"{REQUEST_TIME.astimezone().isoformat(timespec='seconds')}.",
+            f"{REQUEST_TIME.astimezone().isoformat(timespec='seconds')}.\n</turn_context>",
         )
         self.assertEqual(request_messages[1].role, "user")
         self.assertEqual(request_messages[1].content, "hello")
@@ -1746,7 +1746,7 @@ class AgentTest(unittest.TestCase):
         result = agent.run("second question")
 
         self.assertEqual(result.content, "second answer")
-        self.assertNotIn("[Turn Context]", provider.requests[1].system_prompt)
+        self.assertNotIn("<turn_context>", provider.requests[1].system_prompt)
         history = provider.requests[1].messages
         self.assertEqual(
             [message.role for message in history],
@@ -1764,15 +1764,15 @@ class AgentTest(unittest.TestCase):
         )
         self.assertEqual(
             history[0].content,
-            "[Turn Context]\n"
+            "<turn_context>\n"
             "User message received at "
-            f"{datetime(2026, 9, 9, 8, 0, tzinfo=timezone.utc).astimezone().isoformat(timespec='seconds')}.",
+            f"{datetime(2026, 9, 9, 8, 0, tzinfo=timezone.utc).astimezone().isoformat(timespec='seconds')}.\n</turn_context>",
         )
         self.assertEqual(
             history[3].content,
-            "[Turn Context]\n"
+            "<turn_context>\n"
             "User message received at "
-            f"{datetime(2026, 9, 9, 9, 0, tzinfo=timezone.utc).astimezone().isoformat(timespec='seconds')}.",
+            f"{datetime(2026, 9, 9, 9, 0, tzinfo=timezone.utc).astimezone().isoformat(timespec='seconds')}.\n</turn_context>",
         )
         self.assertEqual(
             session.items,
@@ -1914,9 +1914,9 @@ class AgentTest(unittest.TestCase):
         )
         self.assertEqual(
             second_request_messages[0].content,
-            "[Turn Context]\n"
+            "<turn_context>\n"
             "User message received at "
-            f"{REQUEST_TIME.astimezone().isoformat(timespec='seconds')}.",
+            f"{REQUEST_TIME.astimezone().isoformat(timespec='seconds')}.\n</turn_context>",
         )
         self.assertEqual(
             json.loads(second_request_messages[3].content),
@@ -2087,9 +2087,9 @@ class AgentTest(unittest.TestCase):
         )
         self.assertEqual(
             history[0].content,
-            "[Turn Context]\n"
+            "<turn_context>\n"
             "User message received at "
-            f"{REQUEST_TIME.astimezone().isoformat(timespec='seconds')}.",
+            f"{REQUEST_TIME.astimezone().isoformat(timespec='seconds')}.\n</turn_context>",
         )
         self.assertNotIn("assistant", history[0].content or "")
         self.assertNotIn("tool", history[0].content or "")
@@ -2193,7 +2193,7 @@ class AgentTest(unittest.TestCase):
         resumed = provider.requests[4]
         self.assertEqual(resumed.system_prompt, "You are helpful.")
         self.assertIn(
-            "[Archived Context Summary]\n- [ephemeral] Active turn checkpoint.",
+            "<archived_context_summary>\n- [ephemeral] Active turn checkpoint.",
             resumed.messages[0].content,
         )
         current_user = [
@@ -2204,7 +2204,7 @@ class AgentTest(unittest.TestCase):
         self.assertFalse(any(
             message.role == "user"
             and isinstance(message.content, str)
-            and "[Lossless User Anchors]" in message.content
+            and "<lossless_user_anchors>" in message.content
             and "finish the task" in message.content
             for message in resumed.messages
         ))

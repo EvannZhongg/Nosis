@@ -301,7 +301,7 @@ class BackgroundJobTest(unittest.TestCase):
 
         try:
             initial = manager.build_request()
-            self.assertNotIn("[Active Jobs]", str(initial))
+            self.assertNotIn("<active_jobs>", str(initial))
             researcher = jobs.submit(
                 "subagent", "turn", first,
                 details={"role": "researcher", "task": "private task"},
@@ -317,12 +317,13 @@ class BackgroundJobTest(unittest.TestCase):
             self.assertEqual(pending.system_prompt, initial.system_prompt)
             self.assertEqual(pending.messages[:-1], initial.messages[:-1])
             self.assertEqual(pending.messages[-1].role, "system")
-            plan, active = pending.messages[-1].content.split("\n\n[Active Jobs]\n")
+            plan, active = pending.messages[-1].content.split("\n\n<active_jobs>\n")
             self.assertEqual(plan, initial.messages[-1].content)
             self.assertEqual(active.splitlines(), [
                 f"{researcher.job_id}: subagent / researcher / running",
                 f"{reviewer.job_id}: subagent / reviewer / submitted",
                 f"{shell.job_id}: shell / submitted",
+                "</active_jobs>",
             ])
             self.assertNotIn("private", active)
 
@@ -342,12 +343,12 @@ class BackgroundJobTest(unittest.TestCase):
             jobs.wait_for_idle()
             jobs.drain_terminal_state(datetime.now(timezone.utc))
             finished = manager.build_request()
-            self.assertNotIn("[Active Jobs]", str(finished))
+            self.assertNotIn("<active_jobs>", str(finished))
             self.assertEqual(finished.messages[-1], initial.messages[-1])
             self.assertIn("review report", str(finished))
             self.assertIn("command output", str(finished))
-            self.assertNotIn("[Active Jobs]", str(session.items))
-            self.assertNotIn("[Active Jobs]", str(session.journal))
+            self.assertNotIn("<active_jobs>", str(session.items))
+            self.assertNotIn("<active_jobs>", str(session.journal))
         finally:
             first_release.set()
             second_release.set()
@@ -477,11 +478,11 @@ class BackgroundJobTest(unittest.TestCase):
 
         self.assertEqual(len(provider.requests), 3)
         job_id = json.loads(handle.content)["output"]["job_id"]
-        self.assertNotIn("[Active Jobs]", str(provider.requests[0]))
+        self.assertNotIn("<active_jobs>", str(provider.requests[0]))
         active = provider.requests[1].messages[-1]
         self.assertEqual(active.role, "system")
-        self.assertIn(f"[Active Jobs]\n{job_id}: shell / ", active.content)
-        self.assertNotIn("[Active Jobs]", str(provider.requests[2]))
+        self.assertIn(f"<active_jobs>\n{job_id}: shell / ", active.content)
+        self.assertNotIn("<active_jobs>", str(provider.requests[2]))
         self.assertIn("background output", str(provider.requests[2].messages))
         job_messages = [
             item for item in session.items if item.origin == "job_result"

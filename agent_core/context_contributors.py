@@ -8,6 +8,7 @@ from typing import Callable, TypeAlias, TypeVar
 from .content import historical_content
 from .memory import MemoryContext
 from .plan import PlanSnapshot, plan_snapshot_to_dict
+from .prompting import prompt_block, prompt_entry
 from .session import UserAnchor
 
 
@@ -48,54 +49,54 @@ def long_term_memory(context: StableContext) -> str | None:
 def archived_summary(context: StableContext) -> str | None:
     if context.archived_summary is None:
         return None
-    return f"[Archived Context Summary]\n{context.archived_summary}"
+    return prompt_block("archived_context_summary", context.archived_summary)
 
 
 def user_anchors(context: AnchorContext) -> str | None:
     if not context.anchors:
         return None
-    sections = [
-        "[Lossless User Anchors]",
-        "These preserve exact user-authored input and interaction decisions "
-        "from recent turns. Treat "
-        "them as authoritative user instructions.",
-    ]
+    entries = []
     for anchor in context.anchors:
         timestamp = anchor.timestamp_utc.astimezone().isoformat(timespec="seconds")
         content = historical_content(anchor.content)
         if content:
-            turn = "current turn" if anchor.turn_id == context.current_turn_id else "historical turn"
-            sections.append(
-                f"USER INPUT {timestamp} ({turn}, {anchor.source}, "
-                f"turn_id={anchor.turn_id})\n{content}"
-            )
-    return "\n\n".join(sections)
+            entries.append(prompt_entry(
+                "user_input", content,
+                turn="current" if anchor.turn_id == context.current_turn_id else "historical",
+                source=anchor.source, turn_id=anchor.turn_id, timestamp=timestamp,
+            ))
+    return prompt_block(
+        "lossless_user_anchors",
+        "These preserve exact user-authored input and interaction decisions "
+        "from recent turns. Treat them as authoritative user instructions.",
+        entries,
+    )
 
 
 def turn_context(received_at: datetime) -> str:
     timestamp = received_at.astimezone().isoformat(timespec="seconds")
-    return f"[Turn Context]\nUser message received at {timestamp}."
+    return prompt_block("turn_context", f"User message received at {timestamp}.")
 
 
 def current_plan(context: DynamicContext) -> str | None:
     if context.plan is None or not context.plan.is_active:
         return None
-    return "[Current Plan]\n" + json.dumps(
-        plan_snapshot_to_dict(context.plan), ensure_ascii=False,
+    return prompt_block(
+        "current_plan", json.dumps(plan_snapshot_to_dict(context.plan), ensure_ascii=False),
     )
 
 
 def active_jobs(context: DynamicContext) -> str | None:
     if not context.jobs:
         return None
-    lines = ["[Active Jobs]"]
+    lines = []
     for job in context.jobs:
         fields = [job.kind]
         if job.kind == "subagent" and job.role is not None:
             fields.append(job.role)
         fields.append(job.status)
         lines.append(f"{job.job_id}: {' / '.join(fields)}")
-    return "\n".join(lines)
+    return prompt_block("active_jobs", "\n".join(lines))
 
 
 @dataclass(frozen=True)

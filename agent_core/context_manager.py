@@ -197,7 +197,7 @@ class ContextManager:
             sources.stable, StableContext(self._memory_context, session.archived_summary),
         )
         if stable:
-            yield Message("system", "[Runtime Context]\n\n" + stable)
+            yield Message("system", stable)
 
         active = session.current_turn_id
         archived = tuple(

@@ -163,7 +163,7 @@ class PluginInteropTest(BridgeTestCase):
         self.assertIn("review-kit:code-review", self.child.requests[0].system_prompt)
         self.assertIn("Review the requested code.", self.child.requests[0].system_prompt)
         for request in (self.main.requests[0], self.child.requests[0]):
-            self.assertIn("### review-kit:analyzer", request.system_prompt)
+            self.assertIn('<server name="review-kit:analyzer">', request.system_prompt)
             self.assertNotIn("Tools:", request.system_prompt)
             self.assertNotIn(TOOL, request.system_prompt)
             self.assertEqual(request.system_prompt.count("Use analyzer echo for code review."), 1)
@@ -200,7 +200,7 @@ class PluginInteropTest(BridgeTestCase):
             "review-local", "subagent", {"role": "review-kit:reviewer", "task": "Review locally"},
         ))
         self.assertIsNone(result.error)
-        self.assertNotIn("## MCP Server Instructions", self.child.requests[-1].system_prompt)
+        self.assertNotIn("<mcp_server_instructions>", self.child.requests[-1].system_prompt)
 
     def test_reviewer_cannot_call_tools_outside_its_selection(self) -> None:
         self.child = MockProvider([

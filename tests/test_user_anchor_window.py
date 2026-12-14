@@ -73,7 +73,7 @@ class UserAnchorWindowTest(unittest.TestCase):
             self.assertNotIn(content, rendered)
         for content in inputs[2:]:
             self.assertEqual(rendered.count(content), 1)
-        self.assertIn("turn_id=turn-3", rendered)
+        self.assertIn('turn_id="turn-3"', rendered)
         for request in provider.counted_requests:
             self.assertEqual(request.system_prompt, "")
             self.assertEqual(request.tools, ())

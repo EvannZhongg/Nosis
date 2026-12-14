@@ -7,6 +7,7 @@ import unittest
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, patch
+from xml.etree.ElementTree import fromstring
 
 from agent_core import (
     AgentConfig,
@@ -143,11 +144,8 @@ class RegistrationOrderTest(unittest.TestCase):
                     definition.parameters["properties"]["name"]["enum"],
                     list(expected),
                 )
-                entries = tuple(
-                    line.split(": ", 1)[0][2:]
-                    for line in registry.prompt_section().splitlines()
-                    if line.startswith("- ")
-                )
+                catalog = fromstring(registry.prompt_section())
+                entries = tuple(skill.attrib["name"] for skill in catalog.findall("skill"))
                 self.assertEqual(entries, expected)
                 snapshots.append((registry.prompt_section(), definition))
             self.assertEqual(*snapshots)

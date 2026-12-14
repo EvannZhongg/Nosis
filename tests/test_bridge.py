@@ -3061,7 +3061,7 @@ class BridgeSessionOpenTest(BridgeTestCase):
         prompt = plane.agent._context._system_prompt
 
         self.assertIn("read_skill", names)
-        self.assertIn("demo-skill: Does demo work.", prompt)
+        self.assertIn('<skill name="demo-skill">Does demo work.</skill>', prompt)
         self.assertNotIn("# Detailed instructions", prompt)
 
     def test_registers_configured_global_and_workspace_skill_paths(self) -> None:
@@ -3339,8 +3339,8 @@ class BridgeSessionOpenTest(BridgeTestCase):
         runtime_context = request.messages[0].content
 
         self.assertTrue(prompt.startswith(f"Custom prompt for {root.resolve()}"))
-        self.assertNotIn("## Long-term Memory", prompt)
-        self.assertIn("## Long-term Memory", runtime_context)
+        self.assertNotIn("<long_term_memory>", prompt)
+        self.assertIn("<long_term_memory>", runtime_context)
 
     def test_injects_global_and_workspace_instructions_without_persisting_them(self) -> None:
         directory = self.enterContext(tempfile.TemporaryDirectory())
@@ -3393,9 +3393,9 @@ class BridgeSessionOpenTest(BridgeTestCase):
         prompt = plane.agent._context._system_prompt
 
         self.assertIn("project rule", prompt)
-        self.assertIn("<workspace>/PROJECT.md", prompt)
+        self.assertIn("&lt;workspace&gt;/PROJECT.md", prompt)
         self.assertNotIn("not configured", prompt)
-        self.assertNotIn("<workspace>/AGENTS.md", prompt)
+        self.assertNotIn("&lt;workspace&gt;/AGENTS.md", prompt)
 
     def test_reuses_runtime_until_instructions_change_between_turns(self) -> None:
         directory = self.enterContext(tempfile.TemporaryDirectory())
@@ -3477,7 +3477,7 @@ class BridgeSessionOpenTest(BridgeTestCase):
             "project rule", second_plane.agent._context._system_prompt
         )
         self.assertIn(
-            "<workspace>/PROJECT.md",
+            "&lt;workspace&gt;/PROJECT.md",
             second_plane.agent._context._system_prompt,
         )
 

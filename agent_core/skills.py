@@ -6,6 +6,8 @@ from typing import Iterable, Protocol
 
 import yaml
 
+from .prompting import prompt_block, prompt_entry
+
 
 @dataclass(frozen=True)
 class SkillLocation:
@@ -100,16 +102,13 @@ class SkillRegistry:
         """Return the compact skill catalog placed in model context."""
         if not self._skills:
             return ""
-        entries = "\n".join(
-            f"- {skill.identifier}: {skill.description}"
-            for skill in self._skills.values()
-        )
-        return (
-            "## Available Skills\n\n"
+        return prompt_block(
+            "available_skills",
             "Load a skill's instructions with `read_skill` when it is "
             "relevant. Only the catalog is provided initially; skill files "
-            "are loaded progressively.\n\n"
-            f"{entries}"
+            "are loaded progressively.",
+            (prompt_entry("skill", skill.description, name=skill.identifier)
+             for skill in self._skills.values()),
         )
 
 

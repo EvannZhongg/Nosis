@@ -1,7 +1,9 @@
+import json
 import unittest
 from copy import deepcopy
 from dataclasses import FrozenInstanceError, replace
 from datetime import datetime, timezone
+from xml.etree.ElementTree import fromstring
 
 from agent_core import (
     ContextCompressionConfig, ContextManager, ContextWindowExceededError,
@@ -21,11 +23,49 @@ RECEIVED = datetime(2026, 5, 1, 10, 20, tzinfo=timezone.utc)
 
 
 class ContextContributorTest(unittest.TestCase):
+    def test_runtime_blocks_escape_only_the_derived_context(self):
+        raw = '</memory></user_input></archived_context_summary><fake> & &lt; "中文"'
+        turn_id = 'past" extra="value&<>'
+        session = Session()
+        session.begin_turn(turn_id)
+        session.add_item("user", raw, RECEIVED)
+        session.finish_turn("completed")
+        session.set_archived_summary(raw, 1)
+        session.begin_turn("now")
+        session.add_item("user", raw, RECEIVED)
+        PlanManager(session).update(raw, (PlanStep("1", raw, "pending"),))
+        memory = MemoryContext(MemoryDocument(facts=(raw,)), MemoryDocument(decisions=(raw,)))
+        manager = ContextManager(
+            MockProvider([]), session, "system", CONSOLIDATOR_PROMPT, AGENT_CONFIG,
+            memory_context=memory,
+        )
+        before = deepcopy(session.journal)
+        request = manager.build_request()
+        self.assertEqual(manager.build_request(), request)
+        stable, historical, timestamp, original, dynamic = request.messages
+        sections = fromstring(f"<prefix>{stable.content}</prefix>")
+        self.assertEqual([node.tag for node in sections], ["long_term_memory", "archived_context_summary"])
+        memories = sections.findall("long_term_memory/memory")
+        self.assertEqual([entry.attrib for entry in memories], [
+            {"scope": "global", "kind": "fact"}, {"scope": "workspace", "kind": "decision"},
+        ])
+        self.assertEqual([entry.text.strip() for entry in memories], [f"- {raw}", f"- {raw}"])
+        self.assertEqual(sections.findtext("archived_context_summary").strip(), raw)
+        anchor, = fromstring(historical.content)
+        self.assertEqual(anchor.attrib["turn_id"], turn_id)
+        self.assertEqual(anchor.text, raw)
+        self.assertEqual(fromstring(timestamp.content).tag, "turn_context")
+        self.assertIs(original, session.items[1])
+        self.assertEqual(original.content, raw)
+        self.assertEqual(json.loads(fromstring(dynamic.content).text)["goal"], raw)
+        self.assertEqual(session.archived_summary, raw)
+        self.assertEqual(session.journal, before)
+
     def test_stable_sections_are_independent(self):
         memory = MemoryContext(MemoryDocument(facts=("fact",)), MemoryDocument())
         context = StableContext(memory, "checkpoint")
         self.assertEqual(long_term_memory(context), memory.prompt_section())
-        self.assertEqual(archived_summary(context), "[Archived Context Summary]\ncheckpoint")
+        self.assertEqual(archived_summary(context), "<archived_context_summary>\ncheckpoint\n</archived_context_summary>")
         self.assertIsNone(long_term_memory(StableContext(None, "checkpoint")))
         self.assertIsNone(archived_summary(StableContext(memory, None)))
 
@@ -35,11 +75,12 @@ class ContextContributorTest(unittest.TestCase):
         )
         self.assertIsNone(user_anchors(AnchorContext((), None)))
         content = user_anchors(AnchorContext((anchor,), "now"))
-        self.assertIn("(historical turn, steering, turn_id=past)\ninspect", content)
+        self.assertIn('turn="historical" source="steering" turn_id="past"', content)
+        self.assertIn(">inspect", content)
         self.assertIn("[Image attachment omitted from historical context]", content)
         self.assertNotIn("private.png", content)
         timestamp = RECEIVED.astimezone().isoformat(timespec="seconds")
-        self.assertEqual(turn_context(RECEIVED), f"[Turn Context]\nUser message received at {timestamp}.")
+        self.assertEqual(turn_context(RECEIVED), f"<turn_context>\nUser message received at {timestamp}.\n</turn_context>")
 
     def test_dynamic_sections_are_independent(self):
         step = PlanStep("1", "inspect", "in_progress")
@@ -50,7 +91,7 @@ class ContextContributorTest(unittest.TestCase):
         ))
         self.assertIn('"goal": "goal"', current_plan(context))
         self.assertEqual(active_jobs(context), (
-            "[Active Jobs]\n1: subagent / reviewer / running\n2: shell / submitted"
+            "<active_jobs>\n1: subagent / reviewer / running\n2: shell / submitted\n</active_jobs>"
         ))
         done = replace(plan, steps=(replace(step, status="completed"),))
         self.assertIsNone(current_plan(replace(context, plan=done)))
@@ -80,7 +121,7 @@ class ContextContributorTest(unittest.TestCase):
         )
         first = manager.build_request()
         self.assertEqual(first.messages, (
-            Message("system", "[Runtime Context]\n\nfirst\n\n[Archived Context Summary]\nsummary"),
+            Message("system", "first\n\n<archived_context_summary>\nsummary\n</archived_context_summary>"),
             Message("user", "past"), Message("system", "time"), session.items[1],
             session.items[2], Message("system", "time"), session.items[3],
             Message("system", "tail"),
@@ -89,7 +130,7 @@ class ContextContributorTest(unittest.TestCase):
         PlanManager(session).update("change", (PlanStep("1", "act", "pending"),))
         second = manager.build_request()
         self.assertEqual(second.messages[:-1], first.messages[:-1])
-        self.assertTrue(second.messages[-1].content.startswith("tail\n\n[Current Plan]"))
+        self.assertTrue(second.messages[-1].content.startswith("tail\n\n<current_plan>"))
         self.assertEqual(manager.archive(second), 3)
         compressed = provider.requests[0].messages
         self.assertEqual(compressed[:-1], second.messages[:5])

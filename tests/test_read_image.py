@@ -221,7 +221,7 @@ class ToolMediaInjectionTest(unittest.TestCase):
                           if isinstance(part, ImagePart)], images)
         self.assertEqual([message for message in request.messages if message.is_tool_media], [media])
         turn_contexts = [message for message in request.messages
-                         if message.role == "system" and str(message.content).startswith("[Turn Context]")]
+                         if message.role == "system" and str(message.content).startswith("<turn_context>")]
         self.assertEqual(len(turn_contexts), 1)
 
     def test_no_media_message_when_a_call_loads_nothing(self) -> None:

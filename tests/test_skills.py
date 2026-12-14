@@ -187,8 +187,8 @@ class SkillRegistryTest(unittest.TestCase):
                 skills=load_skills(skills),
             )
 
-        self.assertIn("## Available Skills", prompt)
-        self.assertIn("demo-skill: Does the demo task.", prompt)
+        self.assertIn("<available_skills>", prompt)
+        self.assertIn('<skill name="demo-skill">Does the demo task.</skill>', prompt)
 
 
 class ReadSkillToolTest(unittest.TestCase):
