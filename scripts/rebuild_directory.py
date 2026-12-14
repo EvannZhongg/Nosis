@@ -17,6 +17,5 @@ if __name__ == "__main__":
     if not root.is_dir():
         parser.error(f"Session directory does not exist: {root}")
     directory = MetadataDirectory(root)
-    with directory.connect() as db:
-        directory.rebuild(db)
+    directory.rebuild()
     print(f"Rebuilt {directory.path}")

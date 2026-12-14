@@ -203,8 +203,7 @@ class JsonlSessionStore:
         """List one Workspace's Sessions, most recently written first."""
         if not self._group_by_workspace:
             return []
-        groups = self._index.list_sessions(workspace_id=workspace_key(workspace))
-        return groups[0]["sessions"] if groups else []
+        return self._index.list_workspace_sessions(workspace_key(workspace))
 
     def search_messages(
         self, query: str, *, limit: int, per_session_limit: int,
@@ -497,7 +496,8 @@ class JsonlSessionStore:
         path = self._session_path(session_id, workspace)
         if path is None:
             raise ValueError(f"session has no journal path: {session_id!r}")
-        self._ensure_session_metadata(path.parent, workspace)
+        if not (path.parent / SESSION_METADATA_FILENAME).is_file():
+            self._ensure_session_metadata(path.parent, workspace)
         events = tuple(events)
         with _open_journal_file(path) as file:
             prepare_append(file)
@@ -518,12 +518,14 @@ class JsonlSessionStore:
             workspace_id = workspace_key(workspace)
         self._save_metadata(directory, _new_session_metadata(directory.name, workspace_id))
 
-    def _save_metadata(self, directory: Path, metadata: dict[str, object]) -> None:
+    def _save_metadata(
+        self, directory: Path, metadata: dict[str, object], *, journal_mtime_ns: int | None = None,
+    ) -> None:
         if self._index is None:
             _write_session_metadata(directory, metadata)
             return
         with self._index.connect() as db:
-            upsert_session(db, directory, metadata)
+            upsert_session(db, directory, metadata, journal_mtime_ns=journal_mtime_ns)
             _write_session_metadata(directory, metadata)
 
     def _update_session_metadata(
@@ -531,10 +533,13 @@ class JsonlSessionStore:
     ) -> None:
         metadata = _session_metadata(directory)
         changed = False
+        refresh_order = False
         for event in events:
-            if event.event_type.startswith("turn_") and "item_cursor" in event.payload:
-                metadata["item_cursor"] = event.payload["item_cursor"]
-                changed = True
+            if event.event_type.startswith("turn_"):
+                refresh_order = True
+                if "item_cursor" in event.payload:
+                    metadata["item_cursor"] = event.payload["item_cursor"]
+                    changed = True
             if event.event_type == "permission_preset_changed":
                 metadata["permission_preset"] = PermissionPreset(str(event.payload["preset"])).value
                 changed = True
@@ -542,6 +547,7 @@ class JsonlSessionStore:
                 "permission_preset_changed", "plan_updated",
             }:
                 metadata["has_activity"] = True
+                refresh_order = True
                 changed = True
             message = event.payload.get("message")
             if (
@@ -551,15 +557,17 @@ class JsonlSessionStore:
             ):
                 metadata["title"] = initial_session_title(message_from_dict(message), session_id)
                 changed = True
+        mtime = None
+        if refresh_order and self._index is not None:
+            mtime = (directory / f"{session_id}.jsonl").stat().st_mtime_ns
         if changed:
-            self._save_metadata(directory, metadata)
-        elif self._index is not None and self._group_by_workspace:
-            # A journal append can change list order without changing session.json.
-            journal = directory / f"{session_id}.jsonl"
+            self._save_metadata(directory, metadata, journal_mtime_ns=mtime)
+        elif mtime is not None:
+            # A subsequent turn can start without changing any JSON fields.
             with self._index.connect() as db:
                 db.execute(
                     "UPDATE sessions SET journal_mtime_ns = ? WHERE session_id = ?",
-                    (journal.stat().st_mtime_ns, session_id),
+                    (mtime, session_id),
                 )
 
     def _ensure_workspace(self, directory: Path) -> None:

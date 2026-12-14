@@ -64,7 +64,9 @@ Session 根目录下，每个 Workspace 使用绝对路径的 URL 编码作为 `
 
 Runtime 继续在 `workspace.json` 和 `session.json` 中保存元数据。Core 在相同的文件锁内将字段同步到配置目录下的 `directory.sqlite`，默认路径为 `~/.nosis/directory.sqlite`，与 `sessions/` 同级。数据库只有 `workspaces` 和 `sessions` 两张表。子会话通过 `parent_session_id` 关联父会话，随父会话移动和删除。独立使用的无分组 Journal 不创建数据库。
 
-按 ID 定位主 Session、列举会话和筛选搜索候选集均查询 SQLite。列表仅显示已有 Journal 且有活动的主会话，搜索正文与执行恢复仍读取 JSONL。Workspace 按 `updated`、路径降序排列，组内按追加时记录的 Journal 修改时间、Session ID 降序排列。删除 Session 不刷新 Workspace 时间，空组不显示。
+目录使用 WAL，每个连接设置 `synchronous=NORMAL` 并开启外键。Schema 版本存储在 `PRAGMA user_version`，当前为 1。版本不匹配时从 JSON 和 Journal 修改时间重建派生数据，表结构、版本和记录在同一事务中提交。此设置只影响 SQLite，JSONL 仍在每次追加后执行 fsync。
+
+按 ID 定位主 Session、列举会话和筛选搜索候选集均查询 SQLite。列表仅显示已有 Journal 且有活动的主会话，搜索正文与执行恢复仍读取 JSONL。Workspace 按 `updated`、路径降序排列，组内按 `journal_mtime_ns`、Session ID 降序排列。首次活动初始化排序时间，此后只在 Turn 开始、结束（含失败、取消、中断）或恢复时刷新。Turn 内的普通事件不写 SQLite，标题、权限等元数据变更即时同步且保留排序时间。删除 Session 不刷新 Workspace 时间，空组不显示。
 
 按 ID 打开会话时，如果目录中缺少对应记录，Core 从磁盘定位该会话，用当前格式的 JSON 补入 Workspace、该 Session 及其子会话。没有对应文件的 ID 不会凭空生成记录。数据库缺失或缺表时，首次访问会从当前元数据重建完整目录。打开或查询时 SQLite 报告文件损坏或格式无效，Core 会在恢复锁内复查，确认损坏后先保存 `directory.sqlite.<随机标识>.corrupt` 备份再重建。锁冲突和读写权限错误不会触发替换。
 

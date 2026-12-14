@@ -5,9 +5,11 @@ import unittest
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import closing
 from pathlib import Path
+from threading import Barrier
 from unittest.mock import patch
 
 from agent_core import JsonlSessionStore, PermissionPreset, Session
+from agent_core.directory import SCHEMA_VERSION, MetadataDirectory, _restore_session
 from agent_core.session_paths import session_directory, workspace_key
 from agent_core.workspace_metadata import touch_workspace_metadata
 
@@ -24,6 +26,82 @@ class MetadataDirectoryTest(unittest.TestCase):
         with closing(sqlite3.connect(self.path)) as db:
             db.row_factory = sqlite3.Row
             return [dict(row) for row in db.execute(sql)]
+
+    def test_explicit_rebuild_scans_once_for_missing_and_existing_database(self):
+        self.store.bind_workspace("main", self.workspace)
+        directory = MetadataDirectory(self.store.directory)
+        self.path.unlink()
+        for state in ("missing", "existing"):
+            with self.subTest(state=state):
+                if state == "existing":
+                    with closing(sqlite3.connect(self.path)) as db, db:
+                        db.execute("DELETE FROM sessions")
+                with patch("agent_core.directory._restore_session", wraps=_restore_session) as restore:
+                    directory.rebuild()
+                    restore.assert_called_once()
+                self.assertEqual(self.rows("SELECT session_id FROM sessions"), [{"session_id": "main"}])
+
+    def test_wal_and_connection_options_survive_reopen(self):
+        self.store.bind_workspace("main", self.workspace)
+        for _ in range(2):
+            with MetadataDirectory(self.store.directory).connect() as db:
+                self.assertEqual(db.execute("PRAGMA journal_mode").fetchone(), ("wal",))
+                self.assertEqual(db.execute("PRAGMA synchronous").fetchone(), (1,))
+                self.assertEqual(db.execute("PRAGMA foreign_keys").fetchone(), (1,))
+                self.assertEqual(db.execute("PRAGMA user_version").fetchone(), (SCHEMA_VERSION,))
+
+    def test_version_mismatch_replaces_schema_and_restores_from_json_once(self):
+        session = Session("main")
+        session.add_item("user", "hello")
+        self.store.append_events("main", session.journal, self.workspace)
+        expected = self.store.list_sessions()
+        with closing(sqlite3.connect(self.path)) as db:
+            db.executescript("""
+                DROP TABLE sessions;
+                CREATE TABLE sessions(obsolete TEXT);
+                PRAGMA user_version = 0;
+            """)
+        with patch("agent_core.directory._restore_session", wraps=_restore_session) as restore:
+            self.assertEqual(self.store.list_sessions(), expected)
+            self.assertEqual(self.store.list_sessions(), expected)
+            restore.assert_called_once()
+        self.assertEqual(self.rows("PRAGMA user_version"), [{"user_version": SCHEMA_VERSION}])
+
+    def test_concurrent_first_readers_rebuild_only_once(self):
+        self.store.bind_workspace("main", self.workspace)
+        self.path.unlink()
+        ready = Barrier(4)
+
+        def read(_):
+            ready.wait()
+            return JsonlSessionStore(self.store.directory).list_sessions()
+
+        with (
+            patch("agent_core.directory._restore_session", wraps=_restore_session) as restore,
+            ThreadPoolExecutor(max_workers=4) as pool,
+        ):
+            self.assertEqual(list(pool.map(read, range(4))), [[], [], [], []])
+            restore.assert_called_once()
+
+    def test_failed_version_rebuild_rolls_back_schema_and_rows(self):
+        self.store.bind_workspace("main", self.workspace)
+        with closing(sqlite3.connect(self.path)) as db:
+            db.execute("PRAGMA user_version = 0")
+        with patch("agent_core.directory._restore_session", side_effect=OSError):
+            with self.assertRaises(OSError):
+                self.store.list_sessions()
+        self.assertEqual(self.rows("PRAGMA user_version"), [{"user_version": 0}])
+        self.assertEqual(self.rows("SELECT session_id FROM sessions"), [{"session_id": "main"}])
+
+    def test_workspace_listing_does_not_use_grouped_query(self):
+        session = Session("main")
+        session.add_item("user", "hello")
+        self.store.append_events("main", session.journal, self.workspace)
+        self.store.append_events("other", session.journal, self.root)
+        with patch.object(MetadataDirectory, "list_sessions", side_effect=AssertionError):
+            self.assertEqual(self.store.list_workspace_sessions(self.workspace),
+                             [{"session_id": "main", "title": "hello"}])
+            self.assertEqual(self.store.list_workspace_sessions(self.root / "empty"), [])
 
     def test_runtime_writes_project_all_metadata_to_two_tables(self):
         self.assertEqual(self.store.list_sessions(), [])
@@ -147,7 +225,7 @@ class MetadataDirectoryTest(unittest.TestCase):
         self.assertEqual(self.store.load("main").items[0].content, "hello")
         self.assertEqual(len(list(self.root.glob("directory.sqlite.*.corrupt"))), 1)
 
-    def test_journal_only_append_updates_order_without_rewriting_metadata(self):
+    def test_journal_only_append_does_not_open_sqlite_or_reorder(self):
         session = Session("main")
         session.add_item("user", "hello")
         self.store.append_events("main", session.journal, self.workspace)
@@ -155,11 +233,38 @@ class MetadataDirectoryTest(unittest.TestCase):
         metadata = self.session / "session.json"
         before = metadata.stat().st_mtime_ns
         session.add_item("assistant", "reply")
-        self.store.append_events("main", session.journal[-1:])
+        with patch("agent_core.directory.sqlite3.connect", side_effect=AssertionError):
+            self.store.append_events("main", session.journal[-1:], self.workspace)
         self.assertEqual(metadata.stat().st_mtime_ns, before)
-        self.assertEqual(self.rows("SELECT journal_mtime_ns FROM sessions WHERE session_id = 'main'"),
-                         [{"journal_mtime_ns": (self.session / "main.jsonl").stat().st_mtime_ns}])
+        self.assertEqual(self.store.list_workspace_sessions(self.workspace)[0]["session_id"], "other")
+        session.begin_turn()
+        self.store.append_events("main", session.journal[-1:])
         self.assertEqual(self.store.list_workspace_sessions(self.workspace)[0]["session_id"], "main")
+
+    def test_live_journal_order_tracks_turn_boundaries_only(self):
+        session = Session("main")
+        journal = self.session / "main.jsonl"
+
+        def indexed_mtime():
+            return self.rows("SELECT journal_mtime_ns FROM sessions")[0]["journal_mtime_ns"]
+
+        with self.store.open_journal("main", self.workspace) as sink:
+            session.attach_journal_sink(sink)
+            for status in ("completed", "cancelled", "failed", "interrupted", "recovered"):
+                session.begin_turn()
+                start = journal.stat().st_mtime_ns
+                self.assertEqual(indexed_mtime(), start)
+                session.add_item("user", "question")
+                session.set_permission_preset(PermissionPreset.FULL_ACCESS)
+                with patch("agent_core.directory.sqlite3.connect", side_effect=AssertionError):
+                    session.add_item("assistant", "answer")
+                self.store.record_activity("main", self.workspace)
+                self.assertEqual(indexed_mtime(), start)
+                if status == "recovered":
+                    session.recover()
+                else:
+                    session.finish_turn(status)
+                self.assertEqual(indexed_mtime(), journal.stat().st_mtime_ns)
 
     def test_fork_cleanup_and_json_failure_roll_back_directory_changes(self):
         session = Session("main")

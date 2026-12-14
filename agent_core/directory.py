@@ -13,15 +13,21 @@ from .file_lock import acquire_file_lock
 
 
 _CORRUPTION = {sqlite3.SQLITE_CORRUPT, sqlite3.SQLITE_NOTADB}
-_SCHEMA = """
-CREATE TABLE IF NOT EXISTS workspaces (
+SCHEMA_VERSION = 1
+_VISIBLE = "parent_session_id IS NULL AND has_activity = 1 AND journal_mtime_ns IS NOT NULL"
+_SESSION_ORDER = "journal_mtime_ns DESC, session_id DESC"
+_SCHEMA = f"""
+BEGIN IMMEDIATE;
+DROP TABLE IF EXISTS sessions;
+DROP TABLE IF EXISTS workspaces;
+CREATE TABLE workspaces (
     workspace_id TEXT PRIMARY KEY NOT NULL,
     path TEXT NOT NULL,
     name TEXT NOT NULL,
     created TEXT NOT NULL,
     updated TEXT NOT NULL
 );
-CREATE TABLE IF NOT EXISTS sessions (
+CREATE TABLE sessions (
     session_id TEXT PRIMARY KEY NOT NULL,
     workspace_id TEXT NOT NULL REFERENCES workspaces(workspace_id),
     parent_session_id TEXT REFERENCES sessions(session_id) ON DELETE CASCADE,
@@ -39,10 +45,10 @@ CREATE TABLE IF NOT EXISTS sessions (
     routing_summary_item_cursor INTEGER NOT NULL,
     journal_mtime_ns INTEGER
 );
-CREATE INDEX IF NOT EXISTS session_children ON sessions(parent_session_id);
-CREATE INDEX IF NOT EXISTS visible_sessions
-    ON sessions(workspace_id, journal_mtime_ns DESC, session_id DESC)
-    WHERE parent_session_id IS NULL AND has_activity = 1 AND journal_mtime_ns IS NOT NULL;
+CREATE INDEX session_children ON sessions(parent_session_id);
+CREATE INDEX visible_sessions
+    ON sessions(workspace_id, {_SESSION_ORDER}) WHERE {_VISIBLE};
+PRAGMA user_version = {SCHEMA_VERSION};
 """
 
 
@@ -61,24 +67,33 @@ def _recover_corruption(operation):
     return run
 
 
+def _schema_is_current(db: sqlite3.Connection) -> bool:
+    version, tables = db.execute(
+        """SELECT user_version, (SELECT count(*) FROM sqlite_master
+              WHERE type = 'table' AND name IN ('workspaces', 'sessions'))
+           FROM pragma_user_version"""
+    ).fetchone()
+    return version == SCHEMA_VERSION and tables == 2
+
+
 class MetadataDirectory:
     def __init__(self, sessions_root: Path) -> None:
         self.root = sessions_root
         self.path = sessions_root.parent / "directory.sqlite"
 
     @_recover_corruption
-    def _open(self) -> sqlite3.Connection:
+    def _open(self, *, rebuild: bool = False) -> sqlite3.Connection:
         db = sqlite3.connect(self.path)
         try:
             db.execute("PRAGMA foreign_keys = ON")
-            tables = db.execute(
-                "SELECT count(*) FROM sqlite_master WHERE type='table' AND name IN ('workspaces','sessions')"
-            ).fetchone()[0]
-            if tables != 2:
-                # Publish the schema and its initial contents in one transaction.
-                db.executescript("BEGIN IMMEDIATE;\n" + _SCHEMA)
-                self.rebuild(db)
-                db.commit()
+            db.execute("PRAGMA synchronous = NORMAL")
+            if not rebuild and _schema_is_current(db):
+                return db
+            # Switching to WAL needs an exclusive lock. Recheck in case another
+            # process finished initialization while we waited.
+            with acquire_file_lock(self.root / ".locks" / "directory", blocking=True):
+                if rebuild or not _schema_is_current(db):
+                    self._rebuild(db)
             return db
         except BaseException:
             db.close()
@@ -104,13 +119,18 @@ class MetadataDirectory:
         with closing(self._open()) as db, db:
             yield db
 
-    def rebuild(self, db: sqlite3.Connection) -> None:
-        db.execute("DELETE FROM sessions")
-        db.execute("DELETE FROM workspaces")
+    def rebuild(self) -> None:
+        self._open(rebuild=True).close()
+
+    def _rebuild(self, db: sqlite3.Connection) -> None:
+        # WAL persists in the file. Schema, version and rows commit together.
+        db.execute("PRAGMA journal_mode = WAL")
+        db.executescript(_SCHEMA)
         for path in self.root.glob("*/workspace.json"):
             upsert_workspace(db, json.loads(path.read_text(encoding="utf-8")))
             for session in path.parent.glob("*/session.json"):
                 _restore_session(db, session)
+        db.commit()
 
     @_recover_corruption
     def workspace_for(self, session_id: str, directory: Path | None = None) -> str | None:
@@ -138,40 +158,51 @@ class MetadataDirectory:
 
     @_recover_corruption
     def list_sessions(
-        self, *, workspace_id: str | None = None,
-        should_cancel: Callable[[], bool] | None = None,
+        self, *, should_cancel: Callable[[], bool] | None = None,
     ) -> list[dict[str, object]]:
         if (should_cancel is not None and should_cancel()) or not self.root.is_dir():
             return []
-        query = """
+        # UTC ISO timestamps omit the fractional part at whole seconds.
+        query = f"""
             SELECT w.path, s.session_id, s.title, s.forked_from
             FROM sessions s JOIN workspaces w USING (workspace_id)
-            WHERE s.parent_session_id IS NULL AND s.has_activity = 1
-              AND s.journal_mtime_ns IS NOT NULL
-        """
-        params: tuple[str, ...] = ()
-        if workspace_id is not None:
-            query += " AND s.workspace_id = ?"
-            params = (workspace_id,)
-        # UTC ISO timestamps omit the fractional part at whole seconds.
-        query += """
-            ORDER BY rtrim(w.updated, 'Z') DESC, w.path DESC,
-                     s.journal_mtime_ns DESC, s.session_id DESC
+            WHERE {_VISIBLE}
+            ORDER BY rtrim(w.updated, 'Z') DESC, w.path DESC, {_SESSION_ORDER}
         """
         groups: dict[str, list[dict[str, object]]] = {}
         with self.connect() as db:
-            for workspace, session_id, title, forked_from in db.execute(query, params):
+            for workspace, session_id, title, forked_from in db.execute(query):
                 if should_cancel is not None and should_cancel():
                     return []
-                summary = {"session_id": session_id, "title": title or session_id}
-                if forked_from is not None:
-                    summary["forked_from"] = forked_from
-                groups.setdefault(workspace, []).append(summary)
+                groups.setdefault(workspace, []).append(_summary(session_id, title, forked_from))
         return [{"workspace": path, "sessions": items} for path, items in groups.items()]
+
+    @_recover_corruption
+    def list_workspace_sessions(self, workspace_id: str) -> list[dict[str, object]]:
+        if not self.root.is_dir():
+            return []
+        query = f"""
+            SELECT s.session_id, s.title, s.forked_from FROM sessions s
+            WHERE s.workspace_id = ? AND {_VISIBLE}
+            ORDER BY {_SESSION_ORDER}
+        """
+        with self.connect() as db:
+            return [_summary(*row) for row in db.execute(query, (workspace_id,))]
+
+
+def _summary(session_id: str, title: str, forked_from: str | None) -> dict[str, object]:
+    summary = {"session_id": session_id, "title": title or session_id}
+    if forked_from is not None:
+        summary["forked_from"] = forked_from
+    return summary
 
 
 def _restore_session(db: sqlite3.Connection, path: Path) -> None:
-    upsert_session(db, path.parent, json.loads(path.read_text(encoding="utf-8")))
+    journal = path.parent / f"{path.parent.name}.jsonl"
+    upsert_session(
+        db, path.parent, json.loads(path.read_text(encoding="utf-8")),
+        journal_mtime_ns=journal.stat().st_mtime_ns if journal.is_file() else None,
+    )
     for child in (path.parent / "subagents").glob("*/session.json"):
         _restore_session(db, child)
 
@@ -194,8 +225,8 @@ def parent_session_id(directory: Path) -> str | None:
 
 def upsert_session(
     db: sqlite3.Connection, directory: Path, metadata: dict[str, object],
+    *, journal_mtime_ns: int | None = None,
 ) -> None:
-    journal = directory / f"{directory.name}.jsonl"
     result = db.execute(
         """INSERT INTO sessions (
                session_id, workspace_id, parent_session_id, created, updated,
@@ -215,14 +246,14 @@ def upsert_session(
                forked_from = excluded.forked_from, fork_anchor_id = excluded.fork_anchor_id,
                item_cursor = excluded.item_cursor, routing_summary = excluded.routing_summary,
                routing_summary_item_cursor = excluded.routing_summary_item_cursor,
-               journal_mtime_ns = excluded.journal_mtime_ns
+               journal_mtime_ns = coalesce(excluded.journal_mtime_ns, sessions.journal_mtime_ns)
            WHERE sessions.parent_session_id IS excluded.parent_session_id""",
         {
             "provider": None, "permission_preset": None,
             "forked_from": None, "fork_anchor_id": None,
             **metadata,
             "parent_session_id": parent_session_id(directory),
-            "journal_mtime_ns": journal.stat().st_mtime_ns if journal.is_file() else None,
+            "journal_mtime_ns": journal_mtime_ns,
         },
     )
     if result.rowcount == 0:
