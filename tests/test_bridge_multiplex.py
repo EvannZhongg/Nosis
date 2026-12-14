@@ -14,7 +14,7 @@ from threading import Event, Thread
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, patch
 
-from agent_core import IntervalTrigger, JsonlSessionStore, OneShotTrigger, SchedulerService, Workspace
+from agent_core import IntervalTrigger, JsonlSessionStore, OneShotTrigger, SchedulerService, Session, Workspace
 from interfaces.application_host import application_lock
 from interfaces.bridge_process import BridgeProcess
 from interfaces.local_bridge import ENDPOINT_FILENAME, LocalBridge
@@ -165,6 +165,41 @@ class MultiplexBridgeTest(unittest.IsolatedAsyncioTestCase):
                         return run
                 await asyncio.sleep(0.025)
 
+    async def test_fork_opens_an_independent_runtime_in_the_existing_process(self):
+        store = JsonlSessionStore(self.root / "sessions")
+        session = Session("source")
+        for turn_id in ("retained", "discarded"):
+            session.begin_turn(turn_id)
+            session.add_item("user", turn_id)
+            session.add_item("assistant", f"reply:{turn_id}")
+            session.finish_turn("completed")
+        store.bind_workspace("source", self.root)
+        store.append_events("source", session.journal, self.root)
+        source = await self.open("source")
+        process_id = self.bridge._process.pid
+        anchor = store.editable_user_messages(session)[0]["anchor_id"]
+        await asyncio.to_thread(store.fork_session, "source", "forked", anchor)
+        forked = self.bridge.open_channel("forked")
+        forked.send({**self.opening, "session_id": "forked"})
+        ready, _ = await self.until(forked, "session_ready")
+        self.assertEqual(
+            [item["content"] for item in ready["transcript"]["items"]],
+            ["retained", "reply:retained"],
+        )
+        await self.until(forked, "runtime_state")
+        self.assertIs(forked.owner, source.owner)
+        self.assertEqual(self.bridge._process.pid, process_id)
+        forked.send({"type": "user_turn", "turn_id": "edited", "text": "replacement"})
+        await self.until(forked, "turn_completed")
+        self.assertEqual(
+            [item.content for item in store.load("forked").items if item.role == "user"],
+            ["retained", "replacement"],
+        )
+        self.assertEqual(
+            [item.content for item in store.load("source").items if item.role == "user"],
+            ["retained", "discarded"],
+        )
+
     async def test_each_idle_question_outcome_starts_a_turn_before_group_completion(self):
         channel = await self.open("questions")
         channel.send({"type": "user_turn", "turn_id": "original", "text": "questions"})
@@ -278,7 +313,7 @@ class MultiplexBridgeTest(unittest.IsolatedAsyncioTestCase):
         await self.bridge.close()
         workspace = Workspace(self.root)
         store = JsonlSessionStore(self.root / "sessions")
-        registry = ActiveSessionRegistry(store, workspace, self.root)
+        registry = ActiveSessionRegistry(workspace, self.root)
         local = LocalBridge(self.root, registry)
         with application_lock(self.root):
             await registry.start()

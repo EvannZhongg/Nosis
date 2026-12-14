@@ -182,10 +182,19 @@ class JsonlSessionStore:
                         prefix,
                         workspace,
                     )
-                    return self._load_unlocked(
-                        new_session_id,
-                        recover=False,
+                    preset = metadata.get("permission_preset")
+                    forked = Session(
+                        session_id=new_session_id,
+                        workspace=workspace,
+                        permission_preset=(
+                            PermissionPreset(str(preset))
+                            if preset is not None else PermissionPreset.ASK_FOR_APPROVAL
+                        ),
                     )
+                    for event in prefix:
+                        forked.apply_event(event)
+                        forked.journal.append(event)
+                    return forked
                 except BaseException:
                     self._remove_session(target_directory)
                     raise

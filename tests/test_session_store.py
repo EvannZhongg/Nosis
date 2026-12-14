@@ -377,6 +377,8 @@ class JsonlSessionStoreTest(unittest.TestCase):
             session.set_plan(plan)
             session.begin_turn("turn-2")
             session.add_item("user", "second question")
+            session.set_plan(PlanSnapshot("discarded", "discard", 1, ()))
+            session.set_permission_preset(PermissionPreset.WORKSPACE_ACCESS)
             session.set_archived_summary("must not be inherited", 4)
             session.add_item("assistant", "second answer")
             session.finish_turn("completed")
@@ -409,11 +411,20 @@ class JsonlSessionStoreTest(unittest.TestCase):
                 "editable user message does not exist",
             ):
                 store.fork_session("source", "old-fork", first_anchor)
-            forked = store.fork_session(
-                "source",
-                "forked",
-                str(targets[0]["anchor_id"]),
-            )
+            with patch.object(
+                session_store_module, "_read_journal_records",
+                wraps=session_store_module._read_journal_records,
+            ) as read_records:
+                forked = store.fork_session(
+                    "source",
+                    "forked",
+                    str(targets[0]["anchor_id"]),
+                )
+                self.assertEqual(
+                    [Path(call.args[0].name).name for call in read_records.call_args_list],
+                    ["source.jsonl"],
+                )
+            self.assertEqual(forked, store.load("forked", recover=False))
 
             turn_2_start = next(
                 index
@@ -474,6 +485,7 @@ class JsonlSessionStoreTest(unittest.TestCase):
 
             self.assertEqual(forked.items, [])
             self.assertEqual(forked.journal, [])
+            self.assertEqual(forked, store.load("forked", recover=False))
             self.assertEqual(
                 forked.permission_preset,
                 PermissionPreset.FULL_ACCESS,

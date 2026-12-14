@@ -60,6 +60,8 @@ nosis-server 承载 GUI / IM 适配器、Session Host 与共享 Bridge；
 
 `ActiveSessionRegistry` 按 Session 保存这些对象，供 GUI、IM 和连接常驻宿主的 TUI 共用。Scheduler 先打开的 Session 也会注册到宿主，因此客户端可以附着到正在运行的同一个会话。
 
+打开通道时宿主不预先加载 Journal；Bridge 取得写入权并恢复 Session 后，通过 `session_ready` 的 transcript 检查点及后续运行状态初始化宿主缓存，页面附着等待该检查点。GUI fork 的日志读写与响应序列化在工作线程执行，不占用 HTTP / WebSocket 事件循环。
+
 ## Core 复用边界
 
 前端宿主允许直接复用 Core 的只读能力：`JsonlSessionStore` 的 Session 读取与列表、`Workspace` 路径解析与包含校验、`SettingsStore` 的配置快照与写入。前端只有两处直接写 Session，都不经过 Bridge：GUI 的 fork 复制锚点所在 Turn 之前的 Journal 生成新 Session，不改写源 Session；GUI 的 delete 删除已有 Session，并在该 scratch Workspace 只剩它时一并回收。

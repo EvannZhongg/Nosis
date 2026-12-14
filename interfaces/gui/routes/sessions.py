@@ -8,6 +8,7 @@ from uuid import uuid4
 
 from fastapi import APIRouter, HTTPException, Query, Request, WebSocket, WebSocketDisconnect
 from fastapi.encoders import jsonable_encoder
+from fastapi.responses import JSONResponse
 
 from agent_core import JsonlSessionStore, message_to_dict, plan_snapshot_to_dict
 from agent_core.usage import cache_usage_to_dict
@@ -67,8 +68,8 @@ def create_sessions_router(
                     "session_id": runtime.session_id,
                     **runtime.state,
                     **runtime.transcript,
-                    "editable_user_messages": store.editable_user_messages(
-                        runtime.session_id
+                    "editable_user_messages": await asyncio.to_thread(
+                        store.editable_user_messages, runtime.session_id
                     ),
                 }
             )
@@ -158,11 +159,11 @@ def create_sessions_router(
                     "session_id": runtime.session_id,
                     **runtime.state,
                     **runtime.transcript,
-                    "editable_user_messages": store.editable_user_messages(
-                        runtime.session_id
+                    "editable_user_messages": await asyncio.to_thread(
+                        store.editable_user_messages, runtime.session_id
                     ),
                 }
-            session = store.load(session_id, recover=True)
+            session = await asyncio.to_thread(store.load, session_id, recover=True)
             return jsonable_encoder(
                 {
                     "session_id": session.session_id,
@@ -200,13 +201,14 @@ def create_sessions_router(
         runtime = await active_sessions.get(session_id)
         if runtime is not None and runtime.running:
             raise HTTPException(status_code=409, detail="会话正在运行。")
-        try:
+
+        def fork_response() -> JSONResponse:
             forked = store.fork_session(
                 session_id,
                 str(uuid4()),
                 anchor_id,
             )
-            return jsonable_encoder(
+            return JSONResponse(status_code=201, content=jsonable_encoder(
                 {
                     "session_id": forked.session_id,
                     "items": [
@@ -227,7 +229,10 @@ def create_sessions_router(
                         forked
                     ),
                 }
-            )
+            ))
+
+        try:
+            return await asyncio.to_thread(fork_response)
         except ValueError as error:
             raise HTTPException(status_code=400, detail=str(error)) from error
 
@@ -310,7 +315,7 @@ def create_sessions_router(
                 opening.get("workspace") if isinstance(opening, dict) else None
             )
             bound_workspace = (
-                store.workspace_for(opening_session_id)
+                await asyncio.to_thread(store.workspace_for, opening_session_id)
                 if opening_session_id
                 else None
             )
@@ -319,7 +324,7 @@ def create_sessions_router(
                 if bound_workspace is None
                 and isinstance(requested_workspace, str)
                 and requested_workspace
-                else resolver.path_for_session(opening_session_id)
+                else await asyncio.to_thread(resolver.path_for_session, opening_session_id)
             )
             _, models = settings.model_options()
             opening_message = _open_session_message(opening, models)
@@ -362,8 +367,8 @@ def create_sessions_router(
             return
         if runtime is None:
             stored_session = (
-                store.load(opening_session_id, recover=False)
-                if opening_session_id and store.has_journal(opening_session_id)
+                await asyncio.to_thread(store.load, opening_session_id, recover=False)
+                if opening_session_id and await asyncio.to_thread(store.has_journal, opening_session_id)
                 else None
             )
             await websocket.send_json(

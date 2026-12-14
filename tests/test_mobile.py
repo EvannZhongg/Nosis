@@ -132,7 +132,7 @@ class MobileTest(unittest.IsolatedAsyncioTestCase):
         self.root = Path(self.temporary.name)
         self.workspace = Workspace(self.root)
         self.store = JsonlSessionStore(self.root / "sessions")
-        self.host = ActiveSessionRegistry(self.store, self.workspace, self.root)
+        self.host = ActiveSessionRegistry(self.workspace, self.root)
         self.process = Process()
         self.host._bridge = self.process
         self.transport = Transport()

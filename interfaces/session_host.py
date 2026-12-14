@@ -5,7 +5,7 @@ from collections import deque
 from pathlib import Path
 from typing import Awaitable, Callable
 
-from agent_core import JsonlSessionStore, Workspace, message_to_dict, plan_snapshot_to_dict
+from agent_core import Workspace
 from interfaces.bridge.protocol import attachment_replaced_message, inactive_runtime_state
 from interfaces.bridge.event_stream import runtime_is_active
 
@@ -30,14 +30,13 @@ class ActiveSession:
         session_id: str,
         provider: str | None,
         workspace: str,
-        items: list[object],
         bridge: BridgeChannel,
     ) -> None:
         self.session_id = session_id
         self.bridge = bridge
         self.state = inactive_runtime_state(provider=provider, workspace=workspace)
         self.ready: dict[str, object] | None = None
-        self.transcript = {"items": items, "event_sequence": 0}
+        self.transcript = {"items": [], "event_sequence": 0}
         self._pending_turn: str | None = None
         self._pending_refresh = False
         self._snapshot_ready = asyncio.Event()
@@ -243,11 +242,9 @@ class ActiveSessionRegistry:
 
     def __init__(
         self,
-        store: JsonlSessionStore,
         workspace: Workspace,
         config_directory: Path,
     ) -> None:
-        self._store = store
         self._sessions: dict[str, ActiveSession] = {}
         self._lock = asyncio.Lock()
         self._workspace = workspace
@@ -267,7 +264,7 @@ class ActiveSessionRegistry:
     def _adopt_session(self, channel: BridgeChannel) -> None:
         session_id = channel.channel_id
         self._sessions[session_id] = ActiveSession(
-            session_id, None, str(self._workspace.path), [], channel,
+            session_id, None, str(self._workspace.path), channel,
         )
 
     async def open_or_attach(
@@ -299,19 +296,12 @@ class ActiveSessionRegistry:
                     selected_workspace = str(Workspace(workspace).path)
                     await self.start()
                     assert self._bridge is not None
-                    stored = self._store.load(session_id, recover=False)
                     bridge = self._bridge.open_channel(session_id)
                     runtime = ActiveSession(
                         session_id,
                         selected_provider,
                         selected_workspace,
-                        [message_to_dict(item, include_provider_data=False) for item in stored.items],
                         bridge,
-                    )
-                    runtime.state["plan"] = (
-                        plan_snapshot_to_dict(stored.plan)
-                        if stored.plan is not None
-                        else None
                     )
                     self._sessions[session_id] = runtime
                     bridge.send({**opening_message, "workspace": selected_workspace})
