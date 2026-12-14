@@ -44,11 +44,13 @@ transport message, failed startup — ends the process with exit code 1. Closing
 stdin routes the same Runtime shutdown as an explicit `shutdown`. There is no
 shutdown acknowledgment, and transport exit can happen without a terminal event.
 
-Major 10 allows a live Runtime to start a turn when a Job result becomes
-available, including each individual question outcome. Core commits the result
-and delivers it at an Agent safe point. Runtime checks for remaining results on
-the Session queue before allocating a new turn ID. Clients observe
-`job_result_turn_started` and use the usual turn controls and checkpoints.
+Major 11 changes the effect of opening a Session. After the ready/snapshot
+pair, pending Job results can trigger a model call without new user input.
+Core records results in the Journal and acknowledges each delivery in the same
+event as the conversation message. Runtime rebuilds pending work from those
+records on open. Live notifications and recovery share one queued check, which
+rechecks the binding and pending results before allocating a turn ID. Clients
+observe `job_result_turn_started` and use the usual turn controls and checkpoints.
 
 ## Contract decisions
 

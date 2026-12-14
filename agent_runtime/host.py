@@ -11,7 +11,7 @@ from uuid import uuid4
 
 from agent_core import (
     AgentEvent, AttachmentPart, CompositeToolPolicy, ContextWindowEvent,
-    JobManager, McpApprovalPolicy,
+    Session, McpApprovalPolicy,
     PermissionPreset, SchedulerService, SessionInUseError, ShellApprovalPolicy,
     ComputerApprovalPolicy, Workspace,
     FileWriteApprovalPolicy,
@@ -72,7 +72,8 @@ class RuntimeHost:
         self._work: Queue[Callable[[], None] | None] = Queue()
         self._work_lock = Lock()
         self._scheduled: set[Future[None]] = set()
-        self._result_wakeup: JobManager | None = None
+        # Coalesce queue entries only. The journal owns the pending results.
+        self._queued_result_check: Session | None = None
 
     def serve(self) -> None:
         while (work := self._work.get()) is not None:
@@ -83,22 +84,21 @@ class RuntimeHost:
             if not self.turns.stopped:
                 self._work.put(work)
 
-    def _wake_for_results(self, jobs: JobManager) -> None:
+    def _wake_for_results(self, session: Session) -> None:
         # Always queue, even during a Turn: its final safe point may have passed.
         with self._work_lock:
-            if self.turns.stopped or self._result_wakeup is jobs:
+            if self.turns.stopped or self._queued_result_check is session:
                 return
-            self._result_wakeup = jobs
-            self._work.put(partial(self._run_pending_results, jobs))
+            self._queued_result_check = session
+            self._work.put(partial(self._run_pending_results, session))
 
-    def _run_pending_results(self, jobs: JobManager) -> None:
+    def _run_pending_results(self, session: Session) -> None:
         with self._work_lock:
-            if self._result_wakeup is not jobs:
+            if self._queued_result_check is not session:
                 return
-            self._result_wakeup = None
-            if self.turns.stopped or self.sessions.jobs is not jobs:
+            self._queued_result_check = None
+            if self.turns.stopped or self.sessions.session is not session:
                 return
-            session = self.sessions.session
             pending = session.pending_job_results()
             if not pending:
                 return
@@ -131,9 +131,10 @@ class RuntimeHost:
         if jobs is not None and jobs.busy:
             return True
         with self._work_lock:
+            queued = self._queued_result_check
             return (
                 bool(self._scheduled) or self.turns.busy
-                or self._result_wakeup is not None
+                or (queued is not None and queued is self.sessions.session)
             )
 
     def stop(self) -> None:
@@ -161,7 +162,10 @@ class RuntimeHost:
                 self.planes.unbind_session()
             if previous is not None:
                 self.services.sessions.pop(previous.session_id)
-            self.services.sessions[self.sessions.session.session_id] = self.sessions
+            session = self.sessions.session
+            self.services.sessions[session.session_id] = self.sessions
+        if session.pending_job_results():
+            self._wake_for_results(session)
         return resumed
 
     def change_provider(self, provider: str) -> tuple[bool, str]:

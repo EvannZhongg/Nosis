@@ -222,6 +222,10 @@ class Agent:
                 raise ValueError("a result turn requires pending job results")
         elif user_input is None:
             raise ValueError("a text turn requires input")
+        turn_id = self._session.begin_turn(
+            turn_id, source=input_source,
+            interactive=turn_control is None or turn_control.interactive,
+        )
         try:
             result = self._run(
                 user_input,
@@ -254,16 +258,12 @@ class Agent:
     def _run(
         self,
         user_input: str | None,
-        on_event: Callable[[AgentEvent], None] | None = None,
-        attachments: tuple[AttachmentPart, ...] = (),
-        turn_id: str | None = None,
-        turn_control: TurnControl | None = None,
-        input_source: TurnSource = "user",
+        on_event: Callable[[AgentEvent], None] | None,
+        attachments: tuple[AttachmentPart, ...],
+        turn_id: str,
+        turn_control: TurnControl | None,
+        input_source: TurnSource,
     ) -> AgentRunResult:
-        turn_id = self._session.begin_turn(
-            turn_id, source=input_source,
-            interactive=turn_control is None or turn_control.interactive,
-        )
         model_call_index = 0
         stop_continuations = 0
         empty_response_retries = 0

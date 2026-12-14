@@ -436,7 +436,7 @@ class ProtocolTest(unittest.TestCase):
             ),
             {
                 "type": "session_ready",
-                "protocol_version": 10,
+                "protocol_version": 11,
                 "session_id": "s1",
                 "workspace": "/tmp/work",
                 "provider": "test",

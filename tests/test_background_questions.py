@@ -242,6 +242,7 @@ class BackgroundQuestionsTest(BridgeTestCase):
         restored = Session(self.session.session_id)
         for event in self.session.journal:
             restored.apply_event(event)
+        restored.recover()
         restored.begin_turn("next")
         self.assertTrue(restored.deliver_job_results(datetime.now(timezone.utc)))
         self.assertIn(
@@ -637,6 +638,7 @@ class ExternalJobFailureTest(unittest.TestCase):
         replayed = Session()
         for event in session.journal:
             replayed.apply_event(event)
+        replayed.recover()
         replayed.begin_turn("next")
         self.assertFalse(replayed.deliver_job_results(datetime.now(timezone.utc)))
         self.assertEqual(len(replayed.user_anchors), 1)

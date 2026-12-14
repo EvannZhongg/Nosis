@@ -14,7 +14,7 @@ from .callbacks import RuntimeCallbacks
 class SessionRuntimeController:
     def __init__(self, config_directory: Path, environment: EnvironmentReloader,
                  callbacks: RuntimeCallbacks, approval_policy: CompositeToolPolicy,
-                 on_result_available: Callable[[JobManager], None]) -> None:
+                 on_result_available: Callable[[Session], None]) -> None:
         self._config_directory = config_directory
         self._config_path = config_directory / "provider_config.json"
         self._environment = environment

@@ -191,9 +191,7 @@ class JsonlSessionStore:
                             if preset is not None else PermissionPreset.ASK_FOR_APPROVAL
                         ),
                     )
-                    for event in prefix:
-                        forked.apply_event(event)
-                        forked.journal.append(event)
+                    _replay_events(forked, prefix)
                     return forked
                 except BaseException:
                     self._remove_session(target_directory)
@@ -311,10 +309,10 @@ class JsonlSessionStore:
         if not path.is_file():
             return session
         with path.open(encoding="utf-8") as file:
-            for record in _read_journal_records(file):
-                event = _event_from_dict(record)
-                session.apply_event(event)
-                session.journal.append(event)
+            _replay_events(
+                session,
+                (_event_from_dict(record) for record in _read_journal_records(file)),
+            )
         if recover:
             # Read projections expose stale running work as unknown.  A
             # Runtime attaches a sink first and persists these recovery facts.
@@ -698,6 +696,12 @@ def _editable_user_messages(session: Session) -> list[dict[str, object]]:
             raise ValueError("user anchor does not match its Journal event")
         return [{"anchor_id": event.event_id, "item_index": anchor.item_index}]
     return []
+
+
+def _replay_events(session: Session, events: Iterable[JournalEvent]) -> None:
+    for event in events:
+        session.apply_event(event)
+        session.journal.append(event)
 
 
 def _read_journal_records(

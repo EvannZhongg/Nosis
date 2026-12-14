@@ -60,6 +60,8 @@ interfaces → agent_runtime → agent_core
 
 `Session` 是执行状态的事实来源。对话、Tool 执行、Job、计划和恢复所需状态以 append-only Journal Event 表示；`JsonlSessionStore` 负责 JSONL 持久化、元数据、Session 列表、跨 Session 对话全文搜索与恢复。
 
+`session.py` 中的 `TURN_TRANSITIONS` 和 `JOB_TRANSITIONS` 按当前状态和事件类型列出合法目标状态。写入前与回放时使用同一套检查。一个 Session 同时只能有一个运行中的 Turn，已提交的 Job 可以跨 Turn 启动和结束。恢复会把运行中的 Turn 标为 `unknown`，把已提交或运行中的 Job 标为 `interrupted`。终态不可改写。
+
 Session 根目录下，每个 Workspace 使用绝对路径的 URL 编码作为 `workspace_id`，目录为 `<sessions>/<workspace_id>/`。其中的 `workspace.json` 保存 `workspace_id`、绝对路径 `path`、目录名称 `name`（根目录使用路径 anchor，如 `F:\` 或 `/`）、UTC 时间 `created` 和 `updated`。首次创建 Session 时登记 Workspace；Core 的 Session 持久化操作只确保元数据存在，不刷新已有记录。Runtime 在成功打开或重新选择 Session、切换 Workspace，以及 Turn 开始和结束（含失败、取消）时刷新 `updated`，`created` 保持不变。中间消息、Tool、Job、权限与 Provider 记录，以及只读加载、列表和搜索不单独刷新时间。Workspace 元数据使用独立文件锁与原子写入，多个 Session 共用一份记录；嵌套的子 Agent Journal 不另建 Workspace 记录。已有目录缺少元数据或名称为空时，由 `scripts/backfill_metadata.py` 手动补全，Runtime 不自动迁移。
 
 Runtime 继续在 `workspace.json` 和 `session.json` 中保存元数据。Core 在相同的文件锁内将字段同步到配置目录下的 `directory.sqlite`，默认路径为 `~/.nosis/directory.sqlite`，与 `sessions/` 同级。数据库只有 `workspaces` 和 `sessions` 两张表。子会话通过 `parent_session_id` 关联父会话，随父会话移动和删除。独立使用的无分组 Journal 不创建数据库。
@@ -237,7 +239,7 @@ Responses 工具参数从 `response.completed` 的完整 output 读取，推理�
 
 `ask_user` 接收非空 `questions` 数组，每题具有唯一 `id`、`question`、`options`，独立声明 `multiple` 与 `allow_free_text`。一次调用仍注册一个 Job，立即返回句柄；Bridge 逐题展示，选项和文字可以同时提交。用户取消当前题只记录该题的取消结果，剩余题目继续；`job_control.cancel` 取消整个 Job，撤下所有未处理问题。
 
-`JobContext.publish_result` 按结果 ID 写入 `job_result_available`，在 Job 运行期间提供持久化的增量结果。Agent 在既有安全点逐条投递为 `question_response` 用户输入锚点，并在同一个 `message_appended` 事件中记录交付的结果 ID。重复安全点与 Journal 回放不会再次交付。
+`JobContext.publish_result` 按结果 ID 写入 `job_result_available`，在 Job 运行期间提供持久化的增量结果。Agent 在既有安全点逐条投递为 `question_response` 用户输入锚点，并在同一个 `message_appended` 事件中记录交付的结果 ID。普通终态结果也在写入消息时记录 Job ID。两类结果均以该事件落盘为交付边界，回放可还原尚未交付的结果。交付后即使模型尚未应答，也不会重复写入消息。
 
 全部题目处理后 Job 完成，`job_completed` 只记录完成状态与 `answered`、`cancelled`、`total` 汇总。Turn 结束或取消不撤销后台问题。每题回答或跳过都会在 `job_result_available` 写入成功后通知 Runtime，整组完成不会重复通知。重启前未完成的 Job 恢复为 interrupted，已经持久化的单题结果仍可独立交付。
 
