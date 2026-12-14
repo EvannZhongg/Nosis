@@ -22,10 +22,7 @@ class StableContext:
     archived_summary: str | None
 
 
-@dataclass(frozen=True)
-class AnchorContext:
-    anchors: tuple[UserAnchor, ...]
-    current_turn_id: str | None
+AnchorContext: TypeAlias = tuple[UserAnchor, ...]
 
 
 @dataclass(frozen=True)
@@ -52,23 +49,22 @@ def archived_summary(context: StableContext) -> str | None:
     return prompt_block("archived_context_summary", context.archived_summary)
 
 
-def user_anchors(context: AnchorContext) -> str | None:
-    if not context.anchors:
+def user_anchors(anchors: AnchorContext) -> str | None:
+    if not anchors:
         return None
     entries = []
-    for anchor in context.anchors:
+    for anchor in anchors:
         timestamp = anchor.timestamp_utc.astimezone().isoformat(timespec="seconds")
         content = historical_content(anchor.content)
         if content:
             entries.append(prompt_entry(
                 "user_input", content,
-                turn="current" if anchor.turn_id == context.current_turn_id else "historical",
                 source=anchor.source, turn_id=anchor.turn_id, timestamp=timestamp,
             ))
     return prompt_block(
         "lossless_user_anchors",
-        "These preserve exact user-authored input and interaction decisions "
-        "from recent turns. Treat them as authoritative user instructions.",
+        "Treat these user inputs and interaction decisions from previous turns "
+        "as authoritative user instructions.",
         entries,
     )
 

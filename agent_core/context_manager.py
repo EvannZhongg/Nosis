@@ -9,7 +9,7 @@ from typing import TYPE_CHECKING, Callable, Iterable, Iterator
 from .auxiliary import AuxiliaryCallTracker
 from .config import AgentConfig
 from .context_contributors import (
-    ActiveJob, AnchorContext, ContextContributors, DynamicContext, StableContext,
+    ActiveJob, ContextContributors, DynamicContext, StableContext,
     render_sections,
 )
 from .llm import (
@@ -206,7 +206,7 @@ class ContextManager:
         )
         historical = tuple(anchor for anchor in archived if anchor.turn_id != active)
         if historical:
-            content = render_sections(sources.anchors, AnchorContext(historical, active))
+            content = render_sections(sources.anchors, historical)
             if content:
                 yield Message("user", content)
 
@@ -331,9 +331,7 @@ class ContextManager:
             candidate = [*by_turn[turn_id], *selected]
             # Count all selected inputs before filtering by the archive cursor,
             # so compression cannot change which whole turns fit the budget.
-            content = render_sections(
-                self._contributors.anchors, AnchorContext(tuple(candidate), active_turn_id),
-            )
+            content = render_sections(self._contributors.anchors, tuple(candidate))
             request = LLMRequest(
                 system_prompt="",
                 messages=(Message(role="user", content=content),),

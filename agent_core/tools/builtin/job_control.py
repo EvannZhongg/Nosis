@@ -17,7 +17,7 @@ class JobControlTool(Tool):
             name=self.name,
             description=(
                 "Inspect or cancel background shell, subagent and ask_user jobs. "
-                "Use a job_id from a background call or the <active_jobs> block. "
+                "Use a job_id from a background call or the list of active jobs. "
                 "get returns status, progress, errors and a result summary, not full output. "
                 "Results arrive automatically; no polling needed. "
                 "cancel requests cancellation; running work may still be stopping. "

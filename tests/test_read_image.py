@@ -204,8 +204,9 @@ class ToolMediaInjectionTest(unittest.TestCase):
 
         self.assertEqual([item.role for item in session.items],
                          ["user", "assistant", "tool", "tool", "user", "assistant"])
-        self.assertEqual([item.tool_call_id for item in session.items if item.role == "tool"],
-                         ["c1", "c2"])
+        # Concurrent results are journaled in completion order.
+        self.assertCountEqual([item.tool_call_id for item in session.items if item.role == "tool"],
+                              ["c1", "c2"])
         self.assertEqual([item.origin for item in session.items if item.role == "user"],
                          ["conversation", "tool_media"])
         media, = [item for item in session.items if item.is_tool_media]
@@ -217,6 +218,8 @@ class ToolMediaInjectionTest(unittest.TestCase):
         for source in ("Tool output", "a.png", "b.png"):
             self.assertIn(source, text)
         request = provider.requests[1]
+        self.assertEqual([item.tool_call_id for item in request.messages if item.role == "tool"],
+                         ["c1", "c2"])
         self.assertEqual([part for message in request.messages for part in message.parts
                           if isinstance(part, ImagePart)], images)
         self.assertEqual([message for message in request.messages if message.is_tool_media], [media])

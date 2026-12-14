@@ -77,6 +77,8 @@ class UserAnchorWindowTest(unittest.TestCase):
         for request in provider.counted_requests:
             self.assertEqual(request.system_prompt, "")
             self.assertEqual(request.tools, ())
+            self.assertIn(inputs[-1], self.rendered(request))
+            self.assertNotIn('turn="current"', self.rendered(request))
             self.assertNotIn("answer", self.rendered(request))
             self.assertNotIn("Checkpoint.", self.rendered(request))
 

@@ -12,7 +12,7 @@ from typing import Callable, Literal
 from .auxiliary import AuxiliaryCallTracker
 from .file_lock import acquire_file_lock
 from .llm import AuxiliaryModelCall, LLMProvider, LLMRequest
-from .prompting import prompt_block, prompt_entry
+from .prompting import prompt_block
 from .atomic import atomic_write_text
 from .session import Message
 from .session_paths import workspace_directory, workspace_from_key
@@ -68,7 +68,7 @@ class MemoryContext:
                 values = document.entries(kind)
                 if values:
                     lines = "\n".join(f"- {value}" for value in values)
-                    entries.append(prompt_entry("memory", f"\n{lines}\n", scope=scope, kind=kind))
+                    entries.append(prompt_block("memory", lines, scope=scope, kind=kind))
         if not entries:
             guidance += "\n\nNo long-term memory is currently recorded."
         return prompt_block("long_term_memory", guidance, entries)

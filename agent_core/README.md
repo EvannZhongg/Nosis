@@ -112,9 +112,9 @@ Runtime 通过 `JsonlSessionStore.open_journal()` 持有当前 Session 的写入
 
 消息内容统一表示为文本、图片和文件 part。图片可以进入支持视觉的 Provider；普通附件以 Workspace 文件引用进入上下文。
 
-主 Agent 和子 Agent 通过 `prompting.py` 的 `prompt_block`、`prompt_entry` 渲染注入内容。系统提示包含 `<role_instructions>`（仅子 Agent）、`<workspace_instructions>`、`<available_skills>` 和 `<mcp_server_instructions>`。运行时按需加入 `<long_term_memory>`、`<archived_context_summary>`、`<lossless_user_anchors>`、`<turn_context>`、`<current_plan>` 和 `<active_jobs>`。
+主 Agent 和子 Agent 的基础提示使用 Markdown，模板变量按原文替换一次。`prompting.py` 的 `prompt_block` 和 `prompt_entry` 用成对标签分隔注入的文本。标签名由对应的渲染函数指定。提示可以包含任意 Markdown 和代码，不能按整篇 XML 解析。
 
-标签名由 Core 固定。来源名称等元数据写入属性，正文作为文本传入，统一在 XML 序列化时转义一次。正文里的 Markdown 标题、代码和同名闭合标签都属于原文。标签用于划分内容，权限仍由执行层判定。基础提示模板保留自己的格式，Journal 原消息、工具结果和 `MEMORY.md` 文件保持原样。预算按渲染后的请求计算。
+来源名称等属性值单独转义。正文只在遇到当前条目或外层块的闭合标签时，将起始的 `<` 写成 `&lt;`。引用、运算符、其他标签和已有实体保持原文，无需对正文统一解码。标签仅用于划分内容，权限仍由执行层判定。Journal 原消息、工具结果和 `MEMORY.md` 文件保持原样，预算按渲染后的请求计算。
 
 `ContextContributors` 按位置组合只读函数。每个函数只接收该位置需要的不可变数据，返回一段文本或 `None`。同一位置的文本按声明顺序合并，全部为空时省略该消息。函数无法通过参数访问 Session、原始消息或 JobManager。
 

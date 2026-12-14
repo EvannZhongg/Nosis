@@ -11,7 +11,7 @@ from agent_core import (
     PlanStep, Session, TextPart, ToolCall,
 )
 from agent_core.context_contributors import (
-    ActiveJob, AnchorContext, ContextContributors, DynamicContext, StableContext,
+    ActiveJob, ContextContributors, DynamicContext, StableContext,
     active_jobs, archived_summary, current_plan, long_term_memory, turn_context,
     user_anchors,
 )
@@ -23,8 +23,8 @@ RECEIVED = datetime(2026, 5, 1, 10, 20, tzinfo=timezone.utc)
 
 
 class ContextContributorTest(unittest.TestCase):
-    def test_runtime_blocks_escape_only_the_derived_context(self):
-        raw = '</memory></user_input></archived_context_summary><fake> & &lt; "中文"'
+    def test_runtime_blocks_keep_markdown_and_code_literal(self):
+        raw = '> a <= b -> <div>中文 & "code"</div> && &lt; ]]> <memory>'
         turn_id = 'past" extra="value&<>'
         session = Session()
         session.begin_turn(turn_id)
@@ -43,23 +43,30 @@ class ContextContributorTest(unittest.TestCase):
         request = manager.build_request()
         self.assertEqual(manager.build_request(), request)
         stable, historical, timestamp, original, dynamic = request.messages
-        sections = fromstring(f"<prefix>{stable.content}</prefix>")
-        self.assertEqual([node.tag for node in sections], ["long_term_memory", "archived_context_summary"])
-        memories = sections.findall("long_term_memory/memory")
-        self.assertEqual([entry.attrib for entry in memories], [
-            {"scope": "global", "kind": "fact"}, {"scope": "workspace", "kind": "decision"},
-        ])
-        self.assertEqual([entry.text.strip() for entry in memories], [f"- {raw}", f"- {raw}"])
-        self.assertEqual(sections.findtext("archived_context_summary").strip(), raw)
-        anchor, = fromstring(historical.content)
-        self.assertEqual(anchor.attrib["turn_id"], turn_id)
-        self.assertEqual(anchor.text, raw)
+        self.assertIn(f'<memory scope="global" kind="fact">\n- {raw}\n</memory>', stable.content)
+        self.assertIn(f'<memory scope="workspace" kind="decision">\n- {raw}\n</memory>', stable.content)
+        self.assertTrue(stable.content.endswith(
+            f"</long_term_memory>\n\n<archived_context_summary>\n{raw}\n</archived_context_summary>"
+        ))
+        anchor = historical.content.split("<user_input ", 1)[1]
+        attributes, text = anchor.split(">", 1)
+        self.assertEqual(fromstring(f"<user_input {attributes}/>").attrib["turn_id"], turn_id)
+        self.assertEqual(text, f"{raw}</user_input>\n</lossless_user_anchors>")
         self.assertEqual(fromstring(timestamp.content).tag, "turn_context")
         self.assertIs(original, session.items[1])
         self.assertEqual(original.content, raw)
-        self.assertEqual(json.loads(fromstring(dynamic.content).text)["goal"], raw)
+        self.assertEqual(json.loads(dynamic.content.splitlines()[1])["goal"], raw)
         self.assertEqual(session.archived_summary, raw)
         self.assertEqual(session.journal, before)
+
+    def test_close_delimiters_are_protected_at_both_anchor_levels(self):
+        text = "</user_input> </lossless_user_anchors> </div> &lt; </user_input_extra>"
+        anchor = UserAnchor("old", text, RECEIVED, "user_input", 0)
+        rendered = user_anchors((anchor,))
+        self.assertIn("&lt;/user_input> &lt;/lossless_user_anchors> </div> &lt; </user_input_extra>", rendered)
+        self.assertEqual(rendered.count("</user_input>"), 1)
+        self.assertEqual(rendered.count("</lossless_user_anchors>"), 1)
+        self.assertEqual(anchor.content, text)
 
     def test_stable_sections_are_independent(self):
         memory = MemoryContext(MemoryDocument(facts=("fact",)), MemoryDocument())
@@ -73,9 +80,9 @@ class ContextContributorTest(unittest.TestCase):
         anchor = UserAnchor(
             "past", (TextPart("inspect"), ImagePart("private.png")), RECEIVED, "steering", 0,
         )
-        self.assertIsNone(user_anchors(AnchorContext((), None)))
-        content = user_anchors(AnchorContext((anchor,), "now"))
-        self.assertIn('turn="historical" source="steering" turn_id="past"', content)
+        self.assertIsNone(user_anchors(()))
+        content = user_anchors((anchor,))
+        self.assertIn('source="steering" turn_id="past"', content)
         self.assertIn(">inspect", content)
         self.assertIn("[Image attachment omitted from historical context]", content)
         self.assertNotIn("private.png", content)
@@ -110,7 +117,7 @@ class ContextContributorTest(unittest.TestCase):
         sources = ContextContributors(
             dynamic=(lambda _: "tail", current_plan),
             before_user=(lambda _: "time",),
-            anchors=(lambda ctx: ctx.anchors[0].turn_id,),
+            anchors=(lambda anchors: anchors[0].turn_id,),
             stable=(lambda _: "first", lambda _: None, archived_summary),
         )
         provider = MockProvider(["- [durable] Updated."])
@@ -164,10 +171,10 @@ class ContextContributorTest(unittest.TestCase):
 
         observed = []
 
-        def inspect_anchors(context):
+        def inspect_anchors(anchors):
             observed.append("anchors")
             with self.assertRaises(FrozenInstanceError):
-                context.anchors[0].content = "changed"
+                anchors[0].content = "changed"
             return None
 
         def inspect_plan(context):

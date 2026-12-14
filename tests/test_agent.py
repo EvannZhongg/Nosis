@@ -1151,11 +1151,11 @@ class AgentTest(unittest.TestCase):
         self.assertIn("<archived_context_summary>\nlossy state", stable_context)
         anchors = request.messages[1].content or ""
         self.assertIn("<lossless_user_anchors>", anchors)
-        self.assertIn('turn="historical" source="user_input" turn_id="turn-1"', anchors)
+        self.assertIn('source="user_input" turn_id="turn-1"', anchors)
         self.assertIn("first command", anchors)
         self.assertIn("Which target?", anchors)
         self.assertIn("User answer: api", anchors)
-        self.assertNotIn('turn="current"', anchors)
+        self.assertNotIn('turn_id="turn-2"', anchors)
         self.assertEqual(
             [
                 message.content for message in request.messages

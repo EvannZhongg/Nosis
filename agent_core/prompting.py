@@ -1,6 +1,6 @@
+import re
 from html import escape
 from typing import TYPE_CHECKING, Iterable
-from xml.etree.ElementTree import Element, tostring
 
 from agent_core.workspace import Workspace
 
@@ -11,19 +11,24 @@ if TYPE_CHECKING:
     from agent_core.workspace_instructions import WorkspaceInstructions
 
 
-def prompt_entry(tag: str, text: str, **attributes: str) -> Element:
-    entry = Element(tag, attributes)
-    entry.text = text
-    return entry
+def prompt_entry(tag: str, text: str, **attributes: str) -> str:
+    """Keep Markdown and code literal except for a closing delimiter of this scope."""
+    attrs = "".join(f' {key}="{escape(value)}"' for key, value in attributes.items())
+    body = re.sub(rf"</{tag}(?=\s*>)", f"&lt;/{tag}", text)
+    return f"<{tag}{attrs}>{body}</{tag}>"
 
 
-def prompt_block(tag: str, text: str, entries: Iterable[Element] = ()) -> str:
-    """Only Core supplies tag names. Serialize raw text and attributes exactly once."""
-    block = prompt_entry(tag, f"\n{text}\n")
-    for entry in entries:
-        entry.tail = "\n"
-        block.append(entry)
-    return tostring(block, encoding="unicode", short_empty_elements=False)
+def prompt_block(
+    tag: str, text: str, entries: Iterable[str] = (), **attributes: str,
+) -> str:
+    # Check the outer delimiter after joining so it is protected inside entries too.
+    body = "\n".join((text, *entries))
+    return prompt_entry(tag, f"\n{body}\n", **attributes)
+
+
+def _render_template(template: str, **values: str) -> str:
+    # Substitute only placeholders in the template, never in an inserted value.
+    return re.sub(r"\{\{(\w+)\}\}", lambda m: values.get(m[1], m[0]), template).strip()
 
 
 def render_system_prompt(
@@ -34,7 +39,7 @@ def render_system_prompt(
     instructions: "WorkspaceInstructions | None" = None,
     mcp_instructions: "tuple[McpServerInstructions, ...]" = (),
 ) -> str:
-    prompt = template.replace("{{workspace}}", escape(str(workspace.path), quote=False)).strip()
+    prompt = _render_template(template, workspace=str(workspace.path))
     return _with_runtime_context(prompt, instructions, skills, mcp_instructions)
 
 
@@ -47,11 +52,8 @@ def render_subagent_prompt(
     instructions: "WorkspaceInstructions | None" = None,
     mcp_instructions: "tuple[McpServerInstructions, ...]" = (),
 ) -> str:
-    prompt = (
-        template.replace("{{workspace}}", escape(str(workspace.path), quote=False))
-        .replace("{{role}}", escape(role.name, quote=False))
-        .replace("{{role_description}}", escape(role.description, quote=False))
-        .strip()
+    prompt = _render_template(
+        template, workspace=str(workspace.path), role=role.name, role_description=role.description,
     )
     if role.instructions:
         prompt += "\n\n" + prompt_block("role_instructions", role.instructions.strip())
