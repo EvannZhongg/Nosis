@@ -13,7 +13,7 @@ from .file_lock import acquire_file_lock
 
 
 _CORRUPTION = {sqlite3.SQLITE_CORRUPT, sqlite3.SQLITE_NOTADB}
-SCHEMA_VERSION = 1
+SCHEMA_VERSION = 2
 _VISIBLE = "parent_session_id IS NULL AND has_activity = 1 AND journal_mtime_ns IS NOT NULL"
 _SESSION_ORDER = "journal_mtime_ns DESC, session_id DESC"
 _SCHEMA = f"""
@@ -41,6 +41,8 @@ CREATE TABLE sessions (
     forked_from TEXT,
     fork_anchor_id TEXT,
     item_cursor INTEGER NOT NULL,
+    archived_item_cursor INTEGER NOT NULL,
+    compression_count INTEGER NOT NULL,
     routing_summary TEXT,
     routing_summary_item_cursor INTEGER NOT NULL,
     journal_mtime_ns INTEGER
@@ -231,20 +233,21 @@ def upsert_session(
         """INSERT INTO sessions (
                session_id, workspace_id, parent_session_id, created, updated,
                title, title_source, has_activity, provider, permission_preset,
-               forked_from, fork_anchor_id, item_cursor, routing_summary,
-               routing_summary_item_cursor, journal_mtime_ns
+               forked_from, fork_anchor_id, item_cursor, archived_item_cursor,
+               compression_count, routing_summary, routing_summary_item_cursor, journal_mtime_ns
            ) VALUES (
                :session_id, :workspace_id, :parent_session_id, :created, :updated,
                :title, :title_source, :has_activity, :provider, :permission_preset,
-               :forked_from, :fork_anchor_id, :item_cursor, :routing_summary,
-               :routing_summary_item_cursor, :journal_mtime_ns
+               :forked_from, :fork_anchor_id, :item_cursor, :archived_item_cursor,
+               :compression_count, :routing_summary, :routing_summary_item_cursor, :journal_mtime_ns
            ) ON CONFLICT(session_id) DO UPDATE SET
                workspace_id = excluded.workspace_id, created = excluded.created,
                updated = excluded.updated, title = excluded.title,
                title_source = excluded.title_source, has_activity = excluded.has_activity,
                provider = excluded.provider, permission_preset = excluded.permission_preset,
                forked_from = excluded.forked_from, fork_anchor_id = excluded.fork_anchor_id,
-               item_cursor = excluded.item_cursor, routing_summary = excluded.routing_summary,
+               item_cursor = excluded.item_cursor, archived_item_cursor = excluded.archived_item_cursor,
+               compression_count = excluded.compression_count, routing_summary = excluded.routing_summary,
                routing_summary_item_cursor = excluded.routing_summary_item_cursor,
                journal_mtime_ns = coalesce(excluded.journal_mtime_ns, sessions.journal_mtime_ns)
            WHERE sessions.parent_session_id IS excluded.parent_session_id""",

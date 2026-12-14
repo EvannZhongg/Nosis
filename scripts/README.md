@@ -51,9 +51,11 @@ python scripts/backfill_metadata.py --sessions-dir /path/to/sessions
 
 已有 `session.json` 只补缺失字段，保留所有已有字段和值。Session ID 取目录名，Workspace ID 取所属 Workspace 目录名，子 Agent 继承同一 Workspace ID。时间按该 Session 的首条事件与文件时间推算，规则与 Workspace 相同。缺少 `session.json` 的 Journal 可先用 `migrate_sessions.py` 生成基础元数据。
 
-若重建 SQLite 目录时报缺少 `:item_cursor` 等绑定参数，先运行本脚本，再运行 `rebuild_directory.py`。脚本从 Journal 恢复缺少的标题、活动标记和最后一次 Turn 结束时的 `item_cursor`。结束事件没有游标时，按该事件之前的 `message_appended` 数量计算，排除后续未结束的 Turn。缺少的 `routing_summary` 和 `routing_summary_item_cursor` 分别初始化为 `null` 和 `0`。没有 Journal 的记录使用新会话的默认字段，不会出现在会话列表中。
+升级到 SQLite 目录版本 2 前，已有会话需运行本脚本。脚本按 Journal 顺序统计 `context_archived` 事件，将次数写入 `compression_count`，将最后一次事件的 `item_cursor` 写入 `archived_item_cursor`。没有压缩时两者均为 0。尚未结束的 Turn 中已生效的压缩也计入，失败或重试的模型调用不计入。
 
-写入复用 Core 的元数据格式与原子文件替换。重复运行不会改写字段已齐备的文件，Runtime 不包含旧数据补全逻辑。
+脚本还从 Journal 恢复缺少的标题、活动标记和最后一次 Turn 结束时的 `item_cursor`。结束事件没有游标时，按该事件之前的 `message_appended` 数量计算，排除后续未结束的 Turn。缺少的 `routing_summary` 和 `routing_summary_item_cursor` 分别初始化为 `null` 和 `0`。没有 Journal 的记录使用新会话的默认字段，不会出现在会话列表中。
+
+写入复用 Core 的元数据格式与原子文件替换。补全了任一 Workspace 或 Session 后，脚本自动从元数据重建同级 `directory.sqlite`。重复运行不会改写字段已齐备的文件，Runtime 不包含旧数据补全逻辑。
 
 ## migrate_sessions.py
 

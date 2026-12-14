@@ -1677,6 +1677,14 @@ class InterruptedTurnTest(BridgeTestCase):
         self.assertEqual([(call["attempt"], call["status"]) for call in calls],
                          [(1, "invalid_response"), (2, "completed")])
         self.assertEqual(stored.cache_usage, CacheUsage(1700, 1350))
+        path = session_directory(self.store.directory, self.root, self.session_id) / "session.json"
+        metadata = json.loads(path.read_text(encoding="utf-8"))
+        self.assertEqual(metadata["compression_count"], 1)
+        self.assertEqual(metadata["archived_item_cursor"], stored.archived_item_cursor)
+        windows = [message for message in emitted(self.stdout) if message["type"] == "context_window"]
+        self.assertEqual(windows[0]["compression_count"], 0)
+        self.assertEqual(windows[-1]["compression_count"], metadata["compression_count"])
+        self.assertEqual(windows[-1]["compression_summary"], stored.archived_summary)
         completed = emitted(self.stdout)[-1]
         self.assertEqual(completed["type"], "turn_completed")
         self.assertEqual(completed["usage"]["input_tokens"], 100)

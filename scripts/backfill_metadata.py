@@ -1,4 +1,4 @@
-"""Populate Workspace and Session metadata after stopping Nosis."""
+"""Populate missing Workspace and Session metadata and sync SQLite with Nosis stopped."""
 
 import argparse
 import json
@@ -9,6 +9,7 @@ from typing import Iterator
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
+from agent_core.directory import MetadataDirectory
 from agent_core.session_paths import default_sessions_directory
 from agent_core.session_store import (
     _new_session_metadata, _read_journal_records, _session_identity_metadata, _write_session_metadata,
@@ -67,8 +68,8 @@ def backfill_workspace(directory: Path) -> bool:
     return True
 
 
-def last_turn_cursor(journal: Path) -> int:
-    items = cursor = 0
+def journal_progress(journal: Path) -> dict[str, int]:
+    items = cursor = archived = count = 0
     with journal.open(encoding="utf-8") as file:
         for event in _read_journal_records(file):
             kind = event.get("event_type")
@@ -76,7 +77,10 @@ def last_turn_cursor(journal: Path) -> int:
                 items += 1
             elif kind in {"turn_completed", "turn_failed", "turn_cancelled", "turn_interrupted", "turn_recovered"}:
                 cursor = event["payload"].get("item_cursor", items)
-    return cursor
+            elif kind == "context_archived":
+                archived = event["payload"]["item_cursor"]
+                count += 1
+    return {"item_cursor": cursor, "archived_item_cursor": archived, "compression_count": count}
 
 
 def backfill_session(directory: Path, workspace_id: str) -> bool:
@@ -97,8 +101,8 @@ def backfill_session(directory: Path, workspace_id: str) -> bool:
         ))
     journal = directory / f"{directory.name}.jsonl"
     if journal.is_file():
-        if "item_cursor" in missing:
-            defaults["item_cursor"] = last_turn_cursor(journal)
+        if missing & {"item_cursor", "archived_item_cursor", "compression_count"}:
+            defaults.update(journal_progress(journal))
         if missing & {"title", "title_source", "has_activity"}:
             defaults.update(listing_metadata(journal, metadata))
     metadata.update({key: value for key, value in defaults.items() if key in missing})
@@ -138,6 +142,10 @@ def main() -> None:
                     sessions += 1
     print(f"Updated metadata for {workspaces} Workspace(s).")
     print(f"Updated metadata for {sessions} Session(s).")
+    if workspaces or sessions:
+        directory = MetadataDirectory(root)
+        directory.rebuild()
+        print(f"Rebuilt {directory.path}")
 
 
 if __name__ == "__main__":

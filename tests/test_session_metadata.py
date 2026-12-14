@@ -1,15 +1,18 @@
 import json
 import os
+import sqlite3
 import subprocess
 import sys
 import tempfile
 import unittest
+from contextlib import closing
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from unittest.mock import patch
 
 from agent_core import JsonlSessionStore, PermissionPreset, Session
 from agent_core import session_store as session_store_module
+from agent_core.llm import AuxiliaryModelCall
 from agent_core.session_paths import session_directory, workspace_key
 from agent_core.time_utils import format_utc
 
@@ -92,10 +95,11 @@ class SessionMetadataTest(unittest.TestCase):
 
     def test_fork_projects_the_retained_cursor_and_summary(self) -> None:
         session = Session("source")
-        for turn in ("one", "two"):
+        for index, turn in enumerate(("one", "two"), 1):
             session.begin_turn(turn)
             session.add_item("user", turn)
             session.add_item("assistant", "done")
+            session.set_archived_summary(turn, index * 2)
             session.finish_turn("completed")
         self.store.append_events("source", session.journal, self.root)
         summary = "本次会话负责代码审查。"
@@ -105,6 +109,8 @@ class SessionMetadataTest(unittest.TestCase):
             self.store.fork_session(source, target, anchor)
             metadata = self.metadata(target)
             self.assertEqual(metadata["item_cursor"], cursor)
+            self.assertEqual(metadata["archived_item_cursor"], cursor)
+            self.assertEqual(metadata["compression_count"], cursor // 2)
             self.assertEqual(metadata["routing_summary_item_cursor"], cursor)
             self.assertEqual(metadata["routing_summary"], summary if cursor else None)
 
@@ -197,6 +203,53 @@ class SessionMetadataTest(unittest.TestCase):
         })
         self.assertEqual(self.store.list_workspace_sessions(self.root),
                          [{"session_id": "old", "title": "question"}])
+
+    def test_backfill_projects_archives_including_subagents_and_unfinished_turns(self) -> None:
+        session = Session("parent")
+        session.begin_turn()
+        session.add_item("user", "first")
+        session.set_archived_summary("one", 1)
+        session.finish_turn("completed")
+        prefix = session.journal.copy()
+        session.begin_turn()
+        session.add_item("user", "second")
+        session.add_item("assistant", "reply")
+        session.set_archived_summary("two", 3)
+        session.auxiliary_model_completed(AuxiliaryModelCall(
+            task="compression", scope=None, attempt=1, status="failed",
+            started_at_utc=self.now, duration_ms=100,
+        ), model="test")
+        self.store.append_events("parent", session.journal, self.root)
+        parent = self.metadata_path("parent")
+        children = JsonlSessionStore(parent.parent / "subagents", group_by_workspace=False)
+        children.append_events("child", prefix)
+        child = children.directory / "child" / "session.json"
+        for path in (parent, child):
+            metadata = json.loads(path.read_text("utf-8"))
+            del metadata["archived_item_cursor"], metadata["compression_count"]
+            path.write_text(json.dumps(metadata), encoding="utf-8")
+        journal = parent.with_name("parent.jsonl")
+        before = journal.read_bytes()
+        database = self.root / "directory.sqlite"
+        with closing(sqlite3.connect(database)) as db, db:
+            db.execute("PRAGMA user_version = 1")
+            db.execute("DELETE FROM sessions")
+        for changed in (2, 0):
+            result = subprocess.run(
+                [sys.executable, str(SCRIPT), "--sessions-dir", str(self.store.directory)],
+                capture_output=True, text=True, check=True,
+            )
+            self.assertIn(f"Updated metadata for {changed} Session(s).", result.stdout)
+        self.assertEqual(journal.read_bytes(), before)
+        for path, cursor, count in ((parent, 3, 2), (child, 1, 1)):
+            metadata = json.loads(path.read_text("utf-8"))
+            self.assertEqual(metadata["item_cursor"], 1)
+            self.assertEqual(metadata["archived_item_cursor"], cursor)
+            self.assertEqual(metadata["compression_count"], count)
+        with closing(sqlite3.connect(database)) as db:
+            self.assertEqual(db.execute(
+                "SELECT session_id, archived_item_cursor, compression_count FROM sessions ORDER BY session_id"
+            ).fetchall(), [("child", 1, 1), ("parent", 3, 2)])
 
     def test_combined_migration_preserves_fields_journals_and_original_workspace_times(self) -> None:
         directory = self.metadata_path("old").parent

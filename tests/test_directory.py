@@ -241,6 +241,29 @@ class MetadataDirectoryTest(unittest.TestCase):
         self.store.append_events("main", session.journal[-1:])
         self.assertEqual(self.store.list_workspace_sessions(self.workspace)[0]["session_id"], "main")
 
+    def test_archives_project_immediately_without_advancing_the_turn_or_reordering(self):
+        session = Session("main")
+        query = "SELECT item_cursor, archived_item_cursor, compression_count, journal_mtime_ns FROM sessions"
+        with self.store.open_journal("main", self.workspace) as sink:
+            session.attach_journal_sink(sink)
+            session.begin_turn()
+            start = self.rows(query)[0]["journal_mtime_ns"]
+            session.add_item("user", "question")
+            session.add_item("assistant", "answer")
+            for count, cursor in enumerate((1, 2, 2), 1):
+                session.set_archived_summary(f"summary {count}", cursor)
+                expected = {"item_cursor": 0, "archived_item_cursor": cursor, "compression_count": count}
+                metadata = json.loads((self.session / "session.json").read_text("utf-8"))
+                self.assertEqual({key: metadata[key] for key in expected}, expected)
+                self.assertEqual(self.rows(query), [{**expected, "journal_mtime_ns": start}])
+            session.finish_turn("cancelled")
+        before = self.rows(query)
+        self.assertEqual(before[0]["item_cursor"], 2)
+        self.assertEqual(before[0]["compression_count"], 3)
+        with patch("agent_core.session_store._read_journal_records", side_effect=AssertionError):
+            MetadataDirectory(self.store.directory).rebuild()
+        self.assertEqual(self.rows(query), before)
+
     def test_live_journal_order_tracks_turn_boundaries_only(self):
         session = Session("main")
         journal = self.session / "main.jsonl"

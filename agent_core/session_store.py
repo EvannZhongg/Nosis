@@ -150,8 +150,8 @@ class JsonlSessionStore:
                 new_session_id, metadata["workspace_id"], created=now, updated=now,
             ))
             prefix = tuple(source.journal[:turn_start])
-            # Replaying the retained turn boundaries advances this cursor.
-            metadata["item_cursor"] = 0
+            # Only turn boundaries and archives in the retained prefix count.
+            metadata.update(item_cursor=0, archived_item_cursor=0, compression_count=0)
             # Editing the first message starts a new conversation to be named.
             if not any(event.event_type == "message_appended" for event in prefix):
                 metadata.update(
@@ -540,6 +540,10 @@ class JsonlSessionStore:
                 if "item_cursor" in event.payload:
                     metadata["item_cursor"] = event.payload["item_cursor"]
                     changed = True
+            if event.event_type == "context_archived":
+                metadata["archived_item_cursor"] = event.payload["item_cursor"]
+                metadata["compression_count"] += 1
+                changed = True
             if event.event_type == "permission_preset_changed":
                 metadata["permission_preset"] = PermissionPreset(str(event.payload["preset"])).value
                 changed = True
@@ -770,7 +774,8 @@ def _new_session_metadata(session_id: str, workspace_id: str | None) -> dict[str
     now = datetime.now(timezone.utc)
     return {
         "title": "", "title_source": "initial", "has_activity": False,
-        "item_cursor": 0, "routing_summary": None, "routing_summary_item_cursor": 0,
+        "item_cursor": 0, "archived_item_cursor": 0, "compression_count": 0,
+        "routing_summary": None, "routing_summary_item_cursor": 0,
         **_session_identity_metadata(session_id, workspace_id, created=now, updated=now),
     }
 

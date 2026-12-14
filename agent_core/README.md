@@ -64,7 +64,7 @@ Session 根目录下，每个 Workspace 使用绝对路径的 URL 编码作为 `
 
 Runtime 继续在 `workspace.json` 和 `session.json` 中保存元数据。Core 在相同的文件锁内将字段同步到配置目录下的 `directory.sqlite`，默认路径为 `~/.nosis/directory.sqlite`，与 `sessions/` 同级。数据库只有 `workspaces` 和 `sessions` 两张表。子会话通过 `parent_session_id` 关联父会话，随父会话移动和删除。独立使用的无分组 Journal 不创建数据库。
 
-目录使用 WAL，每个连接设置 `synchronous=NORMAL` 并开启外键。Schema 版本存储在 `PRAGMA user_version`，当前为 1。版本不匹配时从 JSON 和 Journal 修改时间重建派生数据，表结构、版本和记录在同一事务中提交。此设置只影响 SQLite，JSONL 仍在每次追加后执行 fsync。
+目录使用 WAL，每个连接设置 `synchronous=NORMAL` 并开启外键。Schema 版本存储在 `PRAGMA user_version`，当前为 2。版本不匹配时从 JSON 和 Journal 修改时间重建派生数据，表结构、版本和记录在同一事务中提交。此设置只影响 SQLite，JSONL 仍在每次追加后执行 fsync。
 
 按 ID 定位主 Session、列举会话和筛选搜索候选集均查询 SQLite。列表仅显示已有 Journal 且有活动的主会话，搜索正文与执行恢复仍读取 JSONL。Workspace 按 `updated`、路径降序排列，组内按 `journal_mtime_ns`、Session ID 降序排列。首次活动初始化排序时间，此后只在 Turn 开始、结束（含失败、取消、中断）或恢复时刷新。Turn 内的普通事件不写 SQLite，标题、权限等元数据变更即时同步且保留排序时间。删除 Session 不刷新 Workspace 时间，空组不显示。
 
@@ -76,15 +76,19 @@ SQLite 事务和文件替换不能跨存储原子提交。若已有记录与文�
 
 Runtime 通过 `JsonlSessionStore.open_journal()` 持有当前 Session 的写入句柄，Session 关闭或切换时释放；子 Agent 在执行期间持有自己的句柄。Windows 句柄仅共享读取，阻止同用户子进程删除、重命名或覆盖打开的 Journal，Runtime 继续通过原句柄追加并 fsync。保护不覆盖已关闭的 Session、其他 Session 文件、POSIX 删除语义或能够终止 Runtime 的进程，不等同于独立权限的审计存储。
 
-`session.json` 还记录以下三个字段。游标按原始 `Session.items` 计数，包含工具调用和工具结果，不受上下文压缩影响。
+`session.json` 和 SQLite 的 `sessions` 表同步记录以下字段。游标按原始 `Session.items` 计数，包含工具调用和工具结果。
 
 | 字段 | 含义 |
 | --- | --- |
 | `item_cursor` | 最近一次 Turn 结束时的 `len(session.items)`，包含失败、取消和中断恢复，初始为 0 |
+| `archived_item_cursor` | 最近一次 `context_archived` 的 `item_cursor`，表示已压缩的前缀 `items[:archived_item_cursor]`，初始为 0 |
+| `compression_count` | 已生效的上下文压缩次数，初始为 0 |
 | `routing_summary` | 主 Session 的路由摘要，合并换行和连续空白后保留前 600 个字符。未生成时为 `null` |
 | `routing_summary_item_cursor` | 摘要输入快照的结束位置，未生成时为 0 |
 
-摘要与其游标原子写入。即使生成期间已有新 Turn 完成，摘要游标仍指向原快照边界。分叉时按保留的 Turn 重建当前位置，编辑首条消息会同时清空原摘要和摘要游标。
+每次追加 `context_archived` 时立即更新压缩游标和次数，无需等待 Turn 结束。`compression_completed` 记录模型调用尝试，不计入压缩次数。压缩正文和历史边界保存在 Journal 中。恢复执行时按 Journal 回放，GUI 从 Bridge 的 `context_window` 同时取得次数和当前压缩正文。只查询游标和次数时可直接读取元数据。
+
+路由摘要与其游标原子写入。即使生成期间已有新 Turn 完成，摘要游标仍指向原快照边界。分叉时按保留的 Journal 前缀重建 Turn 游标、压缩游标与压缩次数，编辑首条消息会同时清空路由摘要和摘要游标。
 
 `PlanManager` 从最新 `plan_updated` 事件恢复当前计划。计划可跨 Turn 延续，每个步骤记录状态以及不超过 500 字符的结果或阻塞原因。
 
