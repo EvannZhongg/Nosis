@@ -62,7 +62,13 @@ interfaces → agent_runtime → agent_core
 
 Session 根目录下，每个 Workspace 使用绝对路径的 URL 编码作为 `workspace_id`，目录为 `<sessions>/<workspace_id>/`。其中的 `workspace.json` 保存 `workspace_id`、绝对路径 `path`、目录名称 `name`（根目录使用路径 anchor，如 `F:\` 或 `/`）、UTC 时间 `created` 和 `updated`。首次创建 Session 时登记 Workspace；Core 的 Session 持久化操作只确保元数据存在，不刷新已有记录。Runtime 在成功打开或重新选择 Session、切换 Workspace，以及 Turn 开始和结束（含失败、取消）时刷新 `updated`，`created` 保持不变。中间消息、Tool、Job、权限与 Provider 记录，以及只读加载、列表和搜索不单独刷新时间。Workspace 元数据使用独立文件锁与原子写入，多个 Session 共用一份记录；嵌套的子 Agent Journal 不另建 Workspace 记录。已有目录缺少元数据或名称为空时，由 `scripts/backfill_metadata.py` 手动补全，Runtime 不自动迁移。
 
-Workspace 分组按 `workspace.json` 的 `updated` 降序排列，时间相同时按路径降序排列；删除 Session 不刷新该时间，也不改变其余 Workspace 的相对顺序。组内 Session 仍按 Journal 修改时间降序排列；没有可展示 Session 的 Workspace 不出现在列表中。
+Runtime 继续在 `workspace.json` 和 `session.json` 中保存元数据。Core 在相同的文件锁内将字段同步到配置目录下的 `directory.sqlite`，默认路径为 `~/.nosis/directory.sqlite`，与 `sessions/` 同级。数据库只有 `workspaces` 和 `sessions` 两张表。子会话通过 `parent_session_id` 关联父会话，随父会话移动和删除。独立使用的无分组 Journal 不创建数据库。
+
+按 ID 定位主 Session、列举会话和筛选搜索候选集均查询 SQLite。列表仅显示已有 Journal 且有活动的主会话，搜索正文与执行恢复仍读取 JSONL。Workspace 按 `updated`、路径降序排列，组内按追加时记录的 Journal 修改时间、Session ID 降序排列。删除 Session 不刷新 Workspace 时间，空组不显示。
+
+按 ID 打开会话时，如果目录中缺少对应记录，Core 从磁盘定位该会话，用当前格式的 JSON 补入 Workspace、该 Session 及其子会话。没有对应文件的 ID 不会凭空生成记录。数据库缺失或缺表时，首次访问会从当前元数据重建完整目录。打开或查询时 SQLite 报告文件损坏或格式无效，Core 会在恢复锁内复查，确认损坏后先保存 `directory.sqlite.<随机标识>.corrupt` 备份再重建。锁冲突和读写权限错误不会触发替换。
+
+SQLite 事务和文件替换不能跨存储原子提交。若已有记录与文件内容不符，可停止 Nosis 并运行 [`scripts/rebuild_directory.py`](../scripts/README.md#rebuild_directorypy)。重建不改写 JSON 或 Journal，也不补齐旧格式字段。
 
 每个 Session 的 `session.json` 在原有标题、活动标记、Provider、权限与分叉字段之外，保存 `session_id`、`workspace_id`、`created` 和 `updated`。主 Session 的使用时间与 Workspace 在相同生命周期节点刷新；旧字段的更新语义不变。分叉 Session 使用新的 ID 与创建时间，不继承源 Session 的创建时间；移动 Workspace 时更新自身与嵌套子 Agent 的 Workspace ID。子 Agent 会话继承父会话的 Workspace ID，在创建与执行结束时记录时间；未绑定 Workspace 的独立库调用记录 `workspace_id: null`。旧记录缺少字段时，使用同一补全脚本迁移，运行时不补字段。
 
@@ -86,6 +92,7 @@ Runtime 通过 `JsonlSessionStore.open_journal()` 持有当前 Session 的写入
 | --- | --- |
 | `session.py` | Message、Turn、Tool / Job Execution 和 Journal Event |
 | `session_store.py` | append-only JSONL、Session 元数据、列表与全文搜索、恢复 |
+| `directory.py` | SQLite 元数据映射、会话定位与列表查询 |
 | `session_paths.py` | Session 与 Workspace 存储路径规则 |
 | `workspace_metadata.py` | Workspace 元数据、使用时间与并发写入 |
 | `plan.py` | 计划状态、更新与序列化 |

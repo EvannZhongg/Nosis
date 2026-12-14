@@ -7,6 +7,7 @@ from pathlib import Path
 from typing import Iterator
 
 from .atomic import atomic_write_text
+from .directory import MetadataDirectory, upsert_workspace
 from .file_lock import acquire_file_lock
 from .session_paths import workspace_from_key
 from .time_utils import format_utc, parse_utc
@@ -31,11 +32,17 @@ def new_workspace_metadata(
     }
 
 
-def write_workspace_metadata(directory: Path, metadata: dict[str, str]) -> None:
+def write_workspace_metadata_file(directory: Path, metadata: dict[str, str]) -> None:
     atomic_write_text(
         directory / WORKSPACE_METADATA_FILENAME,
         json.dumps(metadata, ensure_ascii=False, indent=2) + "\n",
     )
+
+
+def write_workspace_metadata(directory: Path, metadata: dict[str, str]) -> None:
+    with MetadataDirectory(directory.parent).connect() as db:
+        upsert_workspace(db, metadata)
+        write_workspace_metadata_file(directory, metadata)
 
 
 @contextmanager

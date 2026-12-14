@@ -156,6 +156,48 @@ class SessionMetadataTest(unittest.TestCase):
             self.store.record_activity("old", self.root)
         self.assertEqual(json.loads(path.read_text(encoding="utf-8")), old)
 
+    def test_backfill_restores_directory_fields_and_last_finished_turn_cursor(self) -> None:
+        session = Session("old")
+        session.begin_turn()
+        session.add_item("user", "question")
+        session.add_item("assistant", "answer")
+        session.finish_turn("completed")
+        session.begin_turn()
+        session.add_item("user", "unfinished")
+        self.store.append_events("old", session.journal, self.root)
+        self.store.set_permission_preset("idle", PermissionPreset.FULL_ACCESS, self.root)
+        path = self.metadata_path("old")
+        metadata = self.metadata("old")
+        for key in ("item_cursor", "routing_summary", "routing_summary_item_cursor",
+                    "title", "title_source", "has_activity"):
+            metadata.pop(key)
+        path.write_text(json.dumps(metadata), encoding="utf-8")
+        idle = self.metadata("idle")
+        self.metadata_path("idle").write_text(json.dumps({
+            key: idle[key] for key in FIELDS | {"permission_preset"}
+        }), encoding="utf-8")
+        journal = path.with_name("old.jsonl")
+        records = [json.loads(line) for line in journal.read_text("utf-8").splitlines()]
+        for record in records:
+            record["payload"].pop("item_cursor", None)
+        journal.write_text("".join(json.dumps(row) + "\n" for row in records), encoding="utf-8")
+        before = journal.read_bytes()
+        (self.root / "directory.sqlite").unlink()
+        for changed in (2, 0):
+            result = subprocess.run(
+                [sys.executable, str(SCRIPT), "--sessions-dir", str(self.store.directory)],
+                capture_output=True, text=True, check=True,
+            )
+            self.assertIn(f"Updated metadata for {changed} Session(s).", result.stdout)
+        self.assertEqual(journal.read_bytes(), before)
+        self.assertEqual(self.metadata("idle"), idle)
+        self.assertEqual(self.metadata("old"), {
+            **metadata, "item_cursor": 2, "routing_summary": None, "routing_summary_item_cursor": 0,
+            "title": "question", "title_source": "initial", "has_activity": True,
+        })
+        self.assertEqual(self.store.list_workspace_sessions(self.root),
+                         [{"session_id": "old", "title": "question"}])
+
     def test_combined_migration_preserves_fields_journals_and_original_workspace_times(self) -> None:
         directory = self.metadata_path("old").parent
         directory.mkdir(parents=True)

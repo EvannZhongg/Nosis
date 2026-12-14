@@ -64,6 +64,8 @@ nosis-server 承载 GUI / IM 适配器、Session Host 与共享 Bridge；
 
 前端宿主允许直接复用 Core 的只读能力：`JsonlSessionStore` 的 Session 读取与列表、`Workspace` 路径解析与包含校验、`SettingsStore` 的配置快照与写入。前端只有两处直接写 Session，都不经过 Bridge：GUI 的 fork 复制锚点所在 Turn 之前的 Journal 生成新 Session，不改写源 Session；GUI 的 delete 删除已有 Session，并在该 scratch Workspace 只剩它时一并回收。
 
+宿主通过 `JsonlSessionStore` 读取会话时，Core 可以根据现有 JSON 补齐或重建 `directory.sqlite`。目录恢复只写派生数据，不改写 Session、Workspace 元数据或 Journal。前端不直接操作 SQLite。
+
 其余会改变 Session 或 Workspace 执行状态的 Agent 操作必须经 Bridge 协议完成；前端不得自行创建 Agent、执行 Tool 或维护另一套授权状态。
 
 ## 前端文档

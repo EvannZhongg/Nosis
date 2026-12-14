@@ -233,10 +233,7 @@ def migrate_journal(
     return True
 
 
-def migrate_metadata(path: Path) -> bool:
-    metadata_path = path.parent / "session.json"
-    original = metadata_path.read_bytes() if metadata_path.exists() else None
-    metadata = json.loads(original) if original is not None else {}
+def listing_metadata(path: Path, metadata: dict[str, object]) -> dict[str, object]:
     with path.open(encoding="utf-8") as file:
         records = [json.loads(line) for line in file if line.strip()]
     updated = dict(metadata)
@@ -261,6 +258,14 @@ def migrate_metadata(path: Path) -> bool:
         record["event_type"] not in {"permission_preset_changed", "plan_updated"}
         for record in records
     )
+    return updated
+
+
+def migrate_metadata(path: Path) -> bool:
+    metadata_path = path.parent / "session.json"
+    original = metadata_path.read_bytes() if metadata_path.exists() else None
+    metadata = json.loads(original) if original is not None else {}
+    updated = listing_metadata(path, metadata)
     if updated == metadata:
         return False
     if original is not None:

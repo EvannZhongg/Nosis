@@ -47,6 +47,7 @@ class SessionMigrationTest(unittest.TestCase):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory) / "sessions"
             path = session_log_path(root, Path(directory), "main")
+            JsonlSessionStore(root).bind_workspace("main", Path(directory))
             child = path.parent / "subagents" / "child" / "child.jsonl"
             old = event(1, "turn_started", {"status": "running"})
             existing = event(3, "turn_started", {
@@ -542,6 +543,7 @@ class SessionMigrationTest(unittest.TestCase):
             root = Path(directory) / "sessions"
             workspace = Path(directory) / "workspace"
             path = session_log_path(root, workspace, "session-1")
+            JsonlSessionStore(root).bind_workspace("session-1", workspace)
             usages = [
                 {"input_tokens": 10000, "output_tokens": 10, "total_tokens": 10010},
                 {"input_tokens": 100, "output_tokens": 10, "total_tokens": 110,

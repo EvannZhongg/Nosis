@@ -106,6 +106,7 @@ GUI 默认监听 <http://127.0.0.1:8737>。
 | `~/.nosis/plugins/` | Plugin capability package |
 | `~/.nosis/AGENTS.md` | 用户级全局 Workspace Instruction |
 | `~/.nosis/MEMORY.md` | 全局长期记忆 |
+| `~/.nosis/directory.sqlite` | 用于定位和列举 Workspace 与 Session 的元数据 |
 | `~/.nosis/sessions/` | Session Journal、Workspace 记忆、Artifact 与子 Agent 记录 |
 | `~/.nosis/schedule.jsonl` | 定时任务及运行记录 |
 | `<workspace>/.nosis/attachments/` | 上传附件和 Agent 生成的图片 |

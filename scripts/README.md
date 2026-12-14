@@ -7,6 +7,7 @@
 | `install.py` | 按锁文件创建项目环境并注册全局命令 |
 | `migrate_sessions.py` | 迁移 Turn 来源与交互模式、历史缓存用量、ask_user 问答结构及 Session 元数据 |
 | `backfill_metadata.py` | 统一补全 Workspace 与 Session 元数据 |
+| `rebuild_directory.py` | 从当前格式的元数据重建 SQLite 目录 |
 | `benchmark_bridge_startup.py` | 手动基准：对比每会话独立进程与常驻 Bridge 的模型调用开销 |
 
 ## install.py
@@ -21,6 +22,17 @@ python scripts/install.py --server --dev
 默认仅同步运行依赖，`--server` 添加 HTTP / WebSocket 支持，`--dev` 添加测试与打包依赖。脚本在仓库根目录执行 `uv sync --locked`，将环境固定在项目 `.venv`，再把其中由包元数据生成的启动器复制到 `uv tool dir --bin` 指定的命令目录，并执行 `uv tool update-shell` 设置 PATH。三个平台均复用生成启动器中指向项目 Python 的路径，不创建独立工具环境，也不在启动时重新同步依赖。
 
 首次设置后按提示重开终端，即可在任意目录运行 `nosis`、`nosis-server` 和 `nosis-bridge`。重新运行安装脚本会同步依赖并更新入口；移动源码目录后需重新安装。使用过 `uv tool install` 的环境应先执行 `uv tool uninstall nosis-agent`。
+
+## rebuild_directory.py
+
+缺库、缺表或打开时发现数据库损坏会触发自动重建。若需手动刷新已有记录，先退出 Nosis（包括常驻宿主和 Bridge），在仓库根目录执行以下命令之一。
+
+```bash
+python scripts/rebuild_directory.py
+python scripts/rebuild_directory.py --sessions-dir /path/to/sessions
+```
+
+脚本用指定 Session 根目录（默认 `~/.nosis/sessions`）下的 `workspace.json`、`session.json` 和 Journal 修改时间，在一个事务中替换同级 `directory.sqlite` 的两张表中的记录，包括嵌套子会话。脚本不改写 JSON 或 Journal，不补缺失字段。运行其他脚本离线修改元数据后，可再次执行此脚本同步目录。
 
 ## backfill_metadata.py
 
@@ -37,7 +49,9 @@ python scripts/backfill_metadata.py --sessions-dir /path/to/sessions
 
 生成文件包含 `workspace_id`（现有目录名，即绝对路径的 URL 编码）、`path`（解码后的绝对路径）、`name`（路径目录名；根目录使用路径 anchor，如 `F:\` 或 `/`）、`created`、`updated`。时间统一使用 UTC ISO 8601 格式：`created` 取各 Session 首条事件的最早时间；无事件的 Session 使用 Journal 或 `session.json` 的文件创建时间（系统不提供时使用修改时间）。`updated` 取这些文件的最近修改时间，且不早于 `created`。历史打开 Session 的时间未被记录，因此补全值只能由现有文件推算；补全后正常使用 Session 会继续刷新 `updated`。
 
-已有 `session.json` 仅补充缺失的 `session_id`、`workspace_id`、`created`、`updated`，保留所有已有字段和值。Session ID 取目录名，Workspace ID 取所属 Workspace 目录名，子 Agent 继承同一 Workspace ID。时间按该 Session 的首条事件与文件时间推算，规则与 Workspace 相同；已有时间字段不覆盖。没有 Journal 或事件的元数据文件也会处理。缺少 `session.json` 的 Journal 可先用 `migrate_sessions.py` 生成基础元数据。
+已有 `session.json` 只补缺失字段，保留所有已有字段和值。Session ID 取目录名，Workspace ID 取所属 Workspace 目录名，子 Agent 继承同一 Workspace ID。时间按该 Session 的首条事件与文件时间推算，规则与 Workspace 相同。缺少 `session.json` 的 Journal 可先用 `migrate_sessions.py` 生成基础元数据。
+
+若重建 SQLite 目录时报缺少 `:item_cursor` 等绑定参数，先运行本脚本，再运行 `rebuild_directory.py`。脚本从 Journal 恢复缺少的标题、活动标记和最后一次 Turn 结束时的 `item_cursor`。结束事件没有游标时，按该事件之前的 `message_appended` 数量计算，排除后续未结束的 Turn。缺少的 `routing_summary` 和 `routing_summary_item_cursor` 分别初始化为 `null` 和 `0`。没有 Journal 的记录使用新会话的默认字段，不会出现在会话列表中。
 
 写入复用 Core 的元数据格式与原子文件替换。重复运行不会改写字段已齐备的文件，Runtime 不包含旧数据补全逻辑。
 

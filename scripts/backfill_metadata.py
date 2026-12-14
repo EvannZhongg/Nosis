@@ -10,14 +10,17 @@ from typing import Iterator
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 from agent_core.session_paths import default_sessions_directory
-from agent_core.session_store import _session_identity_metadata, _write_session_metadata
+from agent_core.session_store import (
+    _new_session_metadata, _read_journal_records, _session_identity_metadata, _write_session_metadata,
+)
 from agent_core.time_utils import parse_utc
 from agent_core.workspace_metadata import (
     WORKSPACE_METADATA_FILENAME,
     new_workspace_metadata,
     workspace_name,
-    write_workspace_metadata,
+    write_workspace_metadata_file,
 )
+from scripts.migrate_sessions import listing_metadata
 
 
 def session_history_times(directory: Path) -> tuple[datetime, datetime] | None:
@@ -43,7 +46,7 @@ def backfill_workspace(directory: Path) -> bool:
         if metadata["name"]:
             return False
         metadata["name"] = workspace_name(Path(metadata["path"]))
-        write_workspace_metadata(directory, metadata)
+        write_workspace_metadata_file(directory, metadata)
         return True
     created: list[datetime] = []
     updated: list[datetime] = []
@@ -60,25 +63,45 @@ def backfill_workspace(directory: Path) -> bool:
     metadata = new_workspace_metadata(
         directory, created=earliest, updated=max(updated + [earliest]),
     )
-    write_workspace_metadata(directory, metadata)
+    write_workspace_metadata_file(directory, metadata)
     return True
+
+
+def last_turn_cursor(journal: Path) -> int:
+    items = cursor = 0
+    with journal.open(encoding="utf-8") as file:
+        for event in _read_journal_records(file):
+            kind = event.get("event_type")
+            if kind == "message_appended":
+                items += 1
+            elif kind in {"turn_completed", "turn_failed", "turn_cancelled", "turn_interrupted", "turn_recovered"}:
+                cursor = event["payload"].get("item_cursor", items)
+    return cursor
 
 
 def backfill_session(directory: Path, workspace_id: str) -> bool:
     path = directory / "session.json"
     metadata = json.loads(path.read_text(encoding="utf-8"))
-    fields = {"session_id", "workspace_id", "created", "updated"}
-    if fields <= metadata.keys():
+    defaults = _new_session_metadata(directory.name, workspace_id)
+    missing = defaults.keys() - metadata.keys()
+    if not missing:
         return False
-    times = session_history_times(directory)
-    assert times is not None  # The metadata file was read above.
-    created, updated = times
-    if "created" in metadata:
-        created = parse_utc(metadata["created"])
-    additions = _session_identity_metadata(
-        directory.name, workspace_id, created=created, updated=max(created, updated),
-    )
-    metadata.update({key: value for key, value in additions.items() if key not in metadata})
+    if missing & {"created", "updated"}:
+        times = session_history_times(directory)
+        assert times is not None
+        created, updated = times
+        if "created" in metadata:
+            created = parse_utc(metadata["created"])
+        defaults.update(_session_identity_metadata(
+            directory.name, workspace_id, created=created, updated=max(created, updated),
+        ))
+    journal = directory / f"{directory.name}.jsonl"
+    if journal.is_file():
+        if "item_cursor" in missing:
+            defaults["item_cursor"] = last_turn_cursor(journal)
+        if missing & {"title", "title_source", "has_activity"}:
+            defaults.update(listing_metadata(journal, metadata))
+    metadata.update({key: value for key, value in defaults.items() if key in missing})
     _write_session_metadata(directory, metadata)
     return True
 

@@ -4,6 +4,7 @@ import json
 import os
 import re
 import shutil
+import sqlite3
 from contextlib import contextmanager
 from datetime import datetime, timezone
 from pathlib import Path
@@ -11,6 +12,7 @@ from typing import BinaryIO, Callable, Iterable, Iterator, TextIO
 
 from .atomic import atomic_write_text
 from .content import text_content
+from .directory import MetadataDirectory, parent_session_id, upsert_session
 from .file_lock import acquire_file_lock
 from .jsonl import prepare_append
 from .permissions import PermissionPreset
@@ -22,11 +24,10 @@ from .session_paths import (
     session_directory,
     session_log_path,
     workspace_directory,
-    workspace_from_key,
     workspace_key,
 )
 from .time_utils import format_utc as _format_utc, parse_utc as _parse_utc
-from .workspace_metadata import ensure_workspace_metadata, read_workspace_metadata
+from .workspace_metadata import ensure_workspace_metadata
 
 SESSION_METADATA_FILENAME = "session.json"
 
@@ -54,6 +55,16 @@ class JsonlSessionStore:
             else default_sessions_directory()
         )
         self._group_by_workspace = group_by_workspace
+        self._parent_workspace_id = None
+        if group_by_workspace:
+            self._index = MetadataDirectory(self._directory)
+        else:
+            # Only transcripts nested under persisted Sessions share their directory.
+            root = self._directory
+            while root.name == "subagents" and (root.parent / SESSION_METADATA_FILENAME).is_file():
+                root = root.parent.parent
+                self._parent_workspace_id = root.name
+            self._index = MetadataDirectory(root.parent) if root != self._directory else None
 
     @property
     def directory(self) -> Path:
@@ -72,8 +83,19 @@ class JsonlSessionStore:
                 directory = self._directory / session_id
             if directory is None:
                 return False
-            shutil.rmtree(directory)
+            self._remove_session(directory)
             return True
+
+    def _remove_session(self, directory: Path) -> None:
+        if self._index is None:
+            shutil.rmtree(directory)
+            return
+        with self._index.connect() as db:
+            db.execute(
+                "DELETE FROM sessions WHERE session_id = ? AND parent_session_id IS ?",
+                (directory.name, parent_session_id(directory)),
+            )
+            shutil.rmtree(directory)
 
     def editable_user_messages(
         self,
@@ -97,12 +119,7 @@ class JsonlSessionStore:
             raise ValueError(f"session already exists: {new_session_id!r}")
         with self._locked_session(source_session_id):
             source_directory = self._find_session_directory(source_session_id)
-            source_path = self._session_path(source_session_id)
-            if (
-                source_directory is None
-                or source_path is None
-                or not source_path.is_file()
-            ):
+            if source_directory is None or not (source_directory / f"{source_session_id}.jsonl").is_file():
                 raise ValueError(f"session does not exist: {source_session_id!r}")
             source = self._load_unlocked(source_session_id, recover=False)
             targets = _editable_user_messages(source)
@@ -123,7 +140,7 @@ class JsonlSessionStore:
             if turn_start is None:
                 raise ValueError("editable user message has no turn boundary")
 
-            workspace = self._workspace_for_unlocked(source_session_id)
+            workspace = source.workspace
             metadata = _session_metadata(source_directory)
             metadata["has_activity"] = False
             metadata["forked_from"] = source_session_id
@@ -159,7 +176,7 @@ class JsonlSessionStore:
                     target_directory = self._directory / new_session_id
                 target_directory.mkdir(parents=True, exist_ok=False)
                 try:
-                    _write_session_metadata(target_directory, metadata)
+                    self._save_metadata(target_directory, metadata)
                     self._append_events_unlocked(
                         new_session_id,
                         prefix,
@@ -170,53 +187,24 @@ class JsonlSessionStore:
                         recover=False,
                     )
                 except BaseException:
-                    shutil.rmtree(target_directory)
+                    self._remove_session(target_directory)
                     raise
 
     def list_sessions(
         self, *, should_cancel: Callable[[], bool] | None = None,
     ) -> list[dict[str, object]]:
-        if should_cancel is not None and should_cancel():
+        if not self._group_by_workspace:
             return []
-        if not self._directory.is_dir():
-            return []
-        groups: list[dict[str, object]] = []
-        for workspace_dir in self._directory.iterdir():
-            if should_cancel is not None and should_cancel():
-                return []
-            if not workspace_dir.is_dir():
-                continue
-            sessions = _scan_sessions(workspace_dir, should_cancel=should_cancel)
-            if not sessions:
-                continue
-            groups.append(
-                {
-                    "workspace": (
-                        workspace_from_key(workspace_dir.name)
-                    ),
-                    "sessions": [
-                        summary for _, _, summary in sessions
-                    ],
-                    "updated": read_workspace_metadata(workspace_dir)["updated"],
-                }
-            )
-        groups.sort(
-            key=lambda group: (_parse_utc(str(group["updated"])), str(group["workspace"])),
-            reverse=True,
-        )
-        for group in groups:
-            group.pop("updated", None)
-        return groups
+        return self._index.list_sessions(should_cancel=should_cancel)
 
     def list_workspace_sessions(
         self, workspace: Path | str
     ) -> list[dict[str, object]]:
         """List one Workspace's Sessions, most recently written first."""
-        return [
-            summary for _, _, summary in _scan_sessions(
-                workspace_directory(self._directory, workspace)
-            )
-        ]
+        if not self._group_by_workspace:
+            return []
+        groups = self._index.list_sessions(workspace_id=workspace_key(workspace))
+        return groups[0]["sessions"] if groups else []
 
     def search_messages(
         self, query: str, *, limit: int, per_session_limit: int,
@@ -303,15 +291,16 @@ class JsonlSessionStore:
         *,
         recover: bool,
     ) -> Session:
+        bound = self._workspace_for_unlocked(session_id)
+        session = Session(session_id=session_id, workspace=bound)
+        if workspace is None:
+            workspace = bound
+        if workspace is None and self._group_by_workspace:
+            return session
         path = self._session_path(session_id, workspace)
-        current = self._find_session_directory(session_id)
-        session = Session(
-            session_id=session_id,
-            workspace=self._workspace_for_unlocked(session_id),
-        )
-        if current is not None:
-            session.permission_preset = _permission_preset(current)
-        if path is None or not path.is_file():
+        assert path is not None
+        session.permission_preset = _permission_preset(path.parent)
+        if not path.is_file():
             return session
         with path.open(encoding="utf-8") as file:
             for record in _read_journal_records(file):
@@ -336,8 +325,9 @@ class JsonlSessionStore:
                     raise ValueError(
                         f"session already exists in workspace: {session_id!r}"
                     )
-                shutil.move(str(current), str(target))
-                _bind_session_workspace(target, workspace_key(resolved))
+                with self._index.connect() as db:
+                    shutil.move(str(current), str(target))
+                    _bind_session_workspace(db, target, workspace_key(resolved))
             self._ensure_session_metadata(target, resolved)
 
     def record_activity(
@@ -357,7 +347,7 @@ class JsonlSessionStore:
             metadata["updated"] = _format_utc(max(
                 _parse_utc(metadata["updated"]), datetime.now(timezone.utc),
             ))
-            _write_session_metadata(path.parent, metadata)
+            self._save_metadata(path.parent, metadata)
 
     def workspace_for(self, session_id: str) -> str | None:
         _validate_session_id(session_id)
@@ -369,10 +359,7 @@ class JsonlSessionStore:
             # Sessions lie directly in the root, so their parent directory
             # is that root and not an encoded Workspace path.
             return None
-        current = self._find_session_directory(session_id)
-        if current is None:
-            return None
-        return workspace_from_key(current.parent.name)
+        return self._index.workspace_for(session_id)
 
     def permission_preset_for(self, session_id: str) -> PermissionPreset:
         """Read the current permission projection without opening the journal."""
@@ -393,7 +380,7 @@ class JsonlSessionStore:
             self._ensure_session_metadata(directory, workspace)
             metadata = _session_metadata(directory)
             metadata["permission_preset"] = preset.value
-            _write_session_metadata(directory, metadata)
+            self._save_metadata(directory, metadata)
 
     def provider_for(self, session_id: str) -> str | None:
         _validate_session_id(session_id)
@@ -417,7 +404,7 @@ class JsonlSessionStore:
             self._ensure_session_metadata(directory, workspace)
             metadata = _session_metadata(directory)
             metadata["provider"] = provider
-            _write_session_metadata(directory, metadata)
+            self._save_metadata(directory, metadata)
 
     def append_events(
         self,
@@ -452,7 +439,7 @@ class JsonlSessionStore:
             if expected_source is not None and metadata["title_source"] != expected_source:
                 return False
             metadata.update(title=title, title_source=source)
-            _write_session_metadata(directory, metadata)
+            self._save_metadata(directory, metadata)
             return True
 
     def set_routing_summary(
@@ -464,7 +451,7 @@ class JsonlSessionStore:
                 raise ValueError(f"session does not exist: {session_id!r}")
             metadata = _session_metadata(directory)
             metadata.update(routing_summary=summary, routing_summary_item_cursor=item_cursor)
-            _write_session_metadata(directory, metadata)
+            self._save_metadata(directory, metadata)
 
     @contextmanager
     def open_journal(
@@ -489,7 +476,7 @@ class JsonlSessionStore:
             def append(events: tuple[JournalEvent, ...]) -> None:
                 with self._locked_session(session_id):
                     _write_journal_events(file, events)
-                    _update_session_metadata(path.parent, session_id, events)
+                    self._update_session_metadata(path.parent, session_id, events)
 
             yield append
         finally:
@@ -515,21 +502,65 @@ class JsonlSessionStore:
         with _open_journal_file(path) as file:
             prepare_append(file)
             _write_journal_events(file, events)
-        _update_session_metadata(path.parent, session_id, events)
+        self._update_session_metadata(path.parent, session_id, events)
 
     def _ensure_session_metadata(
         self, directory: Path, workspace: Path | str | None,
     ) -> None:
         self._ensure_workspace(directory)
         directory.mkdir(parents=True, exist_ok=True)
-        if not (directory / SESSION_METADATA_FILENAME).exists():
-            workspace_id = (
-                directory.parent.name if self._group_by_workspace
-                else workspace_key(workspace) if workspace is not None else None
-            )
-            _write_session_metadata(directory, _new_session_metadata(
-                directory.name, workspace_id,
-            ))
+        if (directory / SESSION_METADATA_FILENAME).exists():
+            if self._group_by_workspace:
+                self._index.workspace_for(directory.name, directory)
+            return
+        workspace_id = directory.parent.name if self._group_by_workspace else self._parent_workspace_id
+        if workspace_id is None and workspace is not None:
+            workspace_id = workspace_key(workspace)
+        self._save_metadata(directory, _new_session_metadata(directory.name, workspace_id))
+
+    def _save_metadata(self, directory: Path, metadata: dict[str, object]) -> None:
+        if self._index is None:
+            _write_session_metadata(directory, metadata)
+            return
+        with self._index.connect() as db:
+            upsert_session(db, directory, metadata)
+            _write_session_metadata(directory, metadata)
+
+    def _update_session_metadata(
+        self, directory: Path, session_id: str, events: tuple[JournalEvent, ...],
+    ) -> None:
+        metadata = _session_metadata(directory)
+        changed = False
+        for event in events:
+            if event.event_type.startswith("turn_") and "item_cursor" in event.payload:
+                metadata["item_cursor"] = event.payload["item_cursor"]
+                changed = True
+            if event.event_type == "permission_preset_changed":
+                metadata["permission_preset"] = PermissionPreset(str(event.payload["preset"])).value
+                changed = True
+            if not metadata["has_activity"] and event.event_type not in {
+                "permission_preset_changed", "plan_updated",
+            }:
+                metadata["has_activity"] = True
+                changed = True
+            message = event.payload.get("message")
+            if (
+                not metadata["title"] and metadata["title_source"] == "initial"
+                and event.event_type == "message_appended"
+                and isinstance(message, dict) and message.get("role") == "user"
+            ):
+                metadata["title"] = initial_session_title(message_from_dict(message), session_id)
+                changed = True
+        if changed:
+            self._save_metadata(directory, metadata)
+        elif self._index is not None and self._group_by_workspace:
+            # A journal append can change list order without changing session.json.
+            journal = directory / f"{session_id}.jsonl"
+            with self._index.connect() as db:
+                db.execute(
+                    "UPDATE sessions SET journal_mtime_ns = ? WHERE session_id = ?",
+                    (journal.stat().st_mtime_ns, session_id),
+                )
 
     def _ensure_workspace(self, directory: Path) -> None:
         if self._group_by_workspace:
@@ -550,16 +581,10 @@ class JsonlSessionStore:
                 if (candidate / f"{session_id}.jsonl").is_file()
                 else None
             )
-        if not self._directory.is_dir():
+        workspace = self._workspace_for_unlocked(session_id)
+        if workspace is None:
             return None
-        for group in self._directory.iterdir():
-            candidate = group / session_id
-            if (
-                (candidate / f"{session_id}.jsonl").is_file()
-                or (candidate / SESSION_METADATA_FILENAME).is_file()
-            ):
-                return candidate
-        return None
+        return session_directory(self._directory, workspace, session_id)
 
     def _session_path(
         self,
@@ -742,74 +767,11 @@ def _new_session_metadata(session_id: str, workspace_id: str | None) -> dict[str
     }
 
 
-def _bind_session_workspace(directory: Path, workspace_id: str) -> None:
+def _bind_session_workspace(db: sqlite3.Connection, directory: Path, workspace_id: str) -> None:
     metadata = _session_metadata(directory)
     if metadata["workspace_id"] != workspace_id:
         metadata["workspace_id"] = workspace_id
+        upsert_session(db, directory, metadata)
         _write_session_metadata(directory, metadata)
     for child in (directory / "subagents").glob("*/session.json"):
-        _bind_session_workspace(child.parent, workspace_id)
-
-
-def _update_session_metadata(
-    directory: Path, session_id: str, events: tuple[JournalEvent, ...],
-) -> None:
-    metadata = _session_metadata(directory)
-    changed = False
-    for event in events:
-        if event.event_type.startswith("turn_") and "item_cursor" in event.payload:
-            metadata["item_cursor"] = event.payload["item_cursor"]
-            changed = True
-        if event.event_type == "permission_preset_changed":
-            metadata["permission_preset"] = PermissionPreset(str(event.payload["preset"])).value
-            changed = True
-        if not metadata["has_activity"] and event.event_type not in {
-            "permission_preset_changed", "plan_updated",
-        }:
-            metadata["has_activity"] = True
-            changed = True
-        message = event.payload.get("message")
-        if (
-            not metadata["title"] and metadata["title_source"] == "initial"
-            and event.event_type == "message_appended"
-            and isinstance(message, dict) and message.get("role") == "user"
-        ):
-            metadata["title"] = initial_session_title(message_from_dict(message), session_id)
-            changed = True
-    if changed:
-        _write_session_metadata(directory, metadata)
-
-
-def _scan_sessions(
-    directory: Path, *, should_cancel: Callable[[], bool] | None = None,
-) -> list[tuple[int, str, dict[str, object]]]:
-    """List summaries from metadata; journal contents are never opened."""
-    if not directory.is_dir():
-        return []
-    found = []
-    for session_dir in directory.iterdir():
-        if should_cancel is not None and should_cancel():
-            return []
-        path = session_dir / f"{session_dir.name}.jsonl"
-        if not path.is_file():
-            continue
-        metadata = _session_metadata(session_dir)
-        if metadata["has_activity"]:
-            found.append((
-                path.stat().st_mtime_ns, session_dir.name,
-                _session_summary(session_dir.name, metadata),
-            ))
-    found.sort(key=lambda entry: (entry[0], entry[1]), reverse=True)
-    return found
-
-
-def _session_summary(session_id: str, metadata: dict[str, object]) -> dict[str, object]:
-    return {
-        "session_id": session_id,
-        "title": metadata["title"] or session_id,
-        **(
-            {"forked_from": metadata["forked_from"]}
-            if isinstance(metadata.get("forked_from"), str)
-            else {}
-        ),
-    }
+        _bind_session_workspace(db, child.parent, workspace_id)

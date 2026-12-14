@@ -6,7 +6,7 @@ import tempfile
 import unittest
 from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timezone
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 from pathlib import Path
 from threading import Event
 
@@ -117,19 +117,12 @@ class JsonlSessionStoreTest(unittest.TestCase):
                 session = Session(session_id)
                 session.add_item("user", "needle")
                 persist(store, root, session)
-            stopped = Event()
-            read_metadata = session_store_module._session_metadata
-
-            def cancel_after_metadata(path):
-                metadata = read_metadata(path)
-                stopped.set()
-                return metadata
-
-            with patch.object(session_store_module, "_session_metadata", side_effect=cancel_after_metadata) as read:
+            cancel = Mock(side_effect=[False, False, True])
+            with patch.object(session_store_module, "_read_journal_records", side_effect=AssertionError):
                 self.assertEqual(store.search_messages(
-                    "needle", limit=50, per_session_limit=3, should_cancel=stopped.is_set,
+                    "needle", limit=50, per_session_limit=3, should_cancel=cancel,
                 ), [])
-            self.assertEqual(read.call_count, 1)
+            self.assertEqual(cancel.call_count, 3)
 
     def test_search_and_load_share_incomplete_journal_record_handling(self) -> None:
         with tempfile.TemporaryDirectory() as directory:

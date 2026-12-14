@@ -107,6 +107,7 @@ public contracts, the two runtime layers, and every frontend / SDK document.
 | `~/.nosis/plugins/` | Plugin capability packages |
 | `~/.nosis/AGENTS.md` | User-level global workspace instruction |
 | `~/.nosis/MEMORY.md` | Global long-term memory |
+| `~/.nosis/directory.sqlite` | Workspace and session metadata for lookup and listing |
 | `~/.nosis/sessions/` | Session journals, workspace memory, artifacts, and subagent records |
 | `~/.nosis/schedule.jsonl` | Scheduled tasks and run records |
 | `<workspace>/.nosis/attachments/` | Uploaded attachments and agent-generated images |
