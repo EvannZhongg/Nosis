@@ -30,7 +30,7 @@ class InstallTest(unittest.TestCase):
 
     def test_global_launchers_use_the_synced_environment_from_another_directory(self):
         with tempfile.TemporaryDirectory() as directory:
-            root = Path(directory) / "源码 checkout"
+            root = Path(directory) / ("源码 checkout " + "nested-" * 12)
             scripts = root / ".venv" / ("Scripts" if os.name == "nt" else "bin")
             venv.EnvBuilder(with_pip=False).create(root / ".venv")
             executable_directory = Path(directory) / "全局 commands"
@@ -44,7 +44,7 @@ class InstallTest(unittest.TestCase):
             maker.executable = enquote_executable(str(scripts / ("python.exe" if os.name == "nt" else "python")))
             maker.variants = {""}
             # Standard console launchers must retain their interpreter path
-            # when copied out of an environment with spaces and Unicode.
+            # when copied out of a long environment path with spaces and Unicode.
             for name in names:
                 maker.make(f"{name} = json.tool:main")
                 filename = name + (".exe" if os.name == "nt" else "")
@@ -72,6 +72,7 @@ class InstallTest(unittest.TestCase):
                     [str(executable_directory / filename), "--sort-keys"],
                     cwd=directory, input='{"b": 2, "a": 1}',
                     capture_output=True, text=True, check=True,
+                    timeout=30,
                 )
                 self.assertEqual(list(json.loads(result.stdout)), ["a", "b"])
 

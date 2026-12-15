@@ -60,17 +60,6 @@ class ImageTokenCountingTest(ImageRequestTestCase):
         (self.root / name).write_bytes(png_bytes(width, height))
         return ImagePart(path=name, mime_type="image/png")
 
-    def test_counting_never_encodes_the_image(self) -> None:
-        """Encoding to count would re-read the file every loop pass."""
-        image = self.write("a.png", 16, 16)
-
-        with patch(
-            "agent_core.providers.base.encode_data_url"
-        ) as encode:
-            self.provider().count_input_tokens(self.request(image))
-
-        encode.assert_not_called()
-
     def test_an_image_costs_its_dimension_estimate(self) -> None:
         image = self.write("a.png", 700, 700)
         provider = self.provider()
@@ -124,20 +113,6 @@ class ImageTokenCountingTest(ImageRequestTestCase):
 
 
 class ImageEncodingTest(ImageRequestTestCase):
-    def test_sending_produces_a_data_url(self) -> None:
-        (self.root / "a.png").write_bytes(png_bytes(8, 8))
-        image = ImagePart(path="a.png", mime_type="image/png")
-
-        messages = _request_messages(self.request(image), self.provider())
-
-        content = messages[1]["content"]
-        self.assertEqual(content[0]["type"], "image_url")
-        self.assertTrue(
-            content[0]["image_url"]["url"].startswith(
-                "data:image/png;base64,"
-            )
-        )
-
     def test_decode_and_encoding_are_cached_across_repeated_sends(self) -> None:
         """A tool-heavy turn calls the model many times with one image."""
         (self.root / "a.png").write_bytes(png_bytes(8, 8))
@@ -151,24 +126,19 @@ class ImageEncodingTest(ImageRequestTestCase):
             patch("agent_core.media.base64.b64encode", wraps=base64.b64encode) as encode,
         ):
             for _ in range(4):
+                provider.count_input_tokens(request)
+            encode.assert_not_called()
+            for _ in range(4):
                 messages = _request_messages(request, provider)
+                self.assertEqual(messages[1]["content"][0]["type"], "image_url")
                 urls.add(messages[1]["content"][0]["image_url"]["url"])
 
         self.assertEqual(image_open.call_count, 1)
         self.assertEqual(encode.call_count, 1)
         self.assertEqual(len(urls), 1)
-
-    def test_counting_then_sending_still_sends_the_bytes(self) -> None:
-        """The count path must not poison the cache with a placeholder."""
-        (self.root / "a.png").write_bytes(png_bytes(8, 8))
-        image = ImagePart(path="a.png", mime_type="image/png")
-        provider = self.provider()
-        request = self.request(image)
-
-        provider.count_input_tokens(request)
-        messages = _request_messages(request, provider)
-
-        self.assertEqual(messages[1]["content"][0]["type"], "image_url")
+        url, = urls
+        self.assertTrue(url.startswith("data:image/png;base64,"))
+        self.assertEqual(base64.b64decode(url.split(",", 1)[1]), (self.root / "a.png").read_bytes())
 
     def test_a_missing_image_degrades_to_a_notice(self) -> None:
         image = ImagePart(path="absent.png", mime_type="image/png")

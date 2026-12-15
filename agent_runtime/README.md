@@ -69,7 +69,7 @@ Bridge 退出时先停止 Scheduler 接收新触发，再取消并关闭各 Runt
 
 Manager 在后台线程中并发连接 Server，装配其他依赖后通过 `wait_ready()` 获取经过 allowlist 过滤的 `McpTool`。启动超时或失败仅将对应 Server 标记为 unavailable；工具名冲突仅拒绝冲突 Server 的整组工具，不留下部分注册结果。
 
-主 Agent 与子 Agent 通过同一执行面的 Tool Catalog 和上下文调用 MCP，审批与取消仍走既有 ToolPolicy 和 Turn 控制。相同装配输入下切换 Session 可复用执行面；Provider、Workspace、配置、Instructions 或有效 MCP 配置变化时，旧执行面连同 MCP 连接一起关闭，随后重新启动和发现工具。
+主 Agent 与子 Agent 通过同一执行面的 Tool Catalog 和上下文调用 MCP，审批与取消仍走既有 ToolPolicy 和 Turn 控制。执行面在相同装配输入下复用；失效条件见 [Execution Plane](#execution-plane)，旧执行面关闭时其 MCP 连接一并关闭，随后重新启动和发现工具。
 
 Server 初始化返回的 `instructions` 由 Manager 在成功注册时保存为执行面内的固定快照。主 Agent 与子 Agent 按实际选出的 MCP ToolSet 取得相关 Server 的完整说明，在创建 Agent 时追加到 system prompt 的 Workspace Instructions 与 Skill 目录之后、Memory 和压缩摘要之前。说明保留 Server 身份及原文，不另行列举工具名，不覆盖执行、授权或任务约束；无可见工具、无说明或注册失败的 Server 不注入。说明顺序不受连接完成顺序影响，不随 Turn、计划或 Jobs 更新，也不由历史压缩摘要替代。
 
@@ -110,7 +110,7 @@ stdio 的相对 cwd 基于 Workspace 解析，未配置时使用当前 Workspace
 
 切换 Session 时先准备目标会话并取得 Journal 写入权，再由 `RuntimeHost` 释放原执行面的会话资源并提交新绑定。目标准备失败不会释放原会话的 Journal、权限、计划或执行状态；重新选择当前 Session 则复用已持有的 Journal 写者。
 
-Workspace 与 Session 元数据的首次登记由 Core 持久化层负责。成功打开或重新选择 Session、切换 Workspace 时，Runtime 刷新一次 `updated`。每个 Turn 在开始和结束时各刷新一次，包含失败和取消。中间 Journal 事件与权限、Provider 写入不单独刷新使用时间。
+Workspace 与 Session 元数据的首次登记和 `updated` 刷新时机由 Core 持久化层定义（见 [Core 的 Session、计划与持久化](../agent_core/README.md#session计划与持久化)）；Runtime 在打开或重新选择 Session、切换 Workspace 与 Turn 生命周期节点调用对应操作。
 
 后台 Job 发布可消费结果时，`RuntimeHost` 在该 Session 的队列中安排一次检查。每个 `ask_user` 答案或单题取消都触发通知，无需等整组完成。队列合并同时待处理的通知，出队时重新检查绑定和待消费结果。活动 Turn 已消费的结果不会启动新 Turn，最后一个安全点之后到达的结果会以新 `turn_id` 启动 `job_result` Turn。排队期间通道保持忙碌，停止后不再唤醒。
 
@@ -132,7 +132,7 @@ Workspace 与 Session 元数据的首次登记由 Core 持久化层负责。成�
 
 | 路径 | 用途 |
 | --- | --- |
-| `provider_config.json` | Provider 定义，主 Agent、视觉、图片生成和角色路由 |
+| `provider_config.json` | Provider 定义，主 Agent、视觉、图片生成、辅助模型 `fast_model` 和角色路由 |
 | `agent_config.json` | Tool、上下文、记忆、Skill 路径、子 Agent、MCP、Instructions、新 Session 默认权限与 scratch Workspace |
 | `tool_config.json` | Web Search、Web Fetch 的 provider 与密钥配置 |
 | `im_channels.json` | 移动端 / IM 通道配置，默认提供禁用的飞书模板；由 `interfaces/mobile` 读取 |
@@ -142,6 +142,8 @@ Workspace 与 Session 元数据的首次登记由 Core 持久化层负责。成�
 | `plugins/` | Plugin 安装目录 |
 | `AGENTS.md` | 用户级全局 Workspace Instruction |
 | `MEMORY.md` | 全局长期记忆 |
+
+Session 与 Workspace 数据由 Core 持久化层写入 `sessions/` 和 `directory.sqlite`；定时任务与运行记录位于 `schedule.jsonl`；附件与生成图片位于 `<workspace>/.nosis/attachments/`。
 
 仓库内的 [`defaults/`](defaults) 是首次初始化时的安装源。已有配置、Prompt、Skill 或 Plugin 目录不会被默认资源覆盖。
 
@@ -168,7 +170,7 @@ Workspace 与 Session 元数据的首次登记由 Core 持久化层负责。成�
 
 `key` 可以是明文或 `${ENV_NAME}` 引用，引用从进程环境（含 `~/.nosis/.env`）解析。Runtime 只解析选中 provider 的密钥，作为 `tool_settings` 注入 Tool 执行上下文；Core 不读取配置文件或环境变量。两个工具分别配置 provider 和 key，可引用同一个 `DEEPSEEK_API_KEY`。
 
-`tool_config.json` 只选择 provider 与密钥，工具是否可用仍由 `agent_config.json` 的 `main_agent.tools` 和对应角色开关决定，两个配置段都必须存在。配置或 `.env` 变化会在下次 Turn 重建执行面，主 Agent 与子 Agent 共用同一份解析后的设置。
+`tool_config.json` 只选择 provider 与密钥，工具是否可用仍由 `agent_config.json` 的 `main_agent.tools` 和对应角色开关决定，两个配置段都必须存在。配置或 `.env` 变化会在下次 Turn 按 [Execution Plane](#execution-plane) 规则重建执行面，主 Agent 与子 Agent 共用同一份解析后的设置。
 
 provider 的鉴权失败降级、403 处理以及查询与 URL 语义都属于 Tool 行为，由 Core 实现并记录在 [Core 的 Tool 系统](../agent_core/README.md#tool-系统)；本层只负责把选中的 provider 与密钥注入执行上下文。
 
@@ -199,7 +201,7 @@ provider 的鉴权失败降级、403 处理以及查询与 URL 语义都属于 T
 
 路由与 Session 使用 `Provider ID/配置名`。两段均以字母或数字开头，可含字母、数字、点、下划线和连字符。服务端模型 ID 单独保存在 `model` 字段，可以包含斜杠。修改模型参数时保留配置名，即可保持已有引用。删除或重命名前先检查路由和会话引用。旧版单模型配置需要按新结构重写。
 
-新会话默认使用 `main_agent.model`。GUI 输入栏和 TUI、IM 的 `/model` 都先选择 Provider，再选择模型。切换仅影响当前会话。子 Agent 的 `model` 按角色、子 Agent 默认值、当前会话选择的顺序解析。视觉模型 `vision_model` 按角色、子 Agent、主 Agent 的顺序查找显式配置。图片生成通过 `image_generation.provider` 复用连接，`image_generation.model` 单独指定图像模型。
+新会话默认使用 `main_agent.model`。GUI 输入栏和 TUI、IM 的 `/model` 都先选择 Provider，再选择模型。切换仅影响当前会话。子 Agent 的 `model` 按角色、子 Agent 默认值、当前会话选择的顺序解析。视觉模型 `vision_model` 按角色、子 Agent、主 Agent 的顺序查找显式配置。图片生成通过 `image_generation.provider` 复用连接，`image_generation.model` 单独指定图像模型。删除角色（含卸载提供该角色的插件）后，`provider_config.json` 中指向它的显式路由会成为未知角色并在装配时报错，需一并删除；禁用角色不影响路由解析。
 
 空字符串表示继续继承。`fast_model` 用于长期记忆合并和 Session 标题，未配置时沿用当前选中的主模型。主 Agent 与子 Agent 的记忆合并共享这个 Provider。上下文压缩始终使用当前 Agent 自己的 LLM，复用原请求前缀。辅助调用在所属 Session 的 JSONL Journal 中记录实际模型、任务、状态、耗时和用量。图片生成使用独立 `image_generation` 配置，模型请求超时和额外重试次数来自 `agent_config.json` 的 `provider` 字段。
 
@@ -261,8 +263,7 @@ GUI HTTP API 和 Bridge 设置消息都复用该服务。
 - 顶层 [`tools`](../docs/plugin-interop.md#直接声明命令工具) 直接声明命令工具，注册为 `plugin__<plugin>__<tool>`，独立于 MCP 开关。
 - Agent 的 `tools` 可显式选择完整的插件工具名和 MCP 工具名。省略时仅使用内置角色工具。
   校验与缺失引用的处理见 [Plugin 组件互通](../docs/plugin-interop.md#子-agent-的工具选择)。
-- Hook component 声明命令检查点，注册为 `<plugin>:<hook>`；Runtime 只负责解析和装配，
-  检查点、决策、命令执行与 Journal 由 Core 负责。
+- Hook component 声明命令检查点，注册为 `<plugin>:<hook>`，见下节。
 
 standalone Skill 与 MCP 使用同一套 Core registry / manager，不存在 Plugin 专用执行路径。
 装配、静态校验、错误隔离与文件变更的完整边界见 [Plugin 组件互通](../docs/plugin-interop.md)。

@@ -1,7 +1,9 @@
-import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import React from 'react';
-import { render } from 'ink-testing-library';
+import { cleanup, render } from 'ink-testing-library';
 import type { ApprovalKind, Incoming, SessionItem } from '@nosis/protocol/internal';
+
+afterEach(cleanup);
 
 let nextMockId = 0;
 vi.mock('node:crypto', () => ({

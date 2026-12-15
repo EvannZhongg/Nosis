@@ -2,7 +2,7 @@
 
 `interfaces/gui` 是 Nosis 的图形交互层，由 HTTP / WebSocket 适配器和 React + assistant-ui 前端组成。FastAPI 管理浏览器连接、文件与设置 API；常驻 Bridge 由独立于 FastAPI 生命周期的应用宿主管理，每个活动 Session 使用独立 Runtime 通道。浏览器不直接运行 Agent 或 Tool。
 
-`nosis-server` 通过 `interfaces/application_host.py` 管理同一宿主内并列运行的 HTTP 与 IM 适配器，两者共享活动 Session 和 Bridge。单实例由配置目录级进程锁保护，重复启动明确报错，不通过 HTTP 识别已有实例。
+`nosis-server` 的共享宿主、单实例与 `--no-http` 规则见 [`interfaces/README.md`](../README.md)。
 
 HTTP 依赖是可选依赖。从仓库根目录安装带 server extra 的全局命令：
 
@@ -10,7 +10,7 @@ HTTP 依赖是可选依赖。从仓库根目录安装带 server extra 的全局�
 python scripts/install.py --server
 ```
 
-安装脚本按锁文件同步项目 `.venv`，再注册指向该环境的全局入口；首次设置 PATH 后按提示重开终端。其中包含 Uvicorn 的 WebSocket 后端，Windows 上还包含用于通过 Explorer 打开 Workspace 文件夹的 `pywin32`；三个平台使用相同命令。若缺少 WebSocket 后端，HTTP 适配器会提示安装命令，IM 继续运行。
+server extra 包含 Uvicorn 的 WebSocket 后端，Windows 上还包含用于通过 Explorer 打开 Workspace 文件夹的 `pywin32`；缺少 WebSocket 后端时 HTTP 适配器会提示安装命令，IM 继续运行。安装脚本行为见 [`scripts/README.md`](../../scripts/README.md#installpy)。
 
 ## 启动
 
@@ -19,7 +19,7 @@ nosis-server
 nosis-server --workspace ~/projects/my-project
 ```
 
-默认监听 <http://127.0.0.1:8737>。`interfaces/application_host.py` 初始化 `~/.nosis/`、默认 Workspace、Session Store 和 Settings Store，然后并行启动 HTTP 与 IM 适配器。`--no-http` 不启动此适配器，也不加载 HTTP 依赖。
+默认监听 <http://127.0.0.1:8737>。HTTP 适配器可通过 `--no-http` 关闭，宿主初始化与适配器生命周期见 [`interfaces/README.md`](../README.md)。
 
 ## 服务端
 
@@ -36,7 +36,7 @@ nosis-server --workspace ~/projects/my-project
 - 上传附件、下载文件和签发短期图片访问 URL
 - 提供限制在当前 Session Workspace 内的文件树，并在系统文件管理器中打开该 Workspace
 
-`ActiveSessionRegistry` 按 Session 保存后台运行的 `ActiveSession`。页面切换或临时断线不会取消 Turn；重新连接可以从 Bridge 分配的 `event_sequence` 继续。宿主缓存 Bridge 的完整运行快照和 transcript 检查点。一个 Session 同时只有一个控制页面，新页面只有显式 takeover 才替换现有 attachment。
+活动 Session 的控制附着、断线续传与 takeover 规则见 [`interfaces/README.md`](../README.md#活动-session)。
 
 HTTP / WebSocket 路由按模块拆分：
 
@@ -59,7 +59,7 @@ HTTP / WebSocket 路由按模块拆分：
 
 常驻 Bridge 进程的生命周期、通道收发与故障广播由宿主侧模块 `interfaces/bridge_process.py` 提供；GUI 只决定何时创建、附着与关闭，不实现协议语义。
 
-服务端只直接复用 Core 的只读 Session / Workspace 能力和 Runtime 的设置服务，Session 写入只有 fork 与 delete：前者由 Session Store 复制锚点所在 Turn 之前的 Journal 生成新 Session，并记录来源和锚点，不经过 Bridge，也不改写源 Session；后者删除 Session，并在对应 scratch Workspace 只剩它时一并回收。所有会改变 Session 或 Workspace 执行状态的 Agent 操作仍经 Bridge 协议完成。
+服务端直接复用 Core 的只读 Session / Workspace 能力与 Runtime 设置服务；直接写 Session 的 fork 与 delete 以及其余操作边界见 [`interfaces/README.md`](../README.md#core-复用边界)。所有会改变 Session 或 Workspace 执行状态的 Agent 操作仍经 Bridge 协议完成。
 
 ## 前端
 
@@ -81,22 +81,16 @@ React 应用提供可折叠的 Session 列表、对话区和 Workspace 文件树
 
 | 模块 | 职责 |
 | --- | --- |
-| `src/main.tsx` | React 入口 |
 | `src/App.tsx` | 多 Session 状态、会话操作和设置入口 |
-| `src/AppLayout.tsx` | 三栏布局、折叠状态、会话列表和 Workspace 分组；布局更新不驱动会话内容重渲染 |
+| `src/AppLayout.tsx` | 三栏布局、折叠状态、会话列表和 Workspace 分组 |
 | `src/Chat.tsx` | 单 Session 对话容器 |
 | `src/chat/useSessionRuntime.ts` | 协议连接与 assistant-ui Runtime 适配 |
 | `src/chat/runtimeState.ts` | Job、计划与审批请求的运行状态投影 |
-| `src/chat/composerState.ts` | 输入框的提交与附件提交判定 |
 | `src/transcript.ts` | 协议事件到 transcript 的纯状态投影 |
 | `src/chat/Transcript.tsx` | transcript 视口与滚动 |
-| `src/chat/TurnNavigation.tsx` | 按 Turn 跳转的导航条 |
 | `src/session.ts` | 浏览器到服务端的 WebSocket client 与 JSON 消息接口 |
 | `src/chat/Composer.tsx` | 输入、附件、Provider、权限和 Workspace 控件 |
-| `src/chat/Messages/` | assistant、user、Tool 与媒体消息渲染 |
-| `src/chat/RuntimeIndicators/` | Context Window、计划和后台 Job |
 | `src/Workspace.tsx` | Workspace 文件树与逐项复制相对路径 |
-| `src/CopyTextButton.tsx` | 复制按钮（代码块、表格与文件树共用） |
 | `src/Settings.tsx` | Provider、Agent、Memory、Skill、Plugin、MCP、Schedule 设置页 |
 | `src/api.ts` | HTTP API 类型与请求函数 |
 

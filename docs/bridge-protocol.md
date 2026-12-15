@@ -13,13 +13,28 @@ characters. Flush each command; stdout is flushed per event. Stdout contains
 protocol messages only; stderr contains diagnostics and must be drained separately.
 There is no fixed small line limit: checkpoints can contain the full transcript.
 
+## Contents
+
+- [Stability and scope](#stability-and-scope)
+- [Process transport](#process-transport)
+- [Session initialization and Runtime synchronization](#session-initialization-and-runtime-synchronization)
+- [Explicit Runtime refresh](#explicit-runtime-refresh)
+- [Runtime state](#runtime-state)
+- [Commands and responses](#commands-and-responses)
+- [Turn and interaction lifecycle](#turn-and-interaction-lifecycle)
+- [Session jobs and turn boundaries](#session-jobs-and-turn-boundaries)
+- [Events, order and transcript checkpoints](#events-order-and-transcript-checkpoints)
+- [Errors and close](#errors-and-close)
+- [Minimal client sequence](#minimal-client-sequence)
+
 ## Stability and scope
 
 Every `session_ready` advertises `protocol_version: 12`. Clients must check this
 before using the session. A breaking change to documented public fields or
-semantics increments this major and is recorded in this document. Additive fields
-and event kinds may appear within a major; ignore unknown fields/events. This is
-version identification, without version negotiation or a compatibility layer.
+semantics increments this major; major history is recorded in the
+[design note](bridge-api-design.md#version-history). Additive fields and event
+kinds may appear within a major; ignore unknown fields/events. This is version
+identification, without version negotiation or a compatibility layer.
 The channel ID is the Session ID. Use a new ID, preferably a UUID,
 for a new Session. Use the stored Session ID to resume one.
 
@@ -117,12 +132,11 @@ Successful open emits, in order:
 
 `session_ready` confirms the control plane only. Apply the first standalone
 `runtime_state` before dispatching follow-up commands. Provider/Tool/MCP/Agent
-construction is lazy and happens on the first turn or an explicit refresh. First-use startup installs
-missing default configuration, prompts, Skills and Plugins under `~/.nosis`
-through agent_runtime; it preserves existing files. A session can open without
-provider credentials. Configure credentials in the installed provider config or
-its referenced environment variables before a model turn; this API does not
-prompt interactively or invent credentials.
+construction is lazy and happens on the first turn or an explicit refresh. The
+Runtime initializes missing default files under `~/.nosis` while preserving
+existing files; see [Runtime configuration](../agent_runtime/README.md#配置与默认资源).
+A session can open without provider credentials. Configure credentials before a
+model turn; this API does not prompt interactively or invent credentials.
 
 Opening failures caused by a writer conflict, invalid workspace/configuration,
 or filesystem error emit `session_open_failed` with the requested `session_id`
@@ -296,12 +310,12 @@ total. Different Jobs have independent progress; reconnect snapshots include the
 current question and its progress so clients do not count events locally. Both commands
 ignore unknown, queued, finished and approval request IDs. Attachment ownership applies to both commands.
 
-Each question's outcome is persisted as a `job_result_available` Journal event.
-Agent safe points deliver it as a `question_response` user anchor, including while
-the group Job is still running. Delivered result IDs are committed in
-the same event as their context message, so replay and repeated safe points do not
-duplicate answers. Each answer or single-question cancellation wakes an idle
-Runtime immediately, even while other questions in the Job remain open.
+Each question's outcome is recorded independently and can be delivered while the
+group Job is still running. Delivery is committed with the context message, so
+replay and repeated safe points do not duplicate answers. Each answer or
+single-question cancellation wakes an idle Runtime immediately, even while other
+questions in the Job remain open. Internal Journal rules are documented in
+[Core Job and scheduler mechanisms](../agent_core/README.md#memoryjob-与-scheduler).
 
 The group Job completes after every question has been answered or cancelled. Its
 summary counts `answered`, `cancelled` and `total`. Completion emits no additional
@@ -309,23 +323,19 @@ result or delivery marker. `job_control.cancel` still cancels the
 entire Job and withdraws all remaining questions. Ending a Turn leaves the Job alive;
 shutdown or a runtime rebuild cancels its remaining interactions.
 
-Major 8 introduced individual outcomes within the same Job. Major 9 replaces the
-single-item `questions` / `answers` protocol arrays with `question` / `answer`
-objects and requires Job-scoped `progress`. The `ask_user` Tool input and the Job's
-internal result still use a real `questions` array; neither appears on the wire.
-No runtime compatibility layer is provided.
+The `ask_user` Tool input and the Job's internal result use a `questions` array;
+neither appears on the wire. No runtime compatibility layer is provided.
 
 Workspace file writes (`apply_patch`, `edit_file`, `write_file`) request approval
 under `ask_for_approval`; `workspace_access` and `full_access` allow them without
 a prompt. File tools stay confined to the current workspace under every preset.
-File approval descriptions are limited to 2048 characters: paths, byte/line counts,
-and a preview of at most three lines per text field (120 characters per line).
-Patch summaries list at most eight file operations and report the omitted count.
-Approval responses record the same summary in history; full arguments remain in
-the original Tool Call instead of being duplicated in the user interaction.
-Tool errors can include optional structured `details`. An `apply_patch` commit
-failure reports `completed`, `failed`, `pending`, and `cause` there; completed
-operations remain applied. The same details are retained in Session tool results.
+Approval descriptions are bounded summaries; exact limits and preview contents are
+defined in the [Core execution rules](../agent_core/README.md#命令执行与权限).
+Approval responses record the same summary in history; full arguments remain in the
+original Tool Call instead of being duplicated in the user interaction. Tool errors
+can include optional structured `details`. An `apply_patch` commit failure reports
+`completed`, `failed`, `pending`, and `cause` there; completed operations remain
+applied. The same details are retained in Session tool results.
 
 `cancel` addresses exactly the supplied queued/active turn. It can race completion;
 a completed terminal outcome remains valid. It has no separate response. On an
@@ -336,31 +346,28 @@ guaranteed; observe process exit and resume stored history if needed.
 
 ## Session jobs and turn boundaries
 
-Major 6 changes completion and cancellation semantics: background jobs belong to
-Session Runtime and can outlive their originating turn. `turn_completed` does not
-imply that `runtime.jobs` is empty. `cancel` stops only the addressed turn and its
-foreground work. Background jobs are cancelled through the existing
-`job_control` Tool or by closing the Session Runtime. `user_question_cancel`
-resolves only the current question within its Job.
+Background jobs belong to the Session Runtime and can outlive their originating
+turn. `turn_completed` does not imply that `runtime.jobs` is empty. `cancel` stops
+only the addressed turn and its foreground work. Background jobs are cancelled
+through the existing `job_control` Tool or by closing the Session Runtime.
+`user_question_cancel` resolves only the current question within its Job.
 
-The `job_control` Tool supports `get` and `cancel`. `get` returns a snapshot
-immediately unless given `timeout_ms` (integer, 0–900000, default 0). A bounded
-query returns on job termination, an undelivered result update for that job,
-pending steering, an answer or single-question cancellation in any group, or
-timeout. It never cancels the job or consumes input or results. These are Tool
-arguments, not Bridge commands.
+`job_control` Tool arguments and wait conditions are documented with the
+[Core Job mechanisms](../agent_core/README.md#memoryjob-与-scheduler); the tool never
+cancels the job or consumes input or results. These are Tool arguments, not Bridge
+commands.
 
-Job completion persists the normalized result without changing conversation
-history from a worker thread. The next Agent safe point, including in a later
-turn, appends a `job_result` message and records delivery in one Journal event.
-Each newly available result queues a check on the Session worker. Results already
-consumed by an active turn require no further work. If results remain, the worker
-starts one turn to consume them together. This includes arrivals after the last
-safe point of the previous turn. A batch containing results from an unattended
-turn runs unattended. On open, the Runtime recovers unfinished jobs as
-`interrupted` and queues the same check for all undelivered results, including
-question outcomes. An empty check never starts a turn. A committed delivery
-is not repeated, even if the process exited before the model replied.
+Job completion does not change conversation history from the worker thread.
+Results are delivered at the next Agent safe point, including in a later turn,
+and delivery is committed with the conversation message. Each newly available
+result queues a check on the Session worker. Results already consumed by an
+active turn require no further work. If results remain, the worker starts one turn
+to consume them together, including arrivals after the last safe point of the
+previous turn. A batch containing results from an unattended turn runs unattended.
+On open, the Runtime recovers unfinished jobs as `interrupted` and queues the same
+check for all undelivered results, including question outcomes. An empty check
+never starts a turn. A committed delivery is not repeated, even if the process
+exited before the model replied.
 
 For `job_status`, `turn_id` identifies the originating turn even after that turn
 has ended. Background approvals and questions carry `job_id` and `session_id`;

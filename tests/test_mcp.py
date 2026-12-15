@@ -87,7 +87,7 @@ class McpConfigTest(unittest.TestCase):
             merge_mcp_servers((config.servers, config.servers))
 
     def test_loads_stdio_and_expands_environment(self) -> None:
-        os.environ["MCP_TOKEN_TEST"] = "secret"
+        self.enterContext(patch.dict(os.environ, {"MCP_TOKEN_TEST": "secret"}))
         config = load_mcp_config(
             {
                 "enabled": True,

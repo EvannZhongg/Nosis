@@ -978,139 +978,30 @@ class LiteLLMProviderTest(unittest.TestCase):
         )
 
     @patch("agent_core.providers.litellm_provider.completion")
-    def test_does_not_repeat_or_force_a_tool_call_without_arguments(
-        self,
-        completion_mock,
-    ) -> None:
-        missing = chunk(
-            tool_calls=[
-                {
-                    "index": 0,
-                    "id": "call-1",
-                    "function": {"name": "read_file", "arguments": ""},
-                }
-            ],
-            usage=USAGE,
-        )
-        complete = chunk(
-            tool_calls=[
-                {
-                    "index": 0,
-                    "id": "call-2",
-                    "function": {
-                        "name": "read_file",
-                        "arguments": '{"path":"README.md"}',
-                    },
-                }
-            ],
-            usage=USAGE,
-        )
-        completion_mock.side_effect = [completed_stream([missing]), completed_stream([complete])]
-        provider = LiteLLMProvider(
-            model="openai/test-model",
-            max_context_tokens=1000,
-        )
-        tool = ToolDefinition(
-            name="read_file",
-            description="Read a file.",
-            parameters={
-                "type": "object",
-                "properties": {"path": {"type": "string"}},
-                "required": ["path"],
-                "additionalProperties": False,
-            },
-        )
-
-        response = provider.stream(
-            LLMRequest(
-                system_prompt="You are helpful.",
-                messages=(Message(role="user", content="read it"),),
-                tools=(tool,),
-            ),
-            lambda _text: None,
-        )
-
-        self.assertEqual(response.tool_calls[0].arguments, "")
-        self.assertEqual(response.tool_calls[0].argument_error.type, "invalid_tool_arguments")
-        self.assertEqual(completion_mock.call_count, 1)
-        self.assertNotIn("tool_choice", completion_mock.call_args.kwargs)
-
-    @patch("agent_core.providers.litellm_provider.completion")
-    def test_missing_arguments_remain_empty_for_core_feedback(
-        self,
-        completion_mock,
-    ) -> None:
-        missing = chunk(
-            tool_calls=[
-                {
-                    "index": 0,
-                    "id": "call-1",
-                    "function": {"name": "read_file", "arguments": ""},
-                }
-            ]
-        )
-        completion_mock.side_effect = [completed_stream([missing]), completed_stream([missing])]
-        provider = LiteLLMProvider(
-            model="openai/test-model",
-            max_context_tokens=1000,
-        )
-        tool = ToolDefinition(
-            name="read_file",
-            description="Read a file.",
-            parameters={"type": "object", "properties": {}},
-        )
-
-        response = provider.stream(
-            LLMRequest(
-                system_prompt="You are helpful.",
-                messages=(Message(role="user", content="read it"),),
-                tools=(tool,),
-            ),
-            lambda _text: None,
-        )
-
-        self.assertEqual(response.tool_calls[0].arguments, "")
-        self.assertEqual(response.tool_calls[0].argument_error.type, "invalid_tool_arguments")
-        self.assertEqual(completion_mock.call_count, 1)
-
-    @patch("agent_core.providers.litellm_provider.completion")
-    def test_missing_arguments_preserve_assistant_text_without_retry(
-        self,
-        completion_mock,
-    ) -> None:
-        completion_mock.return_value = completed_stream([
-            chunk(
-                content="I will read it.",
-                tool_calls=[{
-                    "index": 0,
-                    "id": "call-1",
-                    "function": {"name": "read_file", "arguments": ""},
-                }],
-            )
-        ])
-        provider = LiteLLMProvider(
-            model="openai/test-model",
-            max_context_tokens=1000,
-        )
-        tool = ToolDefinition(
-            name="read_file",
-            description="Read a file.",
-            parameters={"type": "object", "properties": {}},
-        )
-
-        response = provider.stream(
-            LLMRequest(
-                system_prompt="You are helpful.",
-                messages=(Message(role="user", content="read it"),),
-                tools=(tool,),
-            ),
-            lambda _text: None,
-        )
-
-        self.assertEqual(response.tool_calls[0].arguments, "")
-        self.assertEqual(response.tool_calls[0].argument_error.type, "invalid_tool_arguments")
-        self.assertEqual(response.content, "I will read it.")
-        self.assertEqual(completion_mock.call_count, 1)
+    def test_missing_arguments_reach_core_without_provider_retry(self, completion_mock):
+        for properties, text in (({"path": {"type": "string"}}, None), ({}, None), ({}, "I will read it.")):
+            with self.subTest(properties=properties, text=text):
+                completion_mock.reset_mock()
+                completion_mock.side_effect = [completed_stream([chunk(
+                    content=text, usage=USAGE,
+                    tool_calls=[{"index": 0, "id": "call-1", "function": {"name": "read_file", "arguments": ""}}],
+                )])]
+                tool = ToolDefinition("read_file", "Read a file.", {
+                    "type": "object", "properties": properties,
+                    "required": list(properties), "additionalProperties": False,
+                })
+                provider = LiteLLMProvider(model="openai/test-model", max_context_tokens=1000)
+                deltas = []
+                response = provider.stream(
+                    LLMRequest("Read.", (Message("user", "read it"),), tools=(tool,)), deltas.append,
+                )
+                self.assertEqual(response.tool_calls[0].arguments, "")
+                self.assertEqual(response.tool_calls[0].argument_error.type, "invalid_tool_arguments")
+                self.assertEqual(response.content, text)
+                self.assertEqual(deltas, [text] if text else [])
+                self.assertEqual(response.usage, TokenUsage(12, 5, 17, None, None))
+                completion_mock.assert_called_once()
+                self.assertNotIn("tool_choice", completion_mock.call_args.kwargs)
 
     @patch("agent_core.providers.litellm_provider.completion")
     def test_assembles_multiple_tool_calls_by_id_without_indexes(
@@ -1224,166 +1115,24 @@ class LiteLLMProviderTest(unittest.TestCase):
         )
 
     @patch("agent_core.providers.litellm_provider.completion")
-    def test_rejects_mixed_indexed_and_unindexed_tool_calls(
-        self,
-        completion_mock,
-    ) -> None:
-        completion_mock.return_value = completed_stream(
-            [
-                chunk(
-                    tool_calls=[
-                        {
-                            "id": "call-1",
-                            "function": {
-                                "name": "read_file",
-                                "arguments": '{"path": "a.txt"}',
-                            },
-                        },
-                        {
-                            "index": 1,
-                            "id": "call-2",
-                            "function": {
-                                "name": "read_file",
-                                "arguments": '{"path": "b.txt"}',
-                            },
-                        },
-                    ]
-                )
-            ]
+    def test_rejects_ambiguous_or_conflicting_tool_call_identity(self, completion_mock):
+        first = {"id": "call-1", "function": {"name": "read_file", "arguments": '{"path":"a.txt"}'}}
+        second = {"id": "call-2", "function": {"name": "read_file", "arguments": '{"path":"b.txt"}'}}
+        cases = (
+            ([[first, {**second, "index": 1}]], "ambiguous_order"),
+            ([[{"function": {"arguments": '{"path"'}}]], "ambiguous_identity"),
+            ([[{"function": first["function"]}, {"function": second["function"]}]], "ambiguous_identity"),
+            ([[{**first, "index": 0}], [{**second, "index": 0}]], "conflicting_id"),
         )
-        provider = LiteLLMProvider(
-            model="openai/test-model",
-            max_context_tokens=1000,
-        )
-
-        with self.assertRaises(ProviderProtocolError) as raised:
-            provider.stream(
-                LLMRequest(
-                    system_prompt="You are helpful.",
-                    messages=(Message(role="user", content="read both"),),
-                ),
-                lambda _text: None,
-            )
-
-        self.assertEqual(raised.exception.details["reason"], "ambiguous_order")
-        self.assertEqual(completion_mock.call_count, 1)
-
-    @patch("agent_core.providers.litellm_provider.completion")
-    def test_rejects_an_anonymous_initial_fragment(
-        self,
-        completion_mock,
-    ) -> None:
-        completion_mock.return_value = completed_stream(
-            [
-                chunk(
-                    tool_calls=[
-                        {"function": {"arguments": '{"path"'}},
-                    ]
-                )
-            ]
-        )
-        provider = LiteLLMProvider(
-            model="openai/test-model",
-            max_context_tokens=1000,
-        )
-
-        with self.assertRaises(ProviderProtocolError) as raised:
-            provider.stream(
-                LLMRequest(
-                    system_prompt="You are helpful.",
-                    messages=(Message(role="user", content="read it"),),
-                ),
-                lambda _text: None,
-            )
-
-        self.assertEqual(raised.exception.details["reason"], "ambiguous_identity")
-
-    @patch("agent_core.providers.litellm_provider.completion")
-    def test_rejects_anonymous_parallel_tool_calls(self, completion_mock) -> None:
-        completion_mock.return_value = completed_stream(
-            [
-                chunk(
-                    tool_calls=[
-                        {
-                            "function": {
-                                "name": "read_file",
-                                "arguments": '{"path": "a.txt"}',
-                            },
-                        },
-                        {
-                            "function": {
-                                "name": "read_file",
-                                "arguments": '{"path": "b.txt"}',
-                            },
-                        },
-                    ]
-                )
-            ]
-        )
-        provider = LiteLLMProvider(
-            model="openai/test-model",
-            max_context_tokens=1000,
-        )
-
-        with self.assertRaises(ProviderProtocolError) as raised:
-            provider.stream(
-                LLMRequest(
-                    system_prompt="You are helpful.",
-                    messages=(Message(role="user", content="read both"),),
-                ),
-                lambda _text: None,
-            )
-
-        self.assertEqual(raised.exception.details["reason"], "ambiguous_identity")
-
-    @patch("agent_core.providers.litellm_provider.completion")
-    def test_rejects_an_index_reused_for_a_different_id(
-        self,
-        completion_mock,
-    ) -> None:
-        completion_mock.return_value = completed_stream(
-            [
-                chunk(
-                    tool_calls=[
-                        {
-                            "index": 0,
-                            "id": "call-1",
-                            "function": {
-                                "name": "read_file",
-                                "arguments": '{"path": "a.txt"}',
-                            },
-                        }
-                    ]
-                ),
-                chunk(
-                    tool_calls=[
-                        {
-                            "index": 0,
-                            "id": "call-2",
-                            "function": {
-                                "name": "read_file",
-                                "arguments": '{"path": "b.txt"}',
-                            },
-                        }
-                    ]
-                ),
-            ]
-        )
-        provider = LiteLLMProvider(
-            model="openai/test-model",
-            max_context_tokens=1000,
-        )
-
-        with self.assertRaises(ProviderProtocolError) as raised:
-            provider.stream(
-                LLMRequest(
-                    system_prompt="You are helpful.",
-                    messages=(Message(role="user", content="read it"),),
-                ),
-                lambda _text: None,
-            )
-
-        self.assertEqual(raised.exception.details["reason"], "conflicting_id")
+        for batches, reason in cases:
+            with self.subTest(reason=reason, batches=batches):
+                completion_mock.reset_mock()
+                completion_mock.side_effect = [completed_stream([chunk(tool_calls=batch) for batch in batches])]
+                provider = LiteLLMProvider(model="openai/test-model", max_context_tokens=1000)
+                with self.assertRaises(ProviderProtocolError) as raised:
+                    provider.stream(LLMRequest("Read.", (Message("user", "read both"),)), lambda _: None)
+                self.assertEqual(raised.exception.details["reason"], reason)
+                completion_mock.assert_called_once()
 
     @patch(
         "agent_core.providers.litellm_provider.token_counter",

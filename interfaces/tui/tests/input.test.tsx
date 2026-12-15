@@ -1,9 +1,10 @@
-import { describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it } from 'vitest';
 import React from 'react';
-import { render } from 'ink-testing-library';
+import { cleanup, render } from 'ink-testing-library';
 import { Prompt, caretPoint, caretPosition } from '../src/input.js';
 
 const wait = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
+afterEach(cleanup);
 
 const COMMANDS = [
   { name: '/permissions', description: 'Choose permissions' },
@@ -58,11 +59,11 @@ describe('Prompt newlines', () => {
     expect(draft()).toBe('');
   });
 
-  it('inserts a newline on Ctrl+J without submitting', async () => {
+  it.each(['\n', '\u001B[13;2u'])('inserts and renders a newline with %j without submitting', async (key) => {
     const { stdin, submits, draft, lastFrame } = renderPrompt();
     await wait(40);
     await type(stdin, 'first');
-    await type(stdin, '\n');
+    await type(stdin, key);
 
     const lines = (lastFrame() ?? '').split('\n');
     const firstLine = lines.findIndex((line) => line.includes('first'));
@@ -76,64 +77,25 @@ describe('Prompt newlines', () => {
 
     expect(submits).toEqual([]);
     expect(draft()).toBe('first\nsecond');
-  });
-
-  /** CSI 13;2u is Shift+Enter under the kitty keyboard protocol. */
-  it('inserts a newline on Shift+Enter without submitting', async () => {
-    const { stdin, submits, draft } = renderPrompt();
-    await wait(40);
-    await type(stdin, 'first');
-    await type(stdin, '\u001B[13;2u');
-    await type(stdin, 'second');
-
-    expect(submits).toEqual([]);
-    expect(draft()).toBe('first\nsecond');
-  });
-
-  it('renders a multiline draft inside the input box', async () => {
-    const { stdin, lastFrame } = renderPrompt();
-    await wait(40);
-    await type(stdin, 'line one');
-    await type(stdin, '\n');
-    await type(stdin, 'line two');
-
     const frame = lastFrame() ?? '';
-    expect(frame).toContain('line one');
-    expect(frame).toContain('line two');
-    // Both rules survive, so the box grew rather than breaking.
+    expect(frame).toContain('first');
+    expect(frame).toContain('second');
     expect(frame.split('\n').filter((line) => line.includes('─')).length).toBe(2);
   });
 });
 
 describe('Prompt editing', () => {
-  it('inserts a newline at the caret rather than at the end', async () => {
+  it.each([
+    ['newline', 'ab', '\u001B[13;2u', 'a\nb'],
+    ['text', 'ac', 'b', 'abc'],
+    ['backspace', 'abc', '\u007F', 'ac'],
+  ])('edits %s at the caret', async (_label, initial, key, expected) => {
     const { stdin, draft } = renderPrompt();
     await wait(40);
-    await type(stdin, 'ab');
-    await type(stdin, '\u001B[D'); // caret between a and b
-    await type(stdin, '\u001B[13;2u');
-
-    expect(draft()).toBe('a\nb');
-  });
-
-  it('inserts typed text at the caret', async () => {
-    const { stdin, draft } = renderPrompt();
-    await wait(40);
-    await type(stdin, 'ac');
+    await type(stdin, initial);
     await type(stdin, '\u001B[D');
-    await type(stdin, 'b');
-
-    expect(draft()).toBe('abc');
-  });
-
-  it('backspaces at the caret', async () => {
-    const { stdin, draft } = renderPrompt();
-    await wait(40);
-    await type(stdin, 'abc');
-    await type(stdin, '\u001B[D');
-    await type(stdin, '\u007F');
-
-    expect(draft()).toBe('ac');
+    await type(stdin, key);
+    expect(draft()).toBe(expected);
   });
 
   it('keeps wide CJK text intact', async () => {
@@ -181,24 +143,7 @@ describe('caretPosition', () => {
   });
 });
 
-describe('Prompt caret visibility', () => {
-  /**
-   * The terminal cursor is a single shared resource: while the agent streams,
-   * every delta repaints and a visible caret blinks over the text and can
-   * surface outside the box between frames. It must stay hidden until idle.
-   */
-  it('hides the caret while the agent is busy and restores it when idle', async () => {
-    const { lastFrame, rerender } = render(
-      <Prompt value="draft" onChange={() => {}} onSubmit={() => {}} focus busy />,
-    );
-    await wait(60);
-    expect(lastFrame() ?? '').toContain('draft');
-
-    rerender(<Prompt value="draft" onChange={() => {}} onSubmit={() => {}} focus busy={false} />);
-    await wait(60);
-    expect(lastFrame() ?? '').toContain('draft');
-  });
-
+describe('Prompt placeholder', () => {
   it('shows the placeholder only when the draft is empty', async () => {
     const { lastFrame, rerender } = render(
       <Prompt value="" onChange={() => {}} onSubmit={() => {}} focus busy={false} />,

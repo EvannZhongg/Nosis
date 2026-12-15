@@ -280,7 +280,9 @@ class HookTest(unittest.TestCase):
             ("print('x' * 70000)", "output budget"),
         ):
             with self.subTest(script=script):
-                definition = replace(self.hooks.definitions[1], command=sys.executable, args=("-c", script), timeout_seconds=1)
+                base = self.hooks.definitions[1]
+                definition = replace(base, command=sys.executable, args=("-c", script),
+                                     timeout_seconds=1 if pattern == "timed out" else base.timeout_seconds)
                 context = replace(self.context, hooks=HookRunner((definition,)))
                 tools = self.catalog.select(("write_file",), context, policy=self.policy)
                 with self.assertRaisesRegex(HookExecutionError, pattern):
@@ -321,8 +323,9 @@ class HookTest(unittest.TestCase):
     def test_windows_workspace_hook_reads_json_stdin(self):
         user = "*" + subprocess.run(
             ["whoami", "/user", "/fo", "csv", "/nh"], capture_output=True, check=True,
+            timeout=30,
         ).stdout.split(b",")[-1].strip(b'"\r\n ').decode("ascii")
-        subprocess.run(["icacls", str(self.plugin), "/grant", f"{user}:(OI)(CI)RX"], capture_output=True, check=True)
+        subprocess.run(["icacls", str(self.plugin), "/grant", f"{user}:(OI)(CI)RX"], capture_output=True, check=True, timeout=30)
         executor = SandboxedCommandExecutor(self.workspace, WindowsSandboxBackend())
         self.addCleanup(executor.close)
         router = ExecutionRouter(executor, HostCommandExecutor(self.workspace), authority=FULL_ACCESS_AUTHORITY)

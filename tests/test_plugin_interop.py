@@ -159,6 +159,10 @@ class PluginInteropTest(BridgeTestCase):
         completed = [message for message in messages if message["type"] == "turn_completed"]
         self.assertEqual(len(completed), 1, messages)
         self.assertEqual(len(self.child.requests), 3)
+        skill = next(tool for tool in self.main.requests[0].tools if tool.name == "read_skill")
+        self.assertEqual(skill.parameters["properties"]["name"]["enum"], ["review-kit:code-review"])
+        statuses = [message for message in messages if message["type"] == "mcp_server_status"]
+        self.assertTrue(any(status["server"] == "review-kit:analyzer" and status["status"] == "ready" for status in statuses))
         self.assertEqual({tool.name for tool in self.child.requests[0].tools}, {"read_file", "read_skill", TOOL})
         self.assertIn("review-kit:code-review", self.child.requests[0].system_prompt)
         self.assertIn("Review the requested code.", self.child.requests[0].system_prompt)
@@ -175,6 +179,21 @@ class PluginInteropTest(BridgeTestCase):
         self.assertIs(runtime._catalog, plane.catalog)
         self.assertIs(runtime._tool_policy, bridge.host.sessions.permissions)
         self.assertTrue(any("subagents" in path.parts for path in self.root.rglob("*.jsonl")))
+
+    def test_missing_mcp_component_warns_only_when_enabled(self) -> None:
+        (self.plugin / ".mcp.json").unlink()
+        write_agent(self.plugin, fields="tools: [read_file]\n")
+        for enabled in (False, True):
+            with self.subTest(enabled=enabled):
+                bridge, stdout = self.open(mcp_enabled=enabled)
+                plane = bridge.host.planes.ensure(bridge.host.sessions)
+                self.assertEqual(plane.mcp.tool_names, ())
+                self.assertEqual(plane.skills.names, ("review-kit:code-review",))
+                self.assertEqual(len(plane.runtime_warnings), int(enabled))
+                if enabled:
+                    self.assertIn("Skipping MCP component", plane.runtime_warnings[0])
+                self.assertFalse(any(message["type"] == "mcp_server_status" for message in emitted(stdout)))
+                bridge.close()
 
     def test_mcp_instructions_follow_each_agents_actual_tool_selection(self) -> None:
         other = {**self.server_config, "env": {"TEST_MCP_INSTRUCTIONS": "Other server guide."}}

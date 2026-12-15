@@ -80,12 +80,24 @@ describe("composer commands", () => {
     await act(async () => connection.onMessage(message));
   }
 
-  it("expands a provider before switching to another model on the same connection", async () => {
+  it("opens models beside the provider list before switching on the same connection", async () => {
     await act(async () => container.querySelector<HTMLButtonElement>('[aria-label="选择模型"]')!.click());
     expect(container.querySelector(".model-option")).toBeNull();
-    await act(async () => container.querySelector<HTMLButtonElement>(".model-menu button")!.click());
+    const menu = container.querySelector<HTMLDivElement>(".model-menu")!;
+    const provider = container.querySelector<HTMLButtonElement>(".model-provider-list button")!;
+    vi.spyOn(menu, "getBoundingClientRect").mockReturnValue({ top: 100 } as DOMRect);
+    const rowBounds = vi.spyOn(provider, "getBoundingClientRect").mockReturnValue({ top: 260 } as DOMRect);
+    await act(async () => provider.click());
     expect(sent).toEqual([]);
-    expect(container.querySelector(".model-menu")?.textContent).toContain("test/small");
+    expect(container.querySelector(".model-provider-list .model-option")).toBeNull();
+    expect(container.querySelector('.model-profile-list[aria-label="test 模型"]')).not.toBeNull();
+    expect(container.querySelector(".model-provider-list strong")).toBeNull();
+    expect(container.querySelector(".model-profile-list")?.textContent).toBe("mainfast");
+    const profiles = container.querySelector<HTMLDivElement>(".model-profile-list")!;
+    expect(profiles.style.top).toBe("154px");
+    rowBounds.mockReturnValue({ top: 220 } as DOMRect);
+    await act(async () => provider.parentElement!.dispatchEvent(new Event("scroll")));
+    expect(profiles.style.top).toBe("114px");
     await act(async () => container.querySelector<HTMLButtonElement>('.model-option[aria-pressed="false"]')!.click());
     expect(sent).toEqual([{ type: "model_set", model_ref: "test/fast" }]);
     expect(container.querySelector(".model-menu")).toBeNull();

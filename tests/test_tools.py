@@ -2620,6 +2620,7 @@ class ListDirectoryToolTest(unittest.TestCase):
                     subprocess.run(
                         ["cmd", "/c", "mklink", "/J", str(link), str(target)],
                         check=True, capture_output=True,
+                        timeout=30,
                     )
                     created.append(link)
                 result = _Bound(ListDirectoryTool(), workspace).execute(
@@ -3375,6 +3376,7 @@ class SearchFilesToolTest(unittest.TestCase):
                 ],
                 check=True,
                 capture_output=True,
+                timeout=30,
             )
 
             result = _Bound(SearchFilesTool(), workspace).execute(
@@ -3397,6 +3399,7 @@ class SearchFilesToolTest(unittest.TestCase):
                     ["cmd", "/c", "mklink", "/J", str(link), str(target)],
                     check=True,
                     capture_output=True,
+                    timeout=30,
                 )
             try:
                 tool = _Bound(SearchFilesTool(), workspace)

@@ -21,7 +21,7 @@ python scripts/install.py --server --dev
 
 默认仅同步运行依赖，`--server` 添加 HTTP / WebSocket 支持，`--dev` 添加测试与打包依赖。脚本在仓库根目录执行 `uv sync --locked`，将环境固定在项目 `.venv`，再把其中由包元数据生成的启动器复制到 `uv tool dir --bin` 指定的命令目录，并执行 `uv tool update-shell` 设置 PATH。三个平台均复用生成启动器中指向项目 Python 的路径，不创建独立工具环境，也不在启动时重新同步依赖。
 
-首次设置后按提示重开终端，即可在任意目录运行 `nosis`、`nosis-server` 和 `nosis-bridge`。重新运行安装脚本会同步依赖并更新入口；移动源码目录后需重新安装。使用过 `uv tool install` 的环境应先执行 `uv tool uninstall nosis-agent`。
+首次设置后按提示重开终端，即可在任意目录运行 `nosis`、`nosis-server` 和 `nosis-bridge`。重新运行安装脚本会同步依赖并更新入口；前端或原生 helper 修改后需重新构建，移动源码目录后需重新安装。使用过 `uv tool install` 的环境应先执行 `uv tool uninstall nosis-agent`。
 
 ## rebuild_directory.py
 

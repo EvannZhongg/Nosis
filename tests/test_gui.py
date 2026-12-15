@@ -2869,11 +2869,14 @@ class GuiTest(unittest.TestCase):
             )
 
     def test_the_image_url_endpoint_rejects_traversal(self) -> None:
-        secret = self.root.parent / "secret.png"
-        secret.write_bytes(b"\x89PNG\r\n\x1a\n" + b"\x00" * 64)
-        self.addCleanup(secret.unlink)
+        from tests.image_fixtures import png_bytes
+
+        outside = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        secret = outside / "secret.png"
+        secret.write_bytes(png_bytes(8, 8))
+        relative = Path(os.path.relpath(secret, self.root)).as_posix()
         with self.client() as client:
-            for path in ("../secret.png", "/etc/hosts", "src/../../secret.png"):
+            for path in (str(secret), relative, "src/../" + relative):
                 with self.subTest(path=path):
                     self.assertEqual(
                         client.post(
@@ -2890,9 +2893,8 @@ class GuiTest(unittest.TestCase):
     def test_the_image_url_endpoint_rejects_external_symlinks(self) -> None:
         from tests.image_fixtures import png_bytes
 
-        outside = self.root.parent / "outside.png"
+        outside = Path(self.enterContext(tempfile.TemporaryDirectory())) / "outside.png"
         outside.write_bytes(png_bytes(8, 8))
-        self.addCleanup(outside.unlink)
         (self.root / "link.png").symlink_to(outside)
         with self.client() as client:
             self.assertEqual(

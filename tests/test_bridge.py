@@ -74,6 +74,7 @@ from interfaces.bridge.protocol import (
     ProtocolError,
     attachment_replaced_message,
     decode,
+    decode_bridge_command,
     event_to_message,
     format_timestamp,
     inactive_runtime_state,
@@ -514,10 +515,12 @@ class ProtocolTest(unittest.TestCase):
         )
 
     def test_decode_rejects_non_object_and_untyped_messages(self) -> None:
-        with self.assertRaises(ValueError):
-            decode("[1, 2]")
-        with self.assertRaises(ValueError):
-            decode('{"text": "hello"}')
+        for decoder in (decode, decode_bridge_command):
+            for line in ('[]', '{broken', '{"text":"hello"}', '{"type":"unknown_command"}'):
+                with self.subTest(decoder=decoder.__name__, line=line), self.assertRaises(ValueError):
+                    decoder(line)
+        with self.assertRaises(ProtocolError):
+            decode_bridge_command('{"type":"load_session"}')
 
 
 class IsolatedBridgeTest(BridgeTestCase):
@@ -634,10 +637,12 @@ class PermissionProtocolTest(BridgeTestCase):
             user = "*" + subprocess.run(
                 ["whoami", "/user", "/fo", "csv", "/nh"],
                 capture_output=True, check=True,
+                timeout=30,
             ).stdout.split(b",")[-1].strip(b'"\r\n ').decode("ascii")
             subprocess.run(
                 ["icacls", str(root), "/grant", f"{user}:(OI)(CI)F"],
                 capture_output=True, check=True,
+                timeout=30,
             )
         bridge, stdout = self.make_bridge([], root)
         bridge.open_session(
@@ -3130,215 +3135,6 @@ class BridgeSessionOpenTest(BridgeTestCase):
         self.assertEqual(skills.names, ("global-skill", "workspace-skill"))
         self.assertEqual(plane.runtime_warnings, ())
 
-    def test_registers_plugin_skills_with_the_plugin_namespace(self) -> None:
-        directory = self.enterContext(tempfile.TemporaryDirectory())
-        root = Path(directory)
-        plugin = root / "plugins" / "example"
-        skill = plugin / "skills" / "demo"
-        skill.mkdir(parents=True)
-        (plugin / "plugin.json").write_text(
-            json.dumps(
-                {
-                    "name": "example",
-                    "components": {"skills": ["skills"]},
-                }
-            ),
-            encoding="utf-8",
-        )
-        (skill / "SKILL.md").write_text(
-            "---\n"
-            "name: demo-skill\n"
-            "description: Plugin demo work.\n"
-            "---\n",
-            encoding="utf-8",
-        )
-        bridge, _ = self.make_bridge([], root)
-
-        bridge.open_session(open_session_message(root))
-        plane = bridge.host.planes.ensure(bridge.host.sessions)
-
-        skills = plane.agent._execution_context.skills
-        assert skills is not None
-        definition = next(
-            item
-            for item in plane.agent._tools.definitions
-            if item.name == "read_skill"
-        )
-
-        self.assertEqual(skills.names, ("example:demo-skill",))
-        self.assertEqual(
-            definition.parameters["properties"]["name"]["enum"],
-            ["example:demo-skill"],
-        )
-
-    def test_registers_and_calls_plugin_mcp_tools_in_the_execution_plane(
-        self,
-    ) -> None:
-        directory = self.enterContext(tempfile.TemporaryDirectory())
-        root = Path(directory)
-        plugin = root / "plugins" / "example"
-        plugin.mkdir(parents=True)
-        (plugin / "plugin.json").write_text(
-            json.dumps(
-                {
-                    "name": "example",
-                    "components": {"mcp": [".mcp.json"]},
-                }
-            ),
-            encoding="utf-8",
-        )
-        (plugin / ".mcp.json").write_text(
-            json.dumps(
-                {
-                    "fake": {
-                        "type": "stdio",
-                        "command": sys.executable,
-                        "args": [
-                            str(
-                                Path(__file__).with_name(
-                                    "fake_mcp_server.py"
-                                )
-                            )
-                        ],
-                        "tools": {
-                            "enabled": ["echo"],
-                            "approval": "never",
-                        },
-                    }
-                }
-            ),
-            encoding="utf-8",
-        )
-        bridge, stdout = self.make_bridge([], root)
-        bridge.open_session(
-            open_session_message(
-                root,
-                agent_config={
-                    "max_same_tool_calls": 5,
-                    "output_reserve_tokens": 100,
-                    "workspace_instruction_files": [
-                        "CLAUDE.md",
-                        "AGENTS.md",
-                    ],
-                    "main_agent": {
-                        "tools": {
-                            name: False for name in TOOL_NAMES
-                        }
-                    },
-                    "mcp": {"enabled": True, "servers": {}},
-                },
-            )
-        )
-
-        try:
-            plane = bridge.host.planes.ensure(bridge.host.sessions)
-            names = {
-                item.name for item in plane.agent._tools.definitions
-            }
-            result = plane.agent._tools.execute(
-                ToolCall(
-                    "plugin-mcp",
-                    "mcp__example_fake__echo",
-                    {"text": "hello"},
-                )
-            )
-            statuses = [
-                message
-                for message in emitted(stdout)
-                if message["type"] == "mcp_server_status"
-            ]
-        finally:
-            bridge.host.planes.close()
-
-        self.assertIn("mcp__example_fake__echo", names)
-        self.assertIsNone(result.error)
-        self.assertEqual(
-            result.output["structured_content"],
-            {"echo": "hello"},
-        )
-        self.assertTrue(
-            any(
-                status["server"] == "example:fake"
-                and status["status"] == "ready"
-                for status in statuses
-            )
-        )
-
-    def test_global_mcp_switch_prevents_loading_plugin_mcp(self) -> None:
-        directory = self.enterContext(tempfile.TemporaryDirectory())
-        root = Path(directory)
-        plugin = root / "plugins" / "example"
-        plugin.mkdir(parents=True)
-        (plugin / "plugin.json").write_text(
-            json.dumps(
-                {
-                    "name": "example",
-                    "components": {"mcp": ["missing.json"]},
-                }
-            ),
-            encoding="utf-8",
-        )
-        bridge, stdout = self.make_bridge([], root)
-        bridge.open_session(open_session_message(root))
-
-        try:
-            plane = bridge.host.planes.ensure(bridge.host.sessions)
-        finally:
-            bridge.host.planes.close()
-
-        self.assertEqual(plane.mcp.tool_names, ())
-        self.assertEqual(plane.runtime_warnings, ())
-        self.assertFalse(
-            any(
-                message["type"] == "mcp_server_status"
-                for message in emitted(stdout)
-            )
-        )
-
-    def test_missing_plugin_mcp_warns_without_failing_runtime(self) -> None:
-        directory = self.enterContext(tempfile.TemporaryDirectory())
-        root = Path(directory)
-        plugin = root / "plugins" / "example"
-        plugin.mkdir(parents=True)
-        (plugin / "plugin.json").write_text(
-            json.dumps(
-                {
-                    "name": "example",
-                    "components": {"mcp": ["missing.json"]},
-                }
-            ),
-            encoding="utf-8",
-        )
-        bridge, _ = self.make_bridge([], root)
-        bridge.open_session(
-            open_session_message(
-                root,
-                agent_config={
-                    "max_same_tool_calls": 5,
-                    "output_reserve_tokens": 100,
-                    "workspace_instruction_files": [
-                        "CLAUDE.md",
-                        "AGENTS.md",
-                    ],
-                    "main_agent": {
-                        "tools": {
-                            name: False for name in TOOL_NAMES
-                        }
-                    },
-                    "mcp": {"enabled": True, "servers": {}},
-                },
-            )
-        )
-
-        try:
-            plane = bridge.host.planes.ensure(bridge.host.sessions)
-        finally:
-            bridge.host.planes.close()
-
-        self.assertEqual(plane.mcp.tool_names, ())
-        self.assertEqual(len(plane.runtime_warnings), 1)
-        self.assertIn("Skipping MCP component", plane.runtime_warnings[0])
-
     def test_uses_prompt_templates_from_the_config_directory(self) -> None:
         directory = self.enterContext(tempfile.TemporaryDirectory())
         root = Path(directory)
@@ -4121,6 +3917,7 @@ class AnalyzeImageDerivationTest(BridgeTestCase):
     def test_derives_the_single_image_tool_from_capabilities(self) -> None:
         cases = (
             ("vision model", VISION_MODEL, "seeing", "read_image"),
+            ("vision model without route", VISION_MODEL, None, "read_image"),
             ("text model with route", TEXT_MODEL, "seeing", "analyze_image"),
             ("text model without route", TEXT_MODEL, None, None),
         )
@@ -4133,29 +3930,6 @@ class AnalyzeImageDerivationTest(BridgeTestCase):
                         self.assertEqual(image_tools, set())
                     else:
                         self.assertEqual(image_tools, {expected})
-
-    def test_the_two_image_tools_are_never_both_registered(self) -> None:
-        """They are alternatives: one route into context, not two."""
-        for model in (VISION_MODEL, TEXT_MODEL):
-            for vision_provider in ("seeing", None):
-                with self.subTest(model=model, vision=vision_provider):
-                    main, role = self.tool_names(model, vision_provider)
-
-                    for names in (main, role):
-                        self.assertLess(
-                            len(
-                                {"read_image", "analyze_image"}
-                                & set(names)
-                            ),
-                            2,
-                        )
-
-    def test_a_text_model_without_a_vision_provider_does_not(self) -> None:
-        """Nothing to route images to, so the tool would always fail."""
-        main, role = self.tool_names(TEXT_MODEL, None)
-
-        self.assertNotIn("analyze_image", main)
-        self.assertNotIn("analyze_image", role)
 
     def test_a_role_derives_from_its_own_model(self) -> None:
         """A text-only role under a vision main agent still gets the tool."""

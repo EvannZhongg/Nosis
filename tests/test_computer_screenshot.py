@@ -75,9 +75,8 @@ class ComputerScreenshotToolTest(unittest.TestCase):
         self.assertFalse(tool.available(self.context(None, vision=False)))
 
     def test_rejects_a_capture_outside_the_workspace(self) -> None:
-        outside = self.root.parent / "outside-screenshot.png"
+        outside = Path(self.enterContext(tempfile.TemporaryDirectory())) / "outside.png"
         outside.write_bytes(png_bytes(4, 4))
-        self.addCleanup(outside.unlink, missing_ok=True)
 
         with self.assertRaisesRegex(ValueError, "not readable"):
             ComputerScreenshotTool().execute(

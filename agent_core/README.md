@@ -68,11 +68,11 @@ Session 根目录下，每个 Workspace 使用绝对路径的 URL 编码作为 `
 
 Runtime 继续在 `workspace.json` 和 `session.json` 中保存元数据。Core 在相同的文件锁内将字段同步到配置目录下的 `directory.sqlite`，默认路径为 `~/.nosis/directory.sqlite`，与 `sessions/` 同级。数据库只有 `workspaces` 和 `sessions` 两张表。子会话通过 `parent_session_id` 关联父会话，随父会话移动和删除。独立使用的无分组 Journal 不创建数据库。
 
-目录使用 WAL，每个连接设置 `synchronous=NORMAL` 并开启外键。Schema 版本存储在 `PRAGMA user_version`，当前为 2。版本不匹配时从 JSON 和 Journal 修改时间重建派生数据，表结构、版本和记录在同一事务中提交。此设置只影响 SQLite，JSONL 仍在每次追加后执行 fsync。
+Schema 版本当前为 2。版本不匹配时从 JSON 和 Journal 修改时间重建派生数据，表结构、版本和记录在同一事务中提交。此设置只影响 SQLite，JSONL 仍在每次追加后执行 fsync。
 
 按 ID 定位主 Session、列举会话和筛选搜索候选集均查询 SQLite。列表仅显示已有 Journal 且有活动的主会话，搜索正文与执行恢复仍读取 JSONL。Workspace 按 `updated`、路径降序排列，组内按 `journal_mtime_ns`、Session ID 降序排列。首次活动初始化排序时间，此后只在 Turn 开始、结束（含失败、取消、中断）或恢复时刷新。Turn 内的普通事件不写 SQLite，标题、权限等元数据变更即时同步且保留排序时间。删除 Session 不刷新 Workspace 时间，空组不显示。
 
-按 ID 打开会话时，如果目录中缺少对应记录，Core 从磁盘定位该会话，用当前格式的 JSON 补入 Workspace、该 Session 及其子会话。没有对应文件的 ID 不会凭空生成记录。数据库缺失或缺表时，首次访问会从当前元数据重建完整目录。打开或查询时 SQLite 报告文件损坏或格式无效，Core 会在恢复锁内复查，确认损坏后先保存 `directory.sqlite.<随机标识>.corrupt` 备份再重建。锁冲突和读写权限错误不会触发替换。
+按 ID 打开会话时，如果目录中缺少对应记录，Core 从磁盘定位该会话，用当前格式的 JSON 补入 Workspace、该 Session 及其子会话。没有对应文件的 ID 不会凭空生成记录。数据库缺失或缺表时，首次访问会从当前元数据重建完整目录。打开或查询时 SQLite 报告文件损坏或格式无效，Core 会在恢复锁内复查，确认损坏后先保存备份再重建。锁冲突和读写权限错误不会触发替换。
 
 SQLite 事务和文件替换不能跨存储原子提交。若已有记录与文件内容不符，可停止 Nosis 并运行 [`scripts/rebuild_directory.py`](../scripts/README.md#rebuild_directorypy)。重建不改写 JSON 或 Journal，也不补齐旧格式字段。
 
@@ -128,7 +128,7 @@ Runtime 通过 `JsonlSessionStore.open_journal()` 持有当前 Session 的写入
 
 用户原文和历史单元直接复用 Journal 投影中的消息对象。压缩时，`ContextManager` 按完整单元确定 Journal 游标，用最后一条可见原消息定位主请求中的切分点。压缩使用当前 Agent 的模型，保留主请求的 system、工具定义和原始待归档消息前缀，在尾部追加压缩指令。近期单元和动态尾部不送入压缩，格式修复指令也追加在尾部。
 
-阈值从可用输入预算推导：预算为模型窗口减去 `output_reserve_tokens`，小窗口与超大窗口使用不同的默认比例，配置 `trigger_ratio` 时以配置为准。用户锚点先保留最近两整轮，再按 `user_anchor_token_budget` 向前扩展连续 Turn，判断时计入已选中的全部输入，压缩不会改变保留范围。压缩结果验证后写回 Session，压缩返回的 Tool Call 不执行；超过硬上限时明确失败。默认比例与上限定义在 `context_manager.py`，不在本文档重复列举。
+阈值从可用输入预算推导：预算为模型窗口减去 `output_reserve_tokens`，小窗口与超大窗口使用不同的默认比例，配置 `trigger_ratio` 时以配置为准。用户锚点先保留最近两整轮，再按 `user_anchor_token_budget` 向前扩展连续 Turn，判断时计入已选中的全部输入，压缩不会改变保留范围。压缩结果验证后写回 Session，压缩返回的 Tool Call 不执行；超过硬上限时明确失败。默认比例与上限定义在 `context_manager.py`。
 
 | 模块 | 职责 |
 | --- | --- |
@@ -156,6 +156,8 @@ Runtime 通过 `JsonlSessionStore.open_journal()` 持有当前 Session 的写入
 - 定时任务创建、修改、查询和删除
 
 `ask_user`、`update_plan`、`remember`、`job_control` 等 Tool 依赖注入的 Runtime 能力，不把应用决策复制到 Tool 内。图片生成与桌面自动化只面向主 Agent；`job_control` 只能查看和取消父 Session 的 Job，子 Agent 角色不可见；角色可见性由装配阶段选择。
+
+桌面 Tool 默认在动作后返回截图，可用 `screenshot: false` 跳过；Windows 支持裁剪可见窗口与窗口相对坐标，窗口动作将最近一次截图路径作为 `observation`，并使用 `hwnd:<十进制>` 指定窗口。
 
 `web_search` 从 `ToolExecutionContext.tool_settings` 获取 Runtime 注入的 provider 与密钥，Core 不读取配置文件或环境变量。Runtime 在 `~/.nosis/tool_config.json` 中选择 `duckduckgo`（`ddgs` 库，无需密钥）、`exa`、`deepseek` 或 `keenable`，详见 [Runtime 配置](../agent_runtime/README.md#配置与默认资源)。
 
@@ -203,7 +205,7 @@ Shell 通过 `ExecutionRouter` 根据 `ExecutionScope` 和当前 `ExecutionAutho
 
 平台授权行为由 Rust 集成测试启动 helper 并检查真实子进程的文件访问结果；Python 测试覆盖策略装配、结果解析、helper 监督、进程树回收与 Windows 沙箱初始化期间的取消。
 
-helper 协议版本为 2；Python 执行器只接受具备取消监视器的配套 helper，旧版本在发送命令前被拒绝，须一并重新构建或安装。
+helper 协议版本为 2：helper 先输出一行 JSON `protocol_version` 问候，再接收一条以换行结束的 JSON 请求，最后返回一条携带相同版本号的 JSON 结果。Python 在发送命令前校验问候；helper 在解析执行字段或初始化沙箱前校验请求版本。请求之后 stdin 是控制通道：字节 `0` 或 EOF 取消命令，字节 `1` 表示超时并保留已捕获输出，需保持打开直到执行结束。修改契约时同步更新并递增 `agent_core/execution/process.py` 的 `HELPER_PROTOCOL_VERSION`、`nosis-sandbox/src/main.rs` 的 `PROTOCOL_VERSION` 与 `tests/smoke_wheel.py` 中的请求；Python 执行器只接受配套 helper，须一并重新构建或安装。
 
 ## Provider 与模型协议
 

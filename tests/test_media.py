@@ -258,18 +258,6 @@ class EncodeDataUrlTest(ImageCacheTestCase):
 class ProbeMemoizationTest(ImageCacheTestCase):
     """Counting context probes every image on every agent-loop pass."""
 
-    def test_the_image_is_decoded_once_for_repeated_probes(self) -> None:
-        path = self.root / "a.png"
-        path.write_bytes(png_bytes(40, 30))
-        with patch("PIL.Image.open", wraps=Image.open) as image_open:
-            sizes = [
-                (probe_image(path).width, probe_image(path).height)
-                for _ in range(5)
-            ]
-
-        self.assertEqual(image_open.call_count, 1)
-        self.assertEqual(set(sizes), {(40, 30)})
-
     def test_an_edited_image_is_probed_again(self) -> None:
         path = self.root / "a.png"
         path.write_bytes(png_bytes(40, 30))

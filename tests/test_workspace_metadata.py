@@ -155,6 +155,7 @@ class WorkspaceMetadataTest(unittest.TestCase):
         result = subprocess.run(
             [sys.executable, str(SCRIPT), "--sessions-dir", str(self.store.directory)],
             capture_output=True, text=True, check=True,
+            timeout=30,
         )
         self.assertIn("Updated metadata for 1 Workspace(s).", result.stdout)
         self.assertEqual(
@@ -165,6 +166,7 @@ class WorkspaceMetadataTest(unittest.TestCase):
         subprocess.run(
             [sys.executable, str(SCRIPT), "--sessions-dir", str(self.store.directory)],
             capture_output=True, text=True, check=True,
+            timeout=30,
         )
         self.assertEqual((path.read_bytes(), path.stat().st_mtime_ns), before)
 
@@ -211,6 +213,7 @@ class WorkspaceMetadataTest(unittest.TestCase):
         subprocess.run(
             [sys.executable, str(SCRIPT), "--sessions-dir", str(self.store.directory)],
             capture_output=True, text=True, check=True,
+            timeout=30,
         )
         metadata = self.read_metadata()
         self.assertEqual(metadata["path"], str(self.workspace))
@@ -232,14 +235,14 @@ class WorkspaceMetadataTest(unittest.TestCase):
         artifact.write_text("invalid journal", encoding="utf-8")
         before = {path: (path.read_bytes(), path.stat().st_mtime_ns) for path in self.store.directory.rglob("*.jsonl")}
 
-        result = subprocess.run([sys.executable, str(SCRIPT), "--sessions-dir", str(self.store.directory)], capture_output=True, text=True, check=True)
+        result = subprocess.run([sys.executable, str(SCRIPT), "--sessions-dir", str(self.store.directory)], capture_output=True, text=True, check=True, timeout=30)
         self.assertIn("Updated metadata for 1 Workspace(s).", result.stdout)
         self.assertEqual(self.read_metadata()["created"], "2026-10-01T00:00:00Z")
         self.assertEqual(self.read_metadata()["updated"], "2026-10-04T00:00:00Z")
         for path, original in before.items():
             self.assertEqual((path.read_bytes(), path.stat().st_mtime_ns), original)
         original = self.metadata_path.read_bytes(), self.metadata_path.stat().st_mtime_ns
-        result = subprocess.run([sys.executable, str(SCRIPT), "--sessions-dir", str(self.store.directory)], capture_output=True, text=True, check=True)
+        result = subprocess.run([sys.executable, str(SCRIPT), "--sessions-dir", str(self.store.directory)], capture_output=True, text=True, check=True, timeout=30)
         self.assertIn("Updated metadata for 0 Workspace(s).", result.stdout)
         self.assertEqual((self.metadata_path.read_bytes(), self.metadata_path.stat().st_mtime_ns), original)
         self.advance()

@@ -40,7 +40,7 @@ dev = ["pytest>=8", "pytest-xdist>=3", "pip>=24", "setuptools>=70.1", "wheel>=0.
 pythonpath = ["."]
 testpaths = ["tests"]
 norecursedirs = ["nosis-plugin-testkit"]
-addopts = "-n 4 --dist loadscope"
+addopts = "-n 4 --dist loadgroup --durations=10"
 
 [project.scripts]
 nosis = "interfaces.launch:main"

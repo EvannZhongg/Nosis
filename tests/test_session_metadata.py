@@ -193,6 +193,7 @@ class SessionMetadataTest(unittest.TestCase):
             result = subprocess.run(
                 [sys.executable, str(SCRIPT), "--sessions-dir", str(self.store.directory)],
                 capture_output=True, text=True, check=True,
+                timeout=30,
             )
             self.assertIn(f"Updated metadata for {changed} Session(s).", result.stdout)
         self.assertEqual(journal.read_bytes(), before)
@@ -238,6 +239,7 @@ class SessionMetadataTest(unittest.TestCase):
             result = subprocess.run(
                 [sys.executable, str(SCRIPT), "--sessions-dir", str(self.store.directory)],
                 capture_output=True, text=True, check=True,
+                timeout=30,
             )
             self.assertIn(f"Updated metadata for {changed} Session(s).", result.stdout)
         self.assertEqual(journal.read_bytes(), before)
@@ -277,6 +279,7 @@ class SessionMetadataTest(unittest.TestCase):
         result = subprocess.run(
             [sys.executable, str(SCRIPT), "--sessions-dir", str(self.store.directory)],
             capture_output=True, text=True, check=True,
+            timeout=30,
         )
         self.assertIn("Updated metadata for 1 Workspace(s).", result.stdout)
         self.assertIn("Updated metadata for 2 Session(s).", result.stdout)
@@ -298,6 +301,7 @@ class SessionMetadataTest(unittest.TestCase):
         result = subprocess.run(
             [sys.executable, str(SCRIPT), "--sessions-dir", str(self.store.directory)],
             capture_output=True, text=True, check=True,
+            timeout=30,
         )
         self.assertIn("Updated metadata for 0 Workspace(s).", result.stdout)
         self.assertIn("Updated metadata for 0 Session(s).", result.stdout)

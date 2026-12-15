@@ -273,6 +273,9 @@ class BridgeIntegrationTest(unittest.TestCase):
         self.config = self.home / ".nosis"
         self.plugin = self.config / "plugins" / "repo-review-kit"
         shutil.copytree(ROOT, self.plugin, ignore=shutil.ignore_patterns(".git", ".venv", "__pycache__"))
+        browser = self.config / "plugins" / "playwright"
+        browser.mkdir()
+        self.json_file(browser / "plugin.json", {"name": "playwright", "enabled": False})
         servers = self.plugin / "mcp" / "servers.json"
         document = json.loads(servers.read_text(encoding="utf-8"))
         document["analyzer"]["command"] = sys.executable
@@ -287,9 +290,10 @@ class BridgeIntegrationTest(unittest.TestCase):
         # command token needs read access to the installed Plugin code.
         user = "*" + subprocess.run(
             ["whoami", "/user", "/fo", "csv", "/nh"], capture_output=True, check=True,
+            timeout=30,
         ).stdout.split(b",")[-1].strip(b'"\r\n ').decode("ascii")
-        subprocess.run(["icacls", str(self.plugin), "/grant", f"{user}:(OI)(CI)RX"], capture_output=True, check=True)
-        subprocess.run(["icacls", str(self.workspace), "/grant", f"{user}:(OI)(CI)F"], capture_output=True, check=True)
+        subprocess.run(["icacls", str(self.plugin), "/grant", f"{user}:(OI)(CI)RX"], capture_output=True, check=True, timeout=30)
+        subprocess.run(["icacls", str(self.workspace), "/grant", f"{user}:(OI)(CI)F"], capture_output=True, check=True, timeout=30)
         self.http = ThreadingHTTPServer(("127.0.0.1", 0), LocalProvider)
         self.http.requests = []
         self.http.scripts = {

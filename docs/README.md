@@ -8,7 +8,7 @@ Index of Nosis documentation. Install and quick-start instructions live in the
 | Document | Scope |
 | --- | --- |
 | [`docs/bridge-protocol`](bridge-protocol.md) | Stdio transport, commands, events, runtime phases, transcript checkpoints, and error rules for third-party clients |
-| [`docs/bridge-api-design`](bridge-api-design.md) | Which messages are public or internal, who owns them, and the versioning decisions |
+| [`docs/bridge-api-design`](bridge-api-design.md) | Which messages are public or internal, who owns them, major version history, and the stability decisions |
 | [`docs/plugin-hooks`](plugin-hooks.md) | Command hook declarations, checkpoints, invocation payloads, and decisions |
 | [`docs/plugin-interop`](plugin-interop.md) | Assembly, static validation, error isolation, and re-assembly of plugin components |
 

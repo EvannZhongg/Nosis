@@ -261,10 +261,20 @@ export function Composer({ runtime }: { runtime: SessionRuntime }) {
 function ModelSelector({ runtime }: { runtime: SessionRuntime }) {
   const [open, setOpen] = useState(false);
   const [expanded, setExpanded] = useState<string>();
+  const [profilePosition, setProfilePosition] = useState({ top: 0, maxHeight: 340 });
+  const menu = useRef<HTMLDivElement>(null);
   const trigger = useRef<HTMLButtonElement>(null);
   const disabled = !runtime.workspaceSelected || runtime.controlsDisabled || runtime.sessionRunning || runtime.modelSaving;
   const [currentProvider, alias] = runtime.displayedModel.split("/");
   const current = runtime.providers.find(({ id }) => id === currentProvider)?.models[alias];
+  const provider = runtime.providers.find(({ id }) => id === expanded);
+  const alignProfiles = (button: HTMLButtonElement) => {
+    const bounds = button.getBoundingClientRect();
+    setProfilePosition({
+      top: bounds.top - menu.current!.getBoundingClientRect().top - 6,
+      maxHeight: Math.min(340, window.innerHeight / 2, window.innerHeight - bounds.top - 8),
+    });
+  };
   const close = () => {
     setOpen(false);
     trigger.current?.focus();
@@ -277,22 +287,28 @@ function ModelSelector({ runtime }: { runtime: SessionRuntime }) {
       <span>{runtime.displayedModel || "选择模型"}</span>
       {runtime.modelSaving ? <LoaderCircle size={12} className="spin" aria-label="正在切换模型" /> : <ChevronDown size={12} />}
     </button>
-    {open && <div className="model-menu" role="group" aria-label="模型服务商">
-      {runtime.providers.map(({ id, models }) => <div key={id}>
-        <button type="button" aria-expanded={expanded === id} onClick={() => setExpanded(expanded === id ? undefined : id)}>
-          <ChevronDown size={13} /><strong>{id}</strong>
-          {id === currentProvider && <Check size={14} />}<small>{Object.keys(models).length}</small>
-        </button>
-        {expanded === id && Object.entries(models).map(([name, entry]) => {
-          const ref = `${id}/${name}`;
+    {open && <div className="model-menu" ref={menu} role="group" aria-label="模型服务商">
+      <div className="model-provider-list" onScroll={(event) => {
+        const selected = event.currentTarget.querySelector<HTMLButtonElement>('[aria-expanded="true"]');
+        if (selected) alignProfiles(selected);
+      }}>
+        {runtime.providers.map(({ id, models }) => <button key={id} type="button" aria-expanded={expanded === id}
+          onClick={(event) => { alignProfiles(event.currentTarget); setExpanded(id); }}>
+          <span>{id}</span>
+          {id === currentProvider && <Check size={12} />}<small>{Object.keys(models).length}</small><ChevronDown size={12} />
+        </button>)}
+      </div>
+      {provider && <div className="model-profile-list" role="group" aria-label={`${provider.id} 模型`} style={profilePosition}>
+        {Object.keys(provider.models).map((name) => {
+          const ref = `${provider.id}/${name}`;
           const selected = ref === runtime.displayedModel;
           return <button key={name} type="button" className="model-option" aria-pressed={selected} disabled={disabled}
             onClick={() => { close(); if (!selected) runtime.changeModel(ref); }}>
-            <span>{name}{name !== entry.model && <small>{entry.model}</small>}</span>
+            <span>{name}</span>
             {selected && <Check size={14} />}
           </button>;
         })}
-      </div>)}
+      </div>}
     </div>}
   </div>;
 }

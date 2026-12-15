@@ -45,6 +45,7 @@ class FileToolBoundaryTest(unittest.TestCase):
                 subprocess.run(
                     ["cmd", "/c", "mklink", "/J", str(link), str(outside)],
                     check=True, capture_output=True,
+                    timeout=30,
                 )
             else:
                 link.symlink_to(outside, target_is_directory=True)

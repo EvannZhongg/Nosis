@@ -53,6 +53,7 @@ def run_migration(root: Path, *, check: bool = True) -> subprocess.CompletedProc
     return subprocess.run(
         [sys.executable, str(SCRIPT), "--sessions-dir", str(root)],
         capture_output=True, text=True, check=check,
+        timeout=30,
     )
 
 
