@@ -164,7 +164,7 @@ class ExternalBridgeClientTest(unittest.TestCase):
     def open(self, peer, session_id=None):
         peer.send({"type": "open_session", "workspace": str(self.external), "session_id": session_id})
         ready = peer.until("session_ready")
-        self.assertEqual(ready["protocol_version"], 11)
+        self.assertEqual(ready["protocol_version"], 12)
         self.assertEqual(peer.until("runtime_state")["phase"], "inactive")
         return ready
 
@@ -309,10 +309,11 @@ print(json.dumps({'helper': str(_sandbox_executable()), 'exit_code': result.exit
         config = self.home / ".nosis"
         provider_path = config / "provider_config.json"
         provider = json.loads(provider_path.read_text(encoding="utf-8"))
-        provider["main_agent"] = {"provider": "fixture", "vision_provider": ""}
+        provider["main_agent"] = {"model": "fixture/default", "vision_model": ""}
         provider["providers"] = {"fixture": {
-            "model": "gpt-4o", "url": f"http://127.0.0.1:{server.server_port}/v1",
-            "key": "fixture-key", "api": "responses", "max_context_tokens": 128000,
+            "models": {"default": {"model": "gpt-4o", "api": "responses", "max_context_tokens": 128000}},
+            "url": f"http://127.0.0.1:{server.server_port}/v1",
+            "key": "fixture-key",
         }}
         provider_path.write_text(json.dumps(provider), encoding="utf-8")
         agent_path = config / "agent_config.json"
@@ -399,9 +400,10 @@ print(json.dumps({'helper': str(_sandbox_executable()), 'exit_code': result.exit
             (self.external / name).mkdir(exist_ok=True)
         config = self.home / ".nosis"
         (config / "provider_config.json").write_text(json.dumps({
-            "main_agent": {"provider": "fixture"}, "subagent": {"provider": "fixture"},
-            "fast_model": {"provider": "fixture"}, "providers": {"fixture": {
-                "model": "gpt-5", "api": "chat_completions", "key": "fixture-key",
+            "main_agent": {"model": "fixture/default"}, "subagent": {"model": "fixture/default"},
+            "fast_model": {"model": "fixture/default"}, "providers": {"fixture": {
+                "models": {"default": {"model": "gpt-5", "api": "chat_completions"}},
+                "key": "fixture-key",
                 "url": f"http://127.0.0.1:{http.server_port}/v1",
             }},
         }), encoding="utf-8")

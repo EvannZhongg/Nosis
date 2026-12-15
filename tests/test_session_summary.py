@@ -24,9 +24,9 @@ class SessionSummaryTest(BridgeTestCase):
             "memory": {"enabled": False}, "mcp": {"enabled": False},
             "generate_session_summary": enabled,
         }, provider_config={
-            "main_agent": {"provider": "main"},
-            "fast_model": {"provider": "fast" if fast else ""},
-            "providers": {"main": {"model": "openai/main"}, "fast": {"model": "openai/fast"}},
+            "main_agent": {"model": "main/default"},
+            "fast_model": {"model": "fast/default" if fast else ""},
+            "providers": {"main": {"models": {"default": {"model": "openai/main"}}}, "fast": {"models": {"default": {"model": "openai/fast"}}}},
         }))
         self.enterContext(patch.object(
             ExecutionPlaneManager, "_provider_for",

@@ -8,7 +8,7 @@ export type Session = {
   items: SessionItem[];
   workspace?: string | null;
   permission_preset: PermissionPreset;
-  provider?: string | null;
+  model_ref?: string | null;
   context_window?: ContextWindow | null;
   cache_usage?: CacheUsage | null;
   event_sequence?: number;
@@ -62,8 +62,8 @@ export type ScheduleSummary = {
   latest_run: ScheduleRunSummary | null;
   active_run: ScheduleRunSummary | null;
 };
-export type ModelOption = { id: string; model: string };
-export type ModelOptions = { default: string; models: ModelOption[] };
+export type ModelOption = { id: string; models: Record<string, { model: string }> };
+export type ModelOptions = { default: string; providers: ModelOption[] };
 export type MemoryDocument = {
   preferences: string[];
   facts: string[];
@@ -133,11 +133,11 @@ export async function forkSession(sessionId: string, anchorId: string): Promise<
 
 export async function releaseActiveSession(
   sessionId: string,
-  provider?: string,
+  model_ref?: string,
   attachmentId?: string,
 ): Promise<void> {
   const query = new URLSearchParams();
-  if (provider) query.set("provider", provider);
+  if (model_ref) query.set("model_ref", model_ref);
   if (attachmentId) query.set("attachment_id", attachmentId);
   const suffix = query.size ? `?${query}` : "";
   const response = await fetch(`/api/active-sessions/${encodeURIComponent(sessionId)}${suffix}`, {

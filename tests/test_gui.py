@@ -73,7 +73,7 @@ class FakeBridge:
         self._stream = EventStream()
         self.state = bridge_protocol.runtime_state_message(
             cache_usage=None,
-            phase="inactive", approval=None, question=None, provider=None,
+            phase="inactive", approval=None, question=None, model_ref=None,
             permission_preset="ask_for_approval", context_window=None, jobs=[],
         )
         self.items = []
@@ -81,7 +81,7 @@ class FakeBridge:
     def send(self, message: dict) -> None:
         self.sent.append(message)
         if message["type"] == "open_session":
-            self.state.update(provider=message.get("provider"), workspace=message["workspace"])
+            self.state.update(model_ref=message.get("model_ref"), workspace=message["workspace"])
         elif message["type"] == "user_turn":
             self.state.update(phase="starting", turn_id=message["turn_id"])
             self.items.append({"role": "user", "content": message["text"]})
@@ -106,8 +106,8 @@ class FakeBridge:
                 message = dict(self.state)
             elif kind == "permission_changed":
                 self.state["permission_preset"] = message["preset"]
-            elif kind == "provider_changed":
-                self.state["provider"] = message["provider"]
+            elif kind == "model_changed":
+                self.state["model_ref"] = message["model_ref"]
             elif kind == "workspace_changed":
                 self.state["workspace"] = message["workspace"]
             elif kind == "plan_updated":
@@ -176,7 +176,7 @@ class ActiveSessionTest(unittest.IsolatedAsyncioTestCase):
             plan = {"plan_id": "retained-plan", "goal": "Continue", "revision": 1, "steps": []}
             channel.emit({"type": "session_ready", "session_id": "forked"})
             channel.emit(bridge_protocol.runtime_state_message(
-                phase="idle", provider="first", workspace=str(root),
+                phase="idle", model_ref="first/default", workspace=str(root),
                 permission_preset="full_access", approval=None, question=None,
                 context_window=None, cache_usage=None, jobs=[], plan=plan,
             ))
@@ -237,18 +237,18 @@ class ActiveSessionTest(unittest.IsolatedAsyncioTestCase):
         self.assertTrue(runtime.running)
         self.assertEqual(runtime.state["phase"], "inactive")
         bridge.emit(bridge_protocol.runtime_state_message(
-            phase="starting", provider="first", permission_preset="full_access",
+            phase="starting", model_ref="first/default", permission_preset="full_access",
             approval=None, question=None, context_window=None, cache_usage=None, jobs=[],
         ))
         await _wait_for_async(lambda: runtime.event_sequence == 1)
         self.assertTrue(runtime.running)
         bridge.emit(bridge_protocol.runtime_state_message(
-            phase="idle", provider="first", permission_preset="full_access",
+            phase="idle", model_ref="first/default", permission_preset="full_access",
             approval=None, question=None, context_window=None, cache_usage=None, jobs=[],
         ))
         await _wait_for_async(lambda: runtime.event_sequence == 2)
         self.assertTrue(runtime.running)
-        bridge.emit({"type": "runtime_refreshed", "provider": "first", "model": "test/model"})
+        bridge.emit({"type": "runtime_refreshed", "model_ref": "first/default", "model": "test/model"})
         await _wait_for_async(lambda: runtime.event_sequence == 3)
         self.assertFalse(runtime.running)
 
@@ -261,7 +261,7 @@ class ActiveSessionTest(unittest.IsolatedAsyncioTestCase):
             **bridge_protocol.runtime_state_message(
                 cache_usage=None,
                 phase="running", turn_id="t2", approval=None, question=None,
-                provider="first", permission_preset="full_access", context_window=None, jobs=[],
+                model_ref="first/default", permission_preset="full_access", context_window=None, jobs=[],
             ),
             "event_sequence": 75, "resume_after": 74,
             "transcript": {"items": items, "event_sequence": 63},
@@ -324,7 +324,7 @@ class ActiveSessionTest(unittest.IsolatedAsyncioTestCase):
             turn_id="t1",
             approval=approval,
             question=None,
-            provider="first",
+            model_ref="first/default",
             permission_preset="full_access",
             context_window={"input_tokens": 1},
             jobs=[{"job_id": "j1", "kind": "shell", "status": "running"}],
@@ -349,7 +349,7 @@ class ActiveSessionTest(unittest.IsolatedAsyncioTestCase):
             turn_id="t1",
             approval=None,
             question=None,
-            provider="first",
+            model_ref="first/default",
             permission_preset="ask_for_approval",
             context_window=None,
             jobs=[],
@@ -407,7 +407,7 @@ class RuntimeSnapshotTest(unittest.IsolatedAsyncioTestCase):
                 turn_id="t1",
                 approval=None,
                 question=None,
-                provider="first",
+                model_ref="first/default",
                 permission_preset="ask_for_approval",
                 context_window=None,
                 jobs=[],
@@ -421,7 +421,7 @@ class RuntimeSnapshotTest(unittest.IsolatedAsyncioTestCase):
                 turn_id=None,
                 approval=None,
                 question=None,
-                provider="first",
+                model_ref="first/default",
                 permission_preset="ask_for_approval",
                 context_window=None,
                 jobs=[],
@@ -668,28 +668,28 @@ class GuiTest(unittest.TestCase):
     def test_reopening_with_different_preferences_attaches_to_existing_bridge(self) -> None:
         bridge = FakeBridge(replies={
             "open_session": [{"type": "session_ready", "session_id": "shared"}],
-            "provider_set": [{"type": "provider_changed", "provider": "second", "model": "openai/second"}],
+            "model_set": [{"type": "model_changed", "model_ref": "second/default", "model": "openai/second"}],
         })
         with self.client(bridge) as client:
             with client.websocket_connect("/api/session") as first:
                 first.send_json({
                     "type": "open_session", "session_id": "shared",
-                    "attachment_id": "page", "provider": "first",
+                    "attachment_id": "page", "model_ref": "first/default",
                 })
                 self.assertEqual(first.receive_json()["type"], "session_ready")
             with client.websocket_connect("/api/session") as second:
                 second.send_json({
                     "type": "open_session", "session_id": "shared",
-                    "attachment_id": "page", "provider": "second",
+                    "attachment_id": "page", "model_ref": "second/default",
                 })
                 self.assertTrue(second.receive_json()["replayed"])
                 snapshot = second.receive_json()
                 self.assertEqual(snapshot["type"], "runtime_state")
-                self.assertEqual(snapshot["provider"], "first")
+                self.assertEqual(snapshot["model_ref"], "first/default")
                 self.assertFalse(bridge.closed)
                 self.assertEqual([message["type"] for message in bridge.sent], ["open_session"])
-                second.send_json({"type": "provider_set", "provider": "second"})
-                self.assertEqual(second.receive_json()["type"], "provider_changed")
+                second.send_json({"type": "model_set", "model_ref": "second/default"})
+                self.assertEqual(second.receive_json()["type"], "model_changed")
 
     def test_new_bridge_ignores_the_previous_process_cursor(self) -> None:
         bridge = FakeBridge(replies={"open_session": [{"type": "session_ready", "session_id": "s1"}]})
@@ -713,12 +713,12 @@ class GuiTest(unittest.TestCase):
         self.config = self.root / "config"
         self.config.mkdir()
         (self.config / "provider_config.json").write_text(json.dumps({
-            "main_agent": {"provider": "first", "vision_provider": ""},
-            "subagent": {"provider": "", "vision_provider": ""},
+            "main_agent": {"model": "first/default", "vision_model": ""},
+            "subagent": {"model": "", "vision_model": ""},
             "subagent_roles": {},
             "providers": {
-                "first": {"model": "openai/first"},
-                "second": {"model": "openai/second"},
+                "first": {"models": {"default": {"model": "openai/first"}}},
+                "second": {"models": {"default": {"model": "openai/second"}}},
             },
         }), encoding="utf-8")
         (self.config / "agent_config.json").write_text(json.dumps({
@@ -777,7 +777,7 @@ class GuiTest(unittest.TestCase):
                         "type": "open_session",
                         "session_id": "resumed",
                         "attachment_id": "page-1",
-                        "provider": "second",
+                        "model_ref": "second/default",
                         "workspace": "/",
                     }
                 )
@@ -793,14 +793,14 @@ class GuiTest(unittest.TestCase):
         opening = bridge.sent[0]
         self.assertEqual(opening["type"], "open_session")
         self.assertEqual(opening["session_id"], "resumed")
-        self.assertEqual(opening["provider"], "second")
+        self.assertEqual(opening["model_ref"], "second/default")
         self.assertEqual(bridge.sent[1]["text"], "hi")
 
     def test_rejects_unconfigured_provider_before_spawning(self) -> None:
         bridge = FakeBridge()
         with self.client(bridge) as client:
             with client.websocket_connect("/api/session") as socket:
-                socket.send_json({"type": "open_session", "provider": "unknown", "attachment_id": "page-1"})
+                socket.send_json({"type": "open_session", "model_ref": "unknown/default", "attachment_id": "page-1"})
                 message = socket.receive_json()
 
         self.assertEqual(message["type"], "fatal")
@@ -1107,14 +1107,14 @@ class GuiTest(unittest.TestCase):
                         "type": "open_session",
                         "session_id": "s1",
                         "attachment_id": "page-1",
-                        "provider": "second",
+                        "model_ref": "second/default",
                     }
                 )
                 self.assertEqual(socket.receive_json()["type"], "session_ready")
 
             response = client.delete(
                 "/api/active-sessions/s1",
-                params={"provider": "first", "attachment_id": "page-1"},
+                params={"model_ref": "first/default", "attachment_id": "page-1"},
             )
 
             self.assertEqual(response.json(), {"released": False})
@@ -1149,7 +1149,7 @@ class GuiTest(unittest.TestCase):
                     response = client.delete(
                         "/api/active-sessions/s1",
                         params={
-                            "provider": "first",
+                            "model_ref": "first/default",
                             "attachment_id": "page-1",
                         },
                     )
@@ -1232,7 +1232,7 @@ class GuiTest(unittest.TestCase):
                         "turn_id": None,
                         "approval": None,
                         "question": None,
-                        "provider": "first",
+                        "model_ref": "first/default",
                         "permission_preset": "ask_for_approval",
                         "context_window": None,
                         "jobs": [],
@@ -1274,10 +1274,10 @@ class GuiTest(unittest.TestCase):
                 "open_session": [
                     {"type": "session_ready", "session_id": "empty"},
                 ],
-                "provider_set": [
+                "model_set": [
                     {
-                        "type": "provider_changed",
-                        "provider": "second",
+                        "type": "model_changed",
+                        "model_ref": "second/default",
                         "model": "openai/second",
                     }
                 ],
@@ -1288,7 +1288,7 @@ class GuiTest(unittest.TestCase):
                     }
                 ],
                 "runtime_refresh": [
-                    {"type": "runtime_refreshed", "provider": "second", "model": "openai/second"}
+                    {"type": "runtime_refreshed", "model_ref": "second/default", "model": "openai/second"}
                 ],
             }
         )
@@ -1302,10 +1302,10 @@ class GuiTest(unittest.TestCase):
                     }
                 )
                 self.assertEqual(socket.receive_json()["type"], "session_ready")
-                socket.send_json({"type": "provider_set", "provider": "second"})
+                socket.send_json({"type": "model_set", "model_ref": "second/default"})
                 self.assertEqual(
                     socket.receive_json()["type"],
-                    "provider_changed",
+                    "model_changed",
                 )
                 socket.send_json(
                     {"type": "workspace_set", "workspace": str(self.root)}
@@ -1319,7 +1319,7 @@ class GuiTest(unittest.TestCase):
 
         self.assertEqual(
             [message["type"] for message in bridge.sent],
-            ["open_session", "provider_set", "workspace_set", "runtime_refresh"],
+            ["open_session", "model_set", "workspace_set", "runtime_refresh"],
         )
 
     def test_creates_a_persistent_scratch_workspace_for_a_session(self) -> None:
@@ -1740,7 +1740,7 @@ class GuiTest(unittest.TestCase):
                     "type": "open_session",
                     "session_id": "shared",
                     "attachment_id": "page-1",
-                    "provider": "first",
+                    "model_ref": "first/default",
                 })
                 self.assertEqual(first.receive_json()["type"], "session_ready")
 
@@ -1749,13 +1749,13 @@ class GuiTest(unittest.TestCase):
                         "type": "open_session",
                         "session_id": "shared",
                         "attachment_id": "page-2",
-                        "provider": "second",
+                        "model_ref": "second/default",
                     })
                     self.assertEqual(second.receive_json()["type"], "attachment_replaced")
 
                 self.assertFalse(bridge.closed)
                 self.assertEqual(len(bridge.sent), 1)
-                self.assertEqual(client.get("/api/active-sessions").json()[0]["provider"], "first")
+                self.assertEqual(client.get("/api/active-sessions").json()[0]["model_ref"], "first/default")
                 first.send_json({"type": "permission_set", "preset": "full_access"})
                 self.assertEqual(first.receive_json()["type"], "permission_changed")
 
@@ -1912,7 +1912,7 @@ class GuiTest(unittest.TestCase):
         snapshot = bridge_protocol.runtime_state_message(
             cache_usage=None,
             phase="inactive", turn_id=None, approval=None, question=None,
-            provider="first", permission_preset="ask_for_approval",
+            model_ref="first/default", permission_preset="ask_for_approval",
             context_window=None, jobs=[],
         )
         bridge = FakeBridge(replies={"open_session": [snapshot]})
@@ -2093,7 +2093,7 @@ class GuiTest(unittest.TestCase):
                         "type": "open_session",
                         "session_id": "missing",
                         "attachment_id": "page-1",
-                        "provider": "second",
+                        "model_ref": "second/default",
                         "attach_only": True,
                     }
                 )
@@ -2155,10 +2155,10 @@ class GuiTest(unittest.TestCase):
             self.assertEqual(
                 client.get("/api/models").json(),
                 {
-                    "default": "first",
-                    "models": [
-                        {"id": "first", "model": "openai/first"},
-                        {"id": "second", "model": "openai/second"},
+                    "default": "first/default",
+                    "providers": [
+                        {"id": "first", "models": {"default": {"model": "openai/first"}}},
+                        {"id": "second", "models": {"default": {"model": "openai/second"}}},
                     ],
                 },
             )
@@ -2166,14 +2166,14 @@ class GuiTest(unittest.TestCase):
     def test_models_are_read_from_current_configuration(self) -> None:
         with self.client() as client:
             document = json.loads((self.config / "provider_config.json").read_text())
-            document["main_agent"]["provider"] = "second"
-            document["providers"]["third"] = {"model": "openai/third"}
+            document["main_agent"]["model"] = "second/default"
+            document["providers"]["third"] = {"models": {"default": {"model": "openai/third"}}}
             (self.config / "provider_config.json").write_text(json.dumps(document), encoding="utf-8")
 
             response = client.get("/api/models").json()
 
-        self.assertEqual(response["default"], "second")
-        self.assertIn({"id": "third", "model": "openai/third"}, response["models"])
+        self.assertEqual(response["default"], "second/default")
+        self.assertIn({"id": "third", "models": {"default": {"model": "openai/third"}}}, response["providers"])
 
     def test_agent_settings_api_saves_default_permissions(self) -> None:
         with self.client() as client:
@@ -2193,17 +2193,16 @@ class GuiTest(unittest.TestCase):
         with self.client() as client:
             before = client.get("/api/settings").json()
             response = client.put("/api/settings/providers/third", json={
+                "models": {"default": {"model": "openai/third", "max_context_tokens": 2000}},
                 "expected_revision": before["revision"],
-                "model": "openai/third",
                 "url": "https://example.test/v1",
-                "max_context_tokens": 2000,
                 "api_key": {"action": "set", "value": "secret"},
-                "set_default": True,
+                "default_model": "default",
             })
 
         self.assertEqual(response.status_code, 200)
         body = response.json()
-        self.assertEqual(body["default_provider"], "third")
+        self.assertEqual(body["default_model"], "third/default")
         self.assertNotIn("secret", json.dumps(body))
         self.assertIn("NOSIS_THIRD_API_KEY=secret", (self.config / ".env").read_text())
 

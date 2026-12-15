@@ -97,11 +97,11 @@ class PluginInteropTest(BridgeTestCase):
             "main_agent": {"tools": {"subagent": True}},
             "mcp": {"enabled": mcp_enabled},
         }, provider_config={
-            "main_agent": {"provider": "main"}, "subagent": {"provider": "child"},
-            "subagent_roles": {"review-kit:reviewer": {"provider": "child"}},
+            "main_agent": {"model": "main/default"}, "subagent": {"model": "child/default"},
+            "subagent_roles": {"review-kit:reviewer": {"model": "child/default"}},
             "providers": {
-                "main": {"model": "main", "max_context_tokens": 1000},
-                "child": {"model": "child", "max_context_tokens": 1000},
+                "main": {"models": {"default": {"model": "main", "max_context_tokens": 1000}}},
+                "child": {"models": {"default": {"model": "child", "max_context_tokens": 1000}}},
             },
         }))
         return bridge, stdout

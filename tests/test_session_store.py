@@ -383,7 +383,7 @@ class JsonlSessionStoreTest(unittest.TestCase):
             session.add_item("assistant", "second answer")
             session.finish_turn("completed")
             persist(store, workspace, session)
-            store.set_provider("source", "provider-1", workspace)
+            store.set_model_ref("source", "provider-1", workspace)
             store.set_permission_preset(
                 "source",
                 PermissionPreset.FULL_ACCESS,
@@ -448,7 +448,7 @@ class JsonlSessionStoreTest(unittest.TestCase):
             )
             self.assertNotIn("turn-2", forked.turns)
             self.assertEqual(store.workspace_for("forked"), str(workspace.resolve()))
-            self.assertEqual(store.provider_for("forked"), "provider-1")
+            self.assertEqual(store.model_ref_for("forked"), "provider-1")
             self.assertEqual(
                 store.load("forked").permission_preset,
                 PermissionPreset.FULL_ACCESS,
@@ -800,10 +800,10 @@ class JsonlSessionStoreTest(unittest.TestCase):
             workspace.mkdir()
             store = JsonlSessionStore(Path(directory) / "sessions")
 
-            store.set_provider("session-1", "second", workspace)
+            store.set_model_ref("session-1", "second", workspace)
 
             reopened = JsonlSessionStore(store.directory)
-            self.assertEqual(reopened.provider_for("session-1"), "second")
+            self.assertEqual(reopened.model_ref_for("session-1"), "second")
             self.assertEqual(reopened.list_sessions(), [])
 
     def test_permission_metadata_can_exist_before_the_first_journal_event(self) -> None:

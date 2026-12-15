@@ -108,6 +108,8 @@ React 应用提供可折叠的 Session 列表、对话区和 Workspace 文件树
 
 ## 设置与运行状态
 
+输入栏的模型菜单先列出服务商，展开后可选模型配置。Settings → Providers 中的 Add model 在当前服务商下添加配置，共用 Base URL 和 API key。Profile ID 用于会话和路由，Model 填服务端模型 ID。
+
 Settings 页面覆盖 Provider、默认路由、Agent Tool、上下文、Memory、Skill、Plugin、MCP 和 Schedule。API key 只写入 `~/.nosis/.env`，服务端返回的设置快照只包含凭据来源与是否已配置。
 
 对话输入框首字符为 `/` 时展开命令菜单。`/refresh` 在当前会话空闲时重新加载运行环境，保留对话、权限和计划，并重连 MCP；支持点击、Enter 执行、Tab 补全、Esc 收起。运行中不能执行刷新，草稿保持不变。配置变化仍会在下一轮对话自动检查并应用。

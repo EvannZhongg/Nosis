@@ -1,4 +1,4 @@
-"""Session binding, provider selection and persisted permission state."""
+"""Session binding, model selection and persisted permission state."""
 
 from contextlib import ExitStack, contextmanager
 from pathlib import Path
@@ -24,7 +24,7 @@ class SessionRuntimeController:
         self.session: Session | None = None
         self.store: JsonlSessionStore | None = None
         self.workspace: Workspace | None = None
-        self.provider_name: str | None = None
+        self.model_ref: str | None = None
         self.permissions: PermissionController | None = None
         self.plan: PlanManager | None = None
         self.jobs: JobManager | None = None
@@ -41,7 +41,7 @@ class SessionRuntimeController:
 
     @contextmanager
     def open_session(self, workspace: Path, session_id: str | None = None,
-                     provider: str | None = None) -> Iterator[bool]:
+                     model_ref: str | None = None) -> Iterator[bool]:
         """Prepare the target writer, then replace the binding after yielding."""
         config_path = self._config_path
         self._environment.reload()
@@ -56,19 +56,17 @@ class SessionRuntimeController:
             if bound_workspace is None else None
         )
         workspace = Workspace(Path(bound_workspace) if bound_workspace else workspace)
-        default_provider, models = load_model_options(config_path)
-        stored_provider = (
-            store.provider_for(str(session_id))
+        default_model, models = load_model_options(config_path)
+        stored_model = (
+            store.model_ref_for(str(session_id))
             if isinstance(session_id, str) and session_id
             else None
         )
-        main_provider_name = (
-            provider
-            if isinstance(provider, str) and provider
-            else stored_provider or default_provider
-        )
-        if main_provider_name not in models:
-            raise ValueError(f"provider '{main_provider_name}' is not configured")
+        if model_ref is not None and (not isinstance(model_ref, str) or not model_ref):
+            raise ValueError("model_ref must be a non-empty string")
+        main_model_ref = model_ref if model_ref is not None else stored_model or default_model
+        if main_model_ref not in models:
+            raise ValueError(f"model '{main_model_ref}' is not configured")
 
         if self.session is None:
             self.workspace = workspace
@@ -92,6 +90,8 @@ class SessionRuntimeController:
                     session.set_permission_preset(initial_permission)
                 session.recover()
             yield resumed
+            if main_model_ref != stored_model:
+                store.set_model_ref(session.session_id, main_model_ref, workspace.path)
             store.record_activity(session.session_id, workspace.path)
             touch_workspace_metadata(workspace_directory(store.directory, workspace.path))
             if not reuse_writer:
@@ -108,7 +108,7 @@ class SessionRuntimeController:
             self.callbacks.on_plan,
         )
 
-        self.provider_name = main_provider_name
+        self.model_ref = main_model_ref
         self.permissions = PermissionController(
             self.session,
             self.approval_policy,
@@ -140,10 +140,10 @@ class SessionRuntimeController:
                 session.attach_journal_sink(None)
 
 
-    def change_provider(self, provider: str) -> None:
+    def change_model(self, model_ref: str) -> None:
         assert self.session is not None and self.store is not None and self.workspace is not None
-        self.store.set_provider(self.session.session_id, provider, self.workspace.path)
-        self.provider_name = provider
+        self.store.set_model_ref(self.session.session_id, model_ref, self.workspace.path)
+        self.model_ref = model_ref
 
     def change_workspace(self, workspace: Workspace) -> None:
         assert self.session is not None and self.store is not None

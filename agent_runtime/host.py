@@ -150,7 +150,7 @@ class RuntimeHost:
             self.sessions.jobs.ensure_available()
 
     def open_session(self, workspace: Path, session_id: str | None = None,
-                     provider: str | None = None) -> bool:
+                     model_ref: str | None = None) -> bool:
         self._require_idle()
         # Observe an existing writer before opening or mutating session metadata.
         with self.services.session_lock:
@@ -158,7 +158,7 @@ class RuntimeHost:
             if owner is not None and owner is not self.sessions:
                 raise SessionInUseError(session_id)
             previous = self.sessions.session
-            with self.sessions.open_session(workspace, session_id, provider) as resumed:
+            with self.sessions.open_session(workspace, session_id, model_ref) as resumed:
                 self.planes.unbind_session()
             if previous is not None:
                 self.services.sessions.pop(previous.session_id)
@@ -168,18 +168,18 @@ class RuntimeHost:
             self._wake_for_results(session)
         return resumed
 
-    def change_provider(self, provider: str) -> tuple[bool, str]:
+    def change_model(self, model_ref: str) -> tuple[bool, str]:
         self._require_idle()
         if self.sessions.session is None:
             raise RuntimeError("session is not initialized")
         _, models = load_model_options(self.config_directory / "provider_config.json")
-        if provider not in models:
-            raise ValueError(f"provider '{provider}' is not configured")
-        changed = provider != self.sessions.provider_name
+        if model_ref not in models:
+            raise ValueError(f"model '{model_ref}' is not configured")
+        changed = model_ref != self.sessions.model_ref
         if changed:
             self.planes.close()
-            self.sessions.change_provider(provider)
-        return changed, models[provider]
+            self.sessions.change_model(model_ref)
+        return changed, models[model_ref]
 
     def change_workspace(self, path: Path) -> bool:
         self._require_idle()
@@ -202,7 +202,7 @@ class RuntimeHost:
             raise
         self.callbacks.on_phase("idle", plane.runtime_warnings)
         plane.runtime_warnings = ()
-        return plane.provider_name, plane.provider.model_name
+        return plane.model_ref, plane.provider.model_name
 
     def set_permission_preset(self, preset: PermissionPreset) -> None:
         if self.sessions.permissions is None:

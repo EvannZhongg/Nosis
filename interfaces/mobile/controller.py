@@ -58,21 +58,19 @@ PHASES = {
 
 def _page_actions(
     actions: list[dict],
-    command: str,
-    page_text: str,
+    command: str | dict,
+    page_text: str | int,
 ) -> tuple[int, list[dict]]:
     page = int(page_text) if page_text else 1
     if page < 1:
         raise ValueError("页码必须大于 0。")
     visible = actions[(page - 1) * 8 : page * 8]
     if page * 8 < len(actions):
-        visible.append(
-            {
-                "kind": "command",
-                "value": f"{command} {page + 1}",
-                "label": "下一页",
-            }
+        next_page = (
+            {"kind": "command", "value": f"{command} {page + 1}"}
+            if isinstance(command, str) else {**command, "page": page + 1}
         )
+        visible.append({**next_page, "label": "下一页"})
     return page, visible
 
 
@@ -510,15 +508,26 @@ class MobileController:
                 raise ValueError("工作区已切换，请重新选择会话。")
             await self._open(c, action["value"])
             await self._show(c, "会话已就绪", self._status(c))
-        elif kind in {"permission", "model"}:
+        elif kind in {"permission", "model", "model_list"}:
             runtime = await self._attached(c)
             if action["session_id"] != c.session_id:
                 raise ValueError("会话已切换，请重新打开命令菜单。")
             if kind == "permission":
                 runtime.send({"type": "permission_set", "preset": action["value"]})
+            elif kind == "model_list":
+                self._assert_idle(c)
+                name = action["provider"]
+                choices = [
+                    {"kind": "model", "session_id": c.session_id, "value": f"{name}/{alias}",
+                     "label": alias if alias == model else f"{alias} · {model}"}
+                    for alias, model in action["models"]
+                ]
+                page, visible = _page_actions(choices, action, action["page"])
+                visible.append({"kind": "command", "value": "/model", "label": "返回服务商"})
+                await self._show(c, f"{name} · 选择模型", f"当前：{runtime.state['model_ref']} · 第 {page} 页", visible)
             else:
                 self._assert_idle(c)
-                runtime.send({"type": "provider_set", "provider": action["value"]})
+                runtime.send({"type": "model_set", "model_ref": action["value"]})
         elif kind in {"approval", "question"}:
             runtime = await self._attached(c)
             field_name = "approval" if kind == "approval" else "question"
@@ -589,7 +598,7 @@ class MobileController:
                 "type": "open_session",
                 "session_id": session_id,
                 "workspace": str(workspace.path),
-                "provider": None,
+                "model_ref": None,
             },
             workspace.path,
             attach_only=False,
@@ -632,7 +641,7 @@ class MobileController:
             state = c.runtime.state if c.runtime is not None and not c.runtime.done else {}
         return (
             f"工作区：{c.workspace or '未选择'}\n会话：{c.session_id or '未选择'}\n"
-            f"状态：{PHASES[state.get('phase', 'unknown')]}\n模型：{state.get('provider') or '未知'}\n"
+            f"状态：{PHASES[state.get('phase', 'unknown')]}\n模型：{state.get('model_ref') or '未知'}\n"
             f"权限：{PERMISSIONS.get(state.get('permission_preset'), '随会话恢复')}"
         )
 
@@ -772,19 +781,21 @@ class MobileController:
         if command == "/model":
             actions = [
                 {
-                    "kind": "model",
+                    "kind": "model_list",
                     "session_id": c.session_id,
-                    "value": item["id"],
-                    "label": f"{item['id']} · {item['model']}",
+                    "provider": item["id"],
+                    "models": [(alias, entry["model"]) for alias, entry in item["models"].items()],
+                    "page": 1,
+                    "label": f"{item['id']} · {len(item['models'])} 个模型",
                 }
                 for item in providers
             ]
             page, actions = _page_actions(actions, command, argument)
             await self._show(
-                c, "选择会话模型", f"当前：{c.runtime.state['provider']} · 第 {page} 页", actions
+                c, "选择服务商", f"当前：{c.runtime.state['model_ref']} · 第 {page} 页", actions
             )
         else:
-            text = "\n".join(f"{item['id']}：{item['model']}" for item in providers)
+            text = "\n".join(f"{item['id']}：{'、'.join(item['models'])}" for item in providers)
             for name, field_name in (
                 ("Skills", "skills"),
                 ("Plugins", "plugins"),
@@ -820,7 +831,7 @@ class MobileController:
         kind = event["type"]
         if kind in {"settings_snapshot", "settings_update_failed"}:
             await self._settings(c, event)
-        elif kind in {"permission_changed", "provider_changed", "runtime_refreshed"}:
+        elif kind in {"permission_changed", "model_changed", "runtime_refreshed"}:
             await self._show(c, "运行设置已更新", self._status(c))
         elif kind == "runtime_refresh_failed":
             await self._show(c, "刷新失败", event["error"]["message"])

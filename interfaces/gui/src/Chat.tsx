@@ -16,8 +16,8 @@ export const Chat = memo(function Chat({
   workspaceOptions = [],
   backgroundActive = false,
   providers,
-  provider,
-  onProviderChange,
+  model_ref,
+  onModelChange,
   onBusyChange,
   onContextWindowChange,
   onSessionAvailable,
@@ -36,8 +36,8 @@ export const Chat = memo(function Chat({
   workspaceOptions?: WorkspaceOption[];
   backgroundActive?: boolean;
   providers: ModelOption[];
-  provider?: string;
-  onProviderChange: (sessionId: string, provider: string) => void;
+  model_ref?: string;
+  onModelChange: (sessionId: string, model_ref: string) => void;
   onBusyChange: (sessionId: string, busy: boolean) => void;
   onContextWindowChange: (sessionId: string, window: ContextWindow | null) => void;
   onSessionAvailable: () => void;
@@ -51,13 +51,13 @@ export const Chat = memo(function Chat({
   const viewportRef = useRef<HTMLDivElement | null>(null);
   const sessionId = session.session_id;
   const callbacks = useMemo(() => ({
-    onProviderChange: (value: string) => onProviderChange(sessionId, value),
+    onModelChange: (value: string) => onModelChange(sessionId, value),
     onBusyChange: (value: boolean) => onBusyChange(sessionId, value),
     onContextWindowChange: (value: ContextWindow | null) => onContextWindowChange(sessionId, value),
     onTurnEnd: () => onTurnEnd(sessionId),
     onWorkspaceChange: onWorkspaceChange && ((value: string) => onWorkspaceChange(sessionId, value)),
     onInitialPromptConsumed: () => onInitialPromptConsumed(sessionId),
-  }), [sessionId, onProviderChange, onBusyChange, onContextWindowChange, onTurnEnd, onWorkspaceChange, onInitialPromptConsumed]);
+  }), [sessionId, onModelChange, onBusyChange, onContextWindowChange, onTurnEnd, onWorkspaceChange, onInitialPromptConsumed]);
   const editMessage = useCallback((anchorId: string, content: string) => onEditMessage(session, anchorId, content), [onEditMessage, session]);
   const runtime = useSessionRuntime({
     session,
@@ -67,7 +67,7 @@ export const Chat = memo(function Chat({
     workspaceOptions,
     backgroundActive,
     providers,
-    provider,
+    model_ref,
     ...callbacks,
     onSessionAvailable,
     onTitleChange,

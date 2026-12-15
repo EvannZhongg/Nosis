@@ -41,13 +41,13 @@ Bridge 退出时先停止 Scheduler 接收新触发，再取消并关闭各 Runt
 
 `ExecutionPlane` 持有一次完整执行所需的对象：
 
-- Workspace 与选定的 Provider 名称
+- Workspace 与选定的模型引用
 - 已解析的 Agent 配置及配置 fingerprint
 - Workspace Instructions 及其 fingerprint
 - 已装配的 Agent（含其 Tool）与执行路由
 - Memory、MCP Client Manager、桌面能力、后台 Job 和上下文窗口
 
-`ExecutionPlaneManager.ensure()` 在首个 `user_turn` 到来时延迟装配。复用条件是 Workspace、Provider 名称、解析后的 Agent 配置、配置 fingerprint、Instructions fingerprint 与有效 MCP 配置全部一致；任一变化时旧 plane 整体关闭并在下一次使用时重新创建。关闭时由执行面关闭其 MCP 连接及 stdio 子进程。
+`ExecutionPlaneManager.ensure()` 在首个 `user_turn` 到来时延迟装配。复用条件是 Workspace、模型引用、解析后的 Agent 配置、配置 fingerprint、Instructions fingerprint 与有效 MCP 配置全部一致；任一变化时旧 plane 整体关闭并在下一次使用时重新创建。关闭时由执行面关闭其 MCP 连接及 stdio 子进程。
 
 空闲时可调用 `RuntimeHost.refresh_runtime()` 显式强制重新装配，即使上述输入未变化也会重建执行面，重新读取 Prompt、Skill、Plugin Agent，并重连 MCP、重新发现工具。该操作保留当前 Session、Journal、权限和 Plan，不调用模型、不创建 Turn；结果通过 `starting → idle/failed` 反馈。装配失败不会发布半成品，可修正后再次刷新；旧执行面关闭后的失败不恢复旧资源。正常 Turn 仍沿用原有变更检测。
 
@@ -102,7 +102,7 @@ stdio 的相对 cwd 基于 Workspace 解析，未配置时使用当前 Workspace
 `SessionRuntimeController` 在 `open_session` 时完成轻量控制面初始化：
 
 - 创建或恢复 Session，并绑定 Workspace
-- 选择显式、Session 已保存或默认的 Provider
+- 选择显式、Session 已保存或默认的模型引用，并将选择写入 Session
 - 连接 append-only Journal sink
 - 恢复计划和权限 preset
 
@@ -176,11 +176,30 @@ provider 的鉴权失败降级、403 处理以及查询与 URL 语义都属于 T
 
 ## Provider 路由与协议
 
-Provider 路由按以下链解析：
+在 `provider_config.json` 中，每个 Provider 保存一组 `url` 和 `key`。其 `models` 至少包含一个配置。每个配置独立设置服务端模型 ID、API 协议、上下文上限和推理参数。下面两个模型共用连接和密钥。
 
-```text
-具体 subagent role → subagent 默认值 → main_agent
+```json
+{
+  "main_agent": {"model": "gateway/main", "vision_model": ""},
+  "fast_model": {"model": "gateway/fast"},
+  "subagent": {"model": "", "vision_model": ""},
+  "subagent_roles": {},
+  "providers": {
+    "gateway": {
+      "url": "https://api.openai.com/v1",
+      "key": "${OPENAI_KEY}",
+      "models": {
+        "main": {"model": "gpt-5", "api": "responses", "reasoning_effort": "high"},
+        "fast": {"model": "gpt-5-mini", "api": "responses"}
+      }
+    }
+  }
+}
 ```
+
+路由与 Session 使用 `Provider ID/配置名`。两段均以字母或数字开头，可含字母、数字、点、下划线和连字符。服务端模型 ID 单独保存在 `model` 字段，可以包含斜杠。修改模型参数时保留配置名，即可保持已有引用。删除或重命名前先检查路由和会话引用。旧版单模型配置需要按新结构重写。
+
+新会话默认使用 `main_agent.model`。GUI 输入栏和 TUI、IM 的 `/model` 都先选择 Provider，再选择模型。切换仅影响当前会话。子 Agent 的 `model` 按角色、子 Agent 默认值、当前会话选择的顺序解析。视觉模型 `vision_model` 按角色、子 Agent、主 Agent 的顺序查找显式配置。图片生成通过 `image_generation.provider` 复用连接，`image_generation.model` 单独指定图像模型。
 
 空字符串表示继续继承。`fast_model` 用于长期记忆合并和 Session 标题，未配置时沿用当前选中的主模型。主 Agent 与子 Agent 的记忆合并共享这个 Provider。上下文压缩始终使用当前 Agent 自己的 LLM，复用原请求前缀。辅助调用在所属 Session 的 JSONL Journal 中记录实际模型、任务、状态、耗时和用量。图片生成使用独立 `image_generation` 配置，模型请求超时和额外重试次数来自 `agent_config.json` 的 `provider` 字段。
 
@@ -188,7 +207,7 @@ Provider 路由按以下链解析：
 
 图片生成的尺寸按 `image_generation.model` 的 LiteLLM 路由映射：OpenRouter 使用 `image_config.aspect_ratio/image_size`，Gemini（含 Vertex AI Gemini）使用 `imageConfig.aspectRatio/imageSize`，OpenAI 与 Azure 使用原生 `size`。OpenAI 的 `1K/2K/4K` 分别以最长边 `1024/2048/3840` 像素为目标，在 16 像素网格上保持精确比例；`1K` 在必要时增大到满足最小像素数。例如 GPT Image 2 的 `1K + 16:9` 为 `1280x720`，`2K + 16:9` 为 `2048x1152`，`4K + 16:9` 为 `3840x2160`。也可直接指定 `image_size: "1536x864"` 或 `"auto"`；显式尺寸须与所配置的比例一致，`auto` 不可同时指定固定比例。超出模型像素或边长限制的组合直接报错（例如 `4K + 1:1`），不会自动降低尺寸；分辨率不映射到 `quality`。OpenRouter 的文本生图和参考图生图统一通过 LiteLLM Chat Completions 传递尺寸与图片，避免图片编辑适配器丢弃尺寸配置。
 
-每个 `provider_config.json` 的 `providers.<name>` 条目可以配置 `api: "responses"` 或 `api: "chat_completions"`，按协议选择原生 OpenAI SDK；与中转域名无关，也不在失败后切换协议。显式选择协议时，除 `deepseek/` 路由前缀会移除外，`model` 是原样发送的服务端模型 ID，例如 `gpt-6-astra` 或 `openai/gpt-5`（后者适用于要求该 ID 的网关）。
+每个 `providers.<name>.models.<配置名>` 条目可以配置 `api: "responses"` 或 `api: "chat_completions"`，按协议选择原生 OpenAI SDK；与中转域名无关，也不在失败后切换协议。显式选择协议时，除 `deepseek/` 路由前缀会移除外，`model` 是原样发送的服务端模型 ID，例如 `gpt-6-astra` 或 `openai/gpt-5`（后者适用于要求该 ID 的网关）。
 
 省略 `api` 时，无路由前缀（已知 DeepSeek 模型名除外）或使用 `openai/` 前缀的模型默认使用 Responses，并移除 `openai/` 前缀；`deepseek/` 路由和已知的 DeepSeek 无前缀模型名默认使用原生 Chat Completions，并移除 `deepseek/` 前缀；其他带前缀的服务商路由使用 LiteLLM。协议选择不依赖联网模型目录，DeepSeek Flash 与 V4 Pro 使用本地发布资料而不查询 LiteLLM 元数据，未知 DeepSeek 模型要求显式上下文上限且不映射旧别名。主 Agent、视觉和子 Agent 共用同一装配入口。
 

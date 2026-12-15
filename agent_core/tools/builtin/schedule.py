@@ -287,9 +287,9 @@ class ScheduledTaskTool(Tool):
             preset,
             context.workspace.path,
         )
-        provider = store.provider_for(context.session.session_id)
-        if provider is not None:
-            store.set_provider(schedule_session_id, provider, context.workspace.path)
+        model_ref = store.model_ref_for(context.session.session_id)
+        if model_ref is not None:
+            store.set_model_ref(schedule_session_id, model_ref, context.workspace.path)
         schedule = _service(context).create_schedule(
             title=title,
             trigger=trigger,

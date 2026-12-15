@@ -34,7 +34,7 @@ class ExecutionPlane:
     """One resource assembly, with fresh Agent state for each Session binding."""
 
     workspace: Workspace
-    provider_name: str
+    model_ref: str
     agent_config: AgentConfig
     configuration_fingerprint: str
     instructions: WorkspaceInstructions
@@ -66,14 +66,14 @@ class ExecutionPlane:
         self,
         *,
         workspace: Workspace,
-        provider_name: str,
+        model_ref: str,
         agent_config: AgentConfig,
         configuration_fingerprint: str,
         instructions: WorkspaceInstructions,
     ) -> bool:
         return (
             self.workspace == workspace
-            and self.provider_name == provider_name
+            and self.model_ref == model_ref
             and self.agent_config == agent_config
             and self.configuration_fingerprint
             == configuration_fingerprint

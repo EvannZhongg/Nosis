@@ -302,11 +302,12 @@ class BridgeIntegrationTest(unittest.TestCase):
         thread.start()
         self.addCleanup(self.http.server_close)
         self.addCleanup(self.http.shutdown)
-        providers = {name: {"model": model, "api": "chat_completions", "key": "local-test",
-                            "url": f"http://127.0.0.1:{self.http.server_port}/v1", "max_context_tokens": 128000}
-                     for name, model in (("main", "gpt-4"), ("reviewer", "gpt-3.5-turbo"))}
+        models = {name: {"model": model, "api": "chat_completions", "max_context_tokens": 128000}
+                  for name, model in (("main", "gpt-4"), ("reviewer", "gpt-3.5-turbo"))}
         self.json_file(self.config / "provider_config.json", {
-            "main_agent": {"provider": "main"}, "subagent": {"provider": "reviewer"}, "providers": providers,
+            "main_agent": {"model": "local/main"}, "subagent": {"model": "local/reviewer"},
+            "providers": {"local": {"key": "local-test", "models": models,
+                                    "url": f"http://127.0.0.1:{self.http.server_port}/v1"}},
         })
         self.json_file(self.config / "agent_config.json", {
             "generate_session_title": False,

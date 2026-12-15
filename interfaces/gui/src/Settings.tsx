@@ -1,5 +1,6 @@
 import { useEffect, useMemo, useState, type ReactNode } from "react";
 import { ArrowLeft, Boxes, Check, ChevronRight, CircleAlert, FolderKanban, Globe2, KeyRound, MessageSquare, Plus, RefreshCw, Save, Search, ServerCog } from "lucide-react";
+import type { ModelSetting } from "@nosis/protocol/internal";
 import type { PermissionPreset } from "@nosis/protocol";
 import { PERMISSION_LABELS, PERMISSION_OPTIONS } from "./permissions";
 import { get, put, type MemoryDocument, type MemorySnapshot, type SettingsSnapshot, type ScheduleSummary, type ScheduleTrigger } from "./api";
@@ -240,28 +241,143 @@ function SettingsCard({ title, description, action, children, className = "" }: 
 
 function ProviderSettings({ settings, selected, onSelect, saving, onSave, onSaveRouting }: { settings: SettingsSnapshot; selected: string; onSelect: (id: string) => void; saving: boolean; onSave: (id: string, payload: unknown) => Promise<void>; onSaveRouting: (payload: unknown) => Promise<void> }) {
   const provider = settings.providers.find((item) => item.id === selected) ?? settings.providers[0];
-  const [creating, setCreating] = useState(false);
+  const creating = selected === "__new__";
   const editKey = creating ? "__new__" : provider?.id ?? "";
-  return <div className="provider-layout"><aside className="provider-catalog"><button className="provider-add" onClick={() => { setCreating(true); onSelect(""); }}><Plus size={15} /><span>New provider</span></button><div className="provider-count">{settings.providers.length} configured</div><div className="provider-list">{settings.providers.map((item) => <button key={item.id} className={!creating && item.id === provider?.id ? "selected" : ""} onClick={() => { setCreating(false); onSelect(item.id); }}><span className={`provider-status ${item.credential.configured || item.url?.includes("localhost") ? "ready" : ""}`} /><span className="provider-list-copy"><strong>{item.id}</strong><small>{item.model}</small></span>{item.id === settings.default_provider && <span className="default-badge">Default</span>}</button>)}</div></aside><div className="provider-editor"><ProviderForm key={`${settings.revision}:${editKey}`} provider={creating ? undefined : provider} isDefault={!creating && provider?.id === settings.default_provider} saving={saving} onSave={async (id, payload) => { await onSave(id, payload); setCreating(false); }} /><RoutingForm key={`routes:${settings.revision}`} settings={settings} saving={saving} onSave={onSaveRouting} /></div></div>;
+  return <div className="provider-layout">
+    <aside className="provider-catalog">
+      <button className="provider-add" onClick={() => onSelect("__new__")}><Plus size={15} /><span>New provider</span></button>
+      <div className="provider-count">{settings.providers.length} configured</div>
+      <div className="provider-list">
+        {settings.providers.map((item) => <button key={item.id}
+          className={!creating && item.id === provider?.id ? "selected" : ""} onClick={() => onSelect(item.id)}>
+          <span className={`provider-status ${item.credential.configured || item.url?.includes("localhost") ? "ready" : ""}`} />
+          <span className="provider-list-copy"><strong>{item.id}</strong><small>{Object.keys(item.models).join(", ")}</small></span>
+          {settings.default_model.startsWith(item.id + "/") && <span className="default-badge">Default</span>}
+        </button>)}
+      </div>
+    </aside>
+    <div className="provider-editor">
+      <ProviderForm key={`${settings.revision}:${editKey}`} provider={creating ? undefined : provider}
+        defaultModel={settings.default_model} saving={saving} onSave={onSave} />
+      <RoutingForm key={`routes:${settings.revision}`} settings={settings} saving={saving} onSave={onSaveRouting} />
+    </div>
+  </div>;
 }
 
 function RoutingForm({ settings, saving, onSave }: { settings: SettingsSnapshot; saving: boolean; onSave: (payload: unknown) => Promise<void> }) {
   const [routing, setRouting] = useState(() => structuredClone(settings.routing));
-  const providerOptions = (optional: boolean) => <>{optional && <option value="">Inherit / Not configured</option>}{settings.providers.map((provider) => <option key={provider.id} value={provider.id}>{provider.id} · {provider.model}</option>)}</>;
-  return <form onSubmit={(event) => { event.preventDefault(); void onSave(routing); }}><SettingsCard title="Provider routing" description="Choose the defaults used by new sessions, fast tasks, vision tasks, and sub-agents." action={<button className="secondary-button" disabled={saving}><Save size={14} /> Save routing</button>}><div className="settings-fields-grid"><Field label="Main agent"><select value={routing.main_agent} onChange={(event) => setRouting({ ...routing, main_agent: event.target.value })}>{providerOptions(false)}</select></Field><Field label="Fast model"><select value={routing.fast_model ?? ""} onChange={(event) => setRouting({ ...routing, fast_model: event.target.value || null })}>{providerOptions(true)}</select></Field><Field label="Vision provider"><select value={routing.vision_provider ?? ""} onChange={(event) => setRouting({ ...routing, vision_provider: event.target.value || null })}>{providerOptions(true)}</select></Field><Field label="Sub-agent"><select value={routing.subagent ?? ""} onChange={(event) => setRouting({ ...routing, subagent: event.target.value || null })}>{providerOptions(true)}</select></Field><Field label="Sub-agent vision"><select value={routing.subagent_vision_provider ?? ""} onChange={(event) => setRouting({ ...routing, subagent_vision_provider: event.target.value || null })}>{providerOptions(true)}</select></Field></div>{Object.entries(routing.roles).map(([name, route]) => <div className="routing-role" key={name}><div className="routing-role-name"><ServerCog size={14} />{name}</div><div className="settings-fields-grid"><Field label="Provider"><select value={route.provider ?? ""} onChange={(event) => setRouting({ ...routing, roles: { ...routing.roles, [name]: { ...route, provider: event.target.value } } })}>{providerOptions(true)}</select></Field><Field label="Vision provider"><select value={route.vision_provider ?? ""} onChange={(event) => setRouting({ ...routing, roles: { ...routing.roles, [name]: { ...route, vision_provider: event.target.value } } })}>{providerOptions(true)}</select></Field></div></div>)}</SettingsCard></form>;
+  const modelOptions = (optional: boolean) => <>
+    {optional && <option value="">Inherit / Not configured</option>}
+    {settings.providers.map(({ id, models }) => <optgroup key={id} label={id}>
+      {Object.entries(models).map(([alias, entry]) => <option key={alias} value={`${id}/${alias}`}>
+        {id}/{alias}{alias !== entry.model && ` · ${entry.model}`}
+      </option>)}
+    </optgroup>)}
+  </>;
+  const routes = [
+    ["main_agent", "Main agent"], ["fast_model", "Fast model"], ["vision_model", "Vision model"],
+    ["subagent", "Sub-agent"], ["subagent_vision_model", "Sub-agent vision"],
+  ] as const;
+  return <form onSubmit={(event) => { event.preventDefault(); void onSave(routing); }}>
+    <SettingsCard title="Provider routing" description="Choose the defaults used by new sessions, fast tasks, vision tasks, and sub-agents."
+      action={<button className="secondary-button" disabled={saving}><Save size={14} /> Save routing</button>}>
+      <div className="settings-fields-grid">
+        {routes.map(([field, label]) => <Field key={field} label={label}>
+          <select value={routing[field] ?? ""} onChange={(event) => setRouting({ ...routing, [field]: event.target.value || null })}>
+            {modelOptions(field !== "main_agent")}
+          </select>
+        </Field>)}
+      </div>
+      {Object.entries(routing.roles).map(([name, route]) => <div className="routing-role" key={name}>
+        <div className="routing-role-name"><ServerCog size={14} />{name}</div>
+        <div className="settings-fields-grid">
+          {(["model", "vision_model"] as const).map((field) => <Field key={field} label={field === "model" ? "Model" : "Vision model"}>
+            <select value={route[field] ?? ""} onChange={(event) => setRouting({
+              ...routing, roles: { ...routing.roles, [name]: { ...route, [field]: event.target.value } },
+            })}>{modelOptions(true)}</select>
+          </Field>)}
+        </div>
+      </div>)}
+    </SettingsCard>
+  </form>;
 }
 
-function ProviderForm({ provider, isDefault, saving, onSave }: { provider?: SettingsSnapshot["providers"][number]; isDefault: boolean; saving: boolean; onSave: (id: string, payload: unknown) => Promise<void> }) {
+function ProviderForm({ provider, defaultModel, saving, onSave }: {
+  provider?: SettingsSnapshot["providers"][number];
+  defaultModel: string;
+  saving: boolean;
+  onSave: (id: string, payload: unknown) => Promise<void>;
+}) {
   const [id, setId] = useState(provider?.id ?? "");
-  const [model, setModel] = useState(provider?.model ?? "");
   const [url, setUrl] = useState(provider?.url ?? "");
-  const [api, setApi] = useState(provider?.api ?? "");
-  const [limit, setLimit] = useState(provider?.max_context_tokens?.toString() ?? "");
   const [key, setKey] = useState("");
   const [clearKey, setClearKey] = useState(false);
-  const [setDefault, setSetDefault] = useState(isDefault);
+  const [rows, setRows] = useState(() =>
+    Object.entries(provider?.models ?? { "": { model: "" } }).map(([alias, settings]) => ({ alias, settings }))
+  );
+  const [defaultIndex, setDefaultIndex] = useState(() =>
+    rows.findIndex(({ alias }) => `${id}/${alias}` === defaultModel)
+  );
+  const aliases = rows.map(({ alias }) => alias.trim());
+  const duplicate = new Set(aliases).size !== rows.length;
   const credentialReady = provider?.credential.configured;
-  return <form onSubmit={(event) => { event.preventDefault(); void onSave(id.trim(), { model: model.trim(), url: url.trim() || null, api: api || null, max_context_tokens: limit ? Number(limit) : null, api_key: clearKey ? { action: "clear" } : key ? { action: "set", value: key } : { action: "keep" }, set_default: setDefault }); }}><SettingsCard className="provider-form-card" title={provider ? provider.id : "Create provider"} description={provider ? "Connection details and credentials for this model endpoint." : "Add a reusable model endpoint to Nosis."} action={<button className="primary-button" disabled={saving || !id.trim() || !model.trim()}><Save size={14} /> Save provider</button>}><div className="credential-banner"><span className={`credential-icon ${credentialReady ? "ready" : ""}`}>{credentialReady ? <Check size={14} /> : <KeyRound size={14} />}</span><span><strong>{credentialReady ? "Credential configured" : "Credential required"}</strong><small>{provider?.credential.env_name ? `Stored as ${provider.credential.env_name}` : "Keys are written to ~/.nosis/.env and never returned to the browser."}</small></span></div><div className="settings-fields-grid"><Field label="Provider ID" hint="Stable identifier used by sessions"><input value={id} onChange={(event) => setId(event.target.value)} disabled={Boolean(provider)} placeholder="openai-main" /></Field><Field label="Model"><input value={model} onChange={(event) => setModel(event.target.value)} placeholder="openai/gpt-5" /></Field><Field label="Base URL" hint="Optional OpenAI-compatible endpoint"><input value={url} onChange={(event) => setUrl(event.target.value)} placeholder="https://api.openai.com/v1" /></Field><Field label="API"><select value={api} onChange={(event) => setApi(event.target.value)}><option value="">Automatic</option><option value="responses">Responses</option><option value="chat_completions">Chat Completions</option></select></Field><Field label="Context window" hint="Leave empty for automatic detection"><input type="number" min="1" value={limit} onChange={(event) => setLimit(event.target.value)} placeholder="Automatic" /></Field></div><Field label="API key" hint={credentialReady ? "Leave blank to keep the current key" : "Saved locally and never shown again"}><input type="password" autoComplete="new-password" value={key} onChange={(event) => { setKey(event.target.value); setClearKey(false); }} placeholder={credentialReady ? "••••••••••••••••" : "Enter API key"} /></Field><div className="provider-options">{provider?.credential.configured && <Toggle checked={clearKey} onChange={(checked) => { setClearKey(checked); if (checked) setKey(""); }} label="Clear saved key" description="Remove the environment variable value on save." danger />}<Toggle checked={setDefault} disabled={isDefault} onChange={setSetDefault} label={isDefault ? "Default provider" : "Make default"} description="Used when a new session does not choose a provider." /></div></SettingsCard></form>;
+  const valid = !duplicate && id.trim() && rows.every(({ alias, settings }) => alias.trim() && settings.model.trim());
+  function update(index: number, changes: Partial<ModelSetting>) {
+    setRows(rows.map((row, i) => i === index ? { ...row, settings: { ...row.settings, ...changes } } : row));
+  }
+  function remove(index: number) {
+    setRows(rows.filter((_, i) => i !== index));
+    if (defaultIndex >= index) setDefaultIndex(defaultIndex === index ? -1 : defaultIndex - 1);
+  }
+  return <form onSubmit={(event) => {
+    event.preventDefault();
+    if (!valid) return;
+    void onSave(id.trim(), {
+      models: Object.fromEntries(rows.map(({ settings }, i) => [aliases[i], { ...settings, model: settings.model.trim() }])),
+      url: url.trim() || null,
+      api_key: clearKey ? { action: "clear" } : key ? { action: "set", value: key } : { action: "keep" },
+      default_model: aliases[defaultIndex] ?? null,
+    });
+  }}>
+    <SettingsCard className="provider-form-card" title={provider ? provider.id : "Create provider"}
+      description="All models below share this URL and API key."
+      action={<button className="primary-button" disabled={saving || !valid}><Save size={14} /> Save provider</button>}>
+      <div className="credential-banner">
+        <span className={`credential-icon ${credentialReady ? "ready" : ""}`}>{credentialReady ? <Check size={14} /> : <KeyRound size={14} />}</span>
+        <span><strong>{credentialReady ? "Credential configured" : "No saved credential"}</strong>
+          <small>{provider?.credential.env_name ? `Stored as ${provider.credential.env_name}` : "Keys are written to ~/.nosis/.env and never returned to the browser."}</small>
+        </span>
+      </div>
+      <div className="settings-fields-grid">
+        <Field label="Provider ID"><input value={id} onChange={(event) => setId(event.target.value)} disabled={Boolean(provider)} placeholder="openai" /></Field>
+        <Field label="Base URL"><input value={url} onChange={(event) => setUrl(event.target.value)} placeholder="https://api.openai.com/v1" /></Field>
+      </div>
+      <Field label="API key" hint={credentialReady ? "Leave blank to keep the current key" : "Saved locally and never shown again"}>
+        <input type="password" autoComplete="new-password" value={key} onChange={(event) => { setKey(event.target.value); setClearKey(false); }} placeholder={credentialReady ? "••••••••••••••••" : "Enter API key"} />
+      </Field>
+      {credentialReady && <Toggle checked={clearKey} onChange={(checked) => { setClearKey(checked); if (checked) setKey(""); }} label="Clear saved key" description="Remove the environment variable value on save." danger />}
+      {rows.map(({ alias, settings }, index) => <section className="provider-model" key={index}>
+        <div className="provider-model-heading">
+          <label><input type="radio" name="default-model" checked={defaultIndex === index} onChange={() => setDefaultIndex(index)} /> Default for new sessions</label>
+          <button className="secondary-button" type="button" disabled={rows.length === 1} onClick={() => remove(index)}>Remove model</button>
+        </div>
+        <div className="settings-fields-grid">
+          <Field label="Profile ID" hint="Letters, numbers, dots, hyphens or underscores">
+            <input placeholder="fast" pattern="[A-Za-z0-9][A-Za-z0-9._\-]*" value={alias} onChange={(event) => setRows(rows.map((row, i) => i === index ? { ...row, alias: event.target.value } : row))} />
+          </Field>
+          <Field label="Model" hint="Model ID sent to the service">
+            <input value={settings.model} onChange={(event) => update(index, { model: event.target.value })} placeholder="openai/gpt-5" />
+          </Field>
+          <Field label="API"><select value={settings.api ?? ""} onChange={(event) => update(index, { api: event.target.value as ModelSetting["api"] || null })}>
+            <option value="">Automatic</option><option value="responses">Responses</option><option value="chat_completions">Chat Completions</option>
+          </select></Field>
+          <Field label="Context window"><input type="number" min="1" value={settings.max_context_tokens ?? ""} onChange={(event) => update(index, { max_context_tokens: event.target.value ? Number(event.target.value) : null })} placeholder="Automatic" /></Field>
+        </div>
+      </section>)}
+      {duplicate && <p role="alert">Each model needs a unique profile ID.</p>}
+      <button className="secondary-button" type="button" onClick={() => setRows([...rows, { alias: "", settings: { model: "" } }])}><Plus size={14} /> Add model</button>
+    </SettingsCard>
+  </form>;
 }
 
 function AgentSettingsForm({ settings, saving, onSave }: { settings: SettingsSnapshot; saving: boolean; onSave: (payload: unknown) => Promise<void> }) {

@@ -46,6 +46,7 @@ class ModelPeer(BaseHTTPRequestHandler):
 
     def do_POST(self):
         body = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
+        self.server.models.append((body["model"], self.headers.get("Authorization")))
         messages = body["messages"]
         text = next(message["content"] for message in reversed(messages) if message["role"] == "user")
         if isinstance(text, list):
@@ -100,14 +101,19 @@ class MultiplexBridgeTest(unittest.IsolatedAsyncioTestCase):
         self.http.entered = Event()
         self.http.release = Event()
         self.http.requests = []
+        self.http.models = []
         self.http_thread = Thread(target=self.http.serve_forever, daemon=True)
         self.http_thread.start()
         self.opening = open_session_message(self.root, provider_config={
-            "main_agent": {"provider": "native"},
-            "fast_model": {"provider": "native"},
-            "subagent": {"provider": "native"},
+            "main_agent": {"model": "native/default"},
+            "fast_model": {"model": "native/default"},
+            "subagent": {"model": "native/default"},
             "providers": {"native": {
-                "model": "gpt-5", "api": "chat_completions", "key": "test-key",
+                "models": {
+                    "default": {"model": "gpt-5", "api": "chat_completions"},
+                    "fast": {"model": "gpt-5-mini", "api": "chat_completions"},
+                },
+                "key": "test-key",
                 "url": f"http://127.0.0.1:{self.http.server_port}/v1",
             }},
         })
@@ -142,7 +148,7 @@ class MultiplexBridgeTest(unittest.IsolatedAsyncioTestCase):
         channel = self.bridge.open_channel(session_id)
         channel.send({**self.opening, "session_id": session_id})
         ready, _ = await self.until(channel, "session_ready")
-        self.assertEqual(ready["protocol_version"], 11)
+        self.assertEqual(ready["protocol_version"], 12)
         await self.until(channel, "runtime_state")
         return channel
 
@@ -164,6 +170,20 @@ class MultiplexBridgeTest(unittest.IsolatedAsyncioTestCase):
                     if run.schedule_id == schedule.schedule_id and run.status == status:
                         return run
                 await asyncio.sleep(0.025)
+
+    async def test_model_switch_changes_wire_model_and_reuses_credentials(self):
+        channel = await self.open("shared")
+        channel.send({"type": "user_turn", "turn_id": "one", "text": "first"})
+        await self.until(channel, "turn_completed")
+        channel.send({"type": "model_set", "model_ref": "native/fast"})
+        changed, _ = await self.until(channel, "model_changed")
+        self.assertEqual(changed["runtime"]["model_ref"], "native/fast")
+        self.assertEqual(changed["model"], "gpt-5-mini")
+        channel.send({"type": "user_turn", "turn_id": "two", "text": "second"})
+        await self.until(channel, "turn_completed")
+        self.assertEqual(self.http.models, [
+            ("gpt-5", "Bearer test-key"), ("gpt-5-mini", "Bearer test-key"),
+        ])
 
     async def test_fork_opens_an_independent_runtime_in_the_existing_process(self):
         store = JsonlSessionStore(self.root / "sessions")
@@ -393,7 +413,7 @@ class MultiplexBridgeTest(unittest.IsolatedAsyncioTestCase):
                     state = (await read())["event"]
                     self.assertEqual(state["phase"], "idle")
                     self.assertIs(await registry.get("scheduled"), runtime)
-                    self.assertEqual(state["provider"], "native")
+                    self.assertEqual(state["model_ref"], "native/default")
                     terminal.stdin.write((json.dumps({
                         "type": "channel_command", "channel_id": "scheduled",
                         "command": {**self.opening, "session_id": "scheduled"},
@@ -550,7 +570,7 @@ class MultiplexBridgeTest(unittest.IsolatedAsyncioTestCase):
 
     async def test_channel_fatal_does_not_close_its_peers(self):
         first, second = await asyncio.gather(self.open("one"), self.open("two"))
-        first.send({"type": "provider_set", "provider": "not-configured"})
+        first.send({"type": "model_set", "model_ref": "not-configured/default"})
         failed = await asyncio.wait_for(first.read(), 10)
         self.assertEqual(failed["type"], "fatal")
         await first.close()

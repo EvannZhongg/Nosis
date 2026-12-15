@@ -56,13 +56,14 @@ class RuntimeServices:
         """Load the default provider's code and vocabulary before accepting sessions."""
         from agent_core.providers import OpenAIProvider
 
-        from .config import ModelConfig, load_model_options
+        from .config import ModelConfig, parse_model_options
 
         self.environment.reload()
         path = self.config_directory / "provider_config.json"
-        default, models = load_model_options(path)
         document = json.loads(path.read_text(encoding="utf-8"))
+        default, models = parse_model_options(document)
+        provider, alias = default.split("/")
         # Warming code must work before the user has configured credentials.
-        config = ModelConfig(models[default], None, None, api=document["providers"][default].get("api"))
+        config = ModelConfig(models[default], None, None, api=document["providers"][provider]["models"][alias].get("api"))
         if config.provider_class is OpenAIProvider:
             OpenAIProvider.warm(config.model, config.api)

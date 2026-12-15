@@ -158,17 +158,11 @@ def open_session_message(
             provider_config
             if provider_config is not None
             else {
-                "main_agent": {"provider": "first"},
-                "subagent": {"provider": ""},
+                "main_agent": {"model": "first/default"},
+                "subagent": {"model": ""},
                 "providers": {
-                    "first": {
-                        "model": "openai/first",
-                        "max_context_tokens": 1000,
-                    },
-                    "second": {
-                        "model": "openai/second",
-                        "max_context_tokens": 1000,
-                    },
+                    "first": {"models": {"default": {"model": "openai/first", "max_context_tokens": 1000}}},
+                    "second": {"models": {"default": {"model": "openai/second", "max_context_tokens": 1000}}},
                 },
             }
         ),

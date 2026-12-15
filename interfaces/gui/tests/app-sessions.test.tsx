@@ -47,8 +47,8 @@ describe("session deletion navigation", () => {
         return { ok: true };
       }
       const data = url === "/api/sessions" ? groups
-        : url === "/api/models" ? { default: "main", models: [] }
-        : url === "/api/active-sessions" ? storedSessions.map((session) => ({ ...session, phase: "idle", provider: null }))
+        : url === "/api/models" ? { default: "main/default", providers: [] }
+        : url === "/api/active-sessions" ? storedSessions.map((session) => ({ ...session, phase: "idle", model_ref: null }))
         : storedSessions.find((session) => url === `/api/sessions/${session.session_id}`);
       if (data === undefined) throw new Error(`Unexpected request: ${url}`);
       return { ok: true, json: async () => data };
@@ -98,9 +98,9 @@ describe("session deletion navigation", () => {
     expect(renderChat.mock.calls.map(([props]) => props.session.session_id)).toEqual(["first"]);
     expect(container.querySelector(".status-label")!.textContent).toBe("Working");
     renderChat.mockClear();
-    await act(async () => props.onProviderChange("first", "another-provider"));
+    await act(async () => props.onModelChange("first", "other/fast"));
     expect(renderChat.mock.calls.map(([props]) => props.session.session_id)).toEqual(["first"]);
-    expect(renderChat.mock.calls[0][0].provider).toBe("another-provider");
+    expect(renderChat.mock.calls[0][0].model_ref).toBe("other/fast");
   });
 
   it("opens a blank New chat after deleting the selected session", async () => {

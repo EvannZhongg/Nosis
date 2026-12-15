@@ -1,6 +1,6 @@
 """Compare per-session processes with the resident Bridge using real model calls.
 
-Run with the project's Python: scripts/benchmark_bridge_startup.py --provider deepseek.
+Run with the project's Python: scripts/benchmark_bridge_startup.py --model-ref deepseek/deepseek-flash.
 Credentials are read locally and copied only into temporary configuration files.
 Each sample requests a tiny reply with tools, memory and title generation disabled.
 """
@@ -172,13 +172,15 @@ def benchmark(args):
         with zipfile.ZipFile(io.BytesIO(archive)) as zipped:
             zipped.extractall(source)
         original = json.loads((args.config / "provider_config.json").read_text(encoding="utf-8"))
-        provider = args.provider or original["main_agent"]["provider"]
-        chosen = original["providers"][provider]
+        model_ref = args.model_ref or original["main_agent"]["model"]
+        provider, alias = model_ref.split("/")
+        connection = original["providers"][provider]
+        chosen = connection["models"][alias]
         route = chosen["model"].partition("/")[0]
         if not chosen.get("api") and "/" in chosen["model"] and route not in {"openai", "deepseek"}:
             raise ValueError("This request-timing probe requires a native OpenAI-compatible provider")
         commit = subprocess.check_output(["git", "rev-parse", args.baseline], cwd=ROOT, text=True).strip()
-        results = {"provider": provider, "model": chosen["model"], "baseline_commit": commit, "baseline": [], "resident": []}
+        results = {"model_ref": model_ref, "model": chosen["model"], "baseline_commit": commit, "baseline": [], "resident": []}
         for mode, code in (("baseline", source), ("resident", ROOT)):
             config = root / mode / "config"
             workspace = root / mode / "workspace"
@@ -207,8 +209,8 @@ def benchmark(args):
                 agent["skills"] = {"global_paths": [], "workspace_paths": []}
                 agent["main_agent"]["tools"] = {name: False for name in agent["main_agent"]["tools"]}
                 provider_document = {
-                    "main_agent": {"provider": provider}, "fast_model": {"provider": provider},
-                    "subagent": {"provider": provider}, "providers": {provider: chosen},
+                    "main_agent": {"model": model_ref}, "fast_model": {"model": model_ref},
+                    "subagent": {"model": model_ref}, "providers": {provider: connection},
                 }
             (config / "agent_config.json").write_text(json.dumps(agent), encoding="utf-8")
             (config / "provider_config.json").write_text(json.dumps(provider_document), encoding="utf-8")
@@ -239,7 +241,7 @@ def benchmark(args):
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--provider")
+    parser.add_argument("--model-ref")
     parser.add_argument("--samples", type=int, default=3)
     parser.add_argument("--baseline", default="HEAD")
     parser.add_argument("--assembly-only", action="store_true", help="Use configured tools/plugins/MCP without sending a model request")

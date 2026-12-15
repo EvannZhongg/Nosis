@@ -72,7 +72,7 @@ python scripts/install.py
 | `/sessions` | 恢复当前工作区的会话 |
 | `/new` | 在当前工作区新建 Session |
 | `/permissions` | 查看与切换三种权限 preset |
-| `/model` | 从已配置的 Provider 中选择当前会话模型 |
+| `/model` | 先选服务商，再在模型列表中选择当前会话模型，两级均可翻页 |
 | `/provider` | 查看模型、Skill、Plugin 和 MCP 配置概览 |
 | `/refresh` | 空闲时重载运行环境，保留会话、计划与权限 |
 | `/status` | 查看工作区、会话、运行状态、模型与权限 |

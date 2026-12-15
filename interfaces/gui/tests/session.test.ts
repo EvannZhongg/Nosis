@@ -42,7 +42,7 @@ const snapshot: Incoming = {
   type: "runtime_state", cache_usage: null,
   phase: "inactive",
   turn_id: null,
-  provider: "default",
+  model_ref: "default",
   permission_preset: "ask_for_approval",
   context_window: null,
   jobs: [],
@@ -105,10 +105,10 @@ describe("SessionSocket synchronization", () => {
     }]);
 
     FakeWebSocket.latest.receive({
-      type: "session_ready", protocol_version: 11,
+      type: "session_ready", protocol_version: 12,
       session_id: "session-1",
       workspace: "/workspace",
-      provider: "default",
+      model_ref: "default",
       model: "test/model",
       resumed: false,
       message_count: 0,
@@ -186,7 +186,7 @@ describe("SessionSocket synchronization", () => {
     });
     const choices = [
       { type: "workspace_set", workspace: "/selected-workspace" },
-      { type: "provider_set", provider: "selected-model" },
+      { type: "model_set", model_ref: "selected-model" },
       { type: "permission_set", preset: "workspace_access" },
     ] satisfies Outgoing[];
     socket.send(choices[0]);
@@ -233,14 +233,14 @@ describe("SessionSocket synchronization", () => {
         onClose: () => {},
         onError: () => {},
       });
-      socket.send({ type: "provider_set", provider: "second" });
+      socket.send({ type: "model_set", model_ref: "second" });
       socket.send({ type: "workspace_set", workspace: "/new-workspace" });
       socket.send({ type: "runtime_refresh" });
       socket.send({ type: "permission_set", preset: "workspace_access" });
       FakeWebSocket.latest.open();
       FakeWebSocket.latest.receive({ ...snapshot, phase, turn_id: "active-turn" });
 
-      expect(rejected.mock.calls).toEqual([["provider_set"], ["workspace_set"], ["runtime_refresh"]]);
+      expect(rejected.mock.calls).toEqual([["model_set"], ["workspace_set"], ["runtime_refresh"]]);
       expect(FakeWebSocket.latest.sent.slice(1).map((message) => JSON.parse(message))).toEqual([
         { type: "permission_set", preset: "workspace_access" },
       ]);
@@ -249,8 +249,8 @@ describe("SessionSocket synchronization", () => {
 
       FakeWebSocket.latest.receive({ ...snapshot, phase: "idle" });
       expect(FakeWebSocket.latest.sent).toHaveLength(3);
-      socket.send({ type: "provider_set", provider: "second" });
-      expect(JSON.parse(FakeWebSocket.latest.sent.at(-1)!)).toEqual({ type: "provider_set", provider: "second" });
+      socket.send({ type: "model_set", model_ref: "second" });
+      expect(JSON.parse(FakeWebSocket.latest.sent.at(-1)!)).toEqual({ type: "model_set", model_ref: "second" });
     },
   );
 
@@ -264,7 +264,7 @@ describe("SessionSocket synchronization", () => {
       onClose: () => {},
       onError: () => {},
     });
-    socket.send({ type: "provider_set", provider: "second" });
+    socket.send({ type: "model_set", model_ref: "second" });
     socket.send({ type: "workspace_set", workspace: "/new-workspace" });
     FakeWebSocket.latest.open();
     FakeWebSocket.latest.receive({ ...snapshot, replayed: true, event_sequence: 2 });
@@ -274,7 +274,7 @@ describe("SessionSocket synchronization", () => {
 
     FakeWebSocket.latest.receive({ ...snapshot, phase: "running", turn_id: "active-turn", event_sequence: 8 });
     expect(FakeWebSocket.latest.sent).toHaveLength(1);
-    expect(rejected.mock.calls).toEqual([["provider_set"], ["workspace_set"]]);
+    expect(rejected.mock.calls).toEqual([["model_set"], ["workspace_set"]]);
   });
 
   it("guards changes made before React renders the active phase and unlocks after completion", () => {
@@ -290,15 +290,15 @@ describe("SessionSocket synchronization", () => {
     FakeWebSocket.latest.open();
     FakeWebSocket.latest.receive(snapshot);
     socket.send({ type: "user_turn", turn_id: "t1", text: "hello" });
-    socket.send({ type: "provider_set", provider: "second" });
-    expect(rejected).toHaveBeenCalledWith("provider_set");
+    socket.send({ type: "model_set", model_ref: "second" });
+    expect(rejected).toHaveBeenCalledWith("model_set");
     expect(FakeWebSocket.latest.sent).toHaveLength(2);
 
     FakeWebSocket.latest.receive({
       type: "turn_completed", turn_id: "t1", usage: null,
       runtime: { ...snapshot, phase: "idle" },
     });
-    socket.send({ type: "provider_set", provider: "second" });
+    socket.send({ type: "model_set", model_ref: "second" });
     expect(FakeWebSocket.latest.sent).toHaveLength(3);
   });
 });

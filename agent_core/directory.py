@@ -13,7 +13,7 @@ from .file_lock import acquire_file_lock
 
 
 _CORRUPTION = {sqlite3.SQLITE_CORRUPT, sqlite3.SQLITE_NOTADB}
-SCHEMA_VERSION = 2
+SCHEMA_VERSION = 3
 _VISIBLE = "parent_session_id IS NULL AND has_activity = 1 AND journal_mtime_ns IS NOT NULL"
 _SESSION_ORDER = "journal_mtime_ns DESC, session_id DESC"
 _SCHEMA = f"""
@@ -36,7 +36,7 @@ CREATE TABLE sessions (
     title TEXT NOT NULL,
     title_source TEXT NOT NULL,
     has_activity INTEGER NOT NULL,
-    provider TEXT,
+    model_ref TEXT,
     permission_preset TEXT,
     forked_from TEXT,
     fork_anchor_id TEXT,
@@ -232,19 +232,19 @@ def upsert_session(
     result = db.execute(
         """INSERT INTO sessions (
                session_id, workspace_id, parent_session_id, created, updated,
-               title, title_source, has_activity, provider, permission_preset,
+               title, title_source, has_activity, model_ref, permission_preset,
                forked_from, fork_anchor_id, item_cursor, archived_item_cursor,
                compression_count, routing_summary, routing_summary_item_cursor, journal_mtime_ns
            ) VALUES (
                :session_id, :workspace_id, :parent_session_id, :created, :updated,
-               :title, :title_source, :has_activity, :provider, :permission_preset,
+               :title, :title_source, :has_activity, :model_ref, :permission_preset,
                :forked_from, :fork_anchor_id, :item_cursor, :archived_item_cursor,
                :compression_count, :routing_summary, :routing_summary_item_cursor, :journal_mtime_ns
            ) ON CONFLICT(session_id) DO UPDATE SET
                workspace_id = excluded.workspace_id, created = excluded.created,
                updated = excluded.updated, title = excluded.title,
                title_source = excluded.title_source, has_activity = excluded.has_activity,
-               provider = excluded.provider, permission_preset = excluded.permission_preset,
+               model_ref = excluded.model_ref, permission_preset = excluded.permission_preset,
                forked_from = excluded.forked_from, fork_anchor_id = excluded.fork_anchor_id,
                item_cursor = excluded.item_cursor, archived_item_cursor = excluded.archived_item_cursor,
                compression_count = excluded.compression_count, routing_summary = excluded.routing_summary,
@@ -252,7 +252,7 @@ def upsert_session(
                journal_mtime_ns = coalesce(excluded.journal_mtime_ns, sessions.journal_mtime_ns)
            WHERE sessions.parent_session_id IS excluded.parent_session_id""",
         {
-            "provider": None, "permission_preset": None,
+            "model_ref": None, "permission_preset": None,
             "forked_from": None, "fork_anchor_id": None,
             **metadata,
             "parent_session_id": parent_session_id(directory),

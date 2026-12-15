@@ -23,7 +23,7 @@ attached channels.
 | `session_channel` | Managed Bridge and Session Host | Registers a Session opened by Scheduler. Internal. |
 | `idle_only`, `channel_busy` | BridgeServer and resident Session Host | Idle-only release is refused while turns or Session jobs are pending. Public. |
 | `user_steer`, `cancel`, interaction responses, `permission_set` | Channel Bridge routing → existing Runtime controls | Routed while a turn runs; IDs are unique only within their channel. Public. |
-| `provider_set`, `workspace_set`, session listing/history | Channel serve loop → Runtime | Serialized with turns. Public. |
+| `model_set`, `workspace_set`, session listing/history | Channel serve loop → Runtime | Serialized with turns. Public. |
 | `settings_*` | Channel Bridge → Runtime SettingsStore | First-party configuration editor schema. Internal; not a stable configuration API. |
 | event sequence and transcript checkpoint | Channel Bridge EventStream | Per-channel sequence, authoritative transcript replacement. Public. |
 | `resume_after` | Channel Bridge EventStream → GUI ActiveSession | Host delivery cursor; not a stdio reconnect API. Internal metadata. |
@@ -44,7 +44,14 @@ transport message, failed startup — ends the process with exit code 1. Closing
 stdin routes the same Runtime shutdown as an explicit `shutdown`. There is no
 shutdown acknowledgment, and transport exit can happen without a terminal event.
 
-Major 11 changes the effect of opening a Session. After the ready/snapshot
+Major 12 selects a model by `model_ref` (`provider/profile`) in `open_session`,
+`model_set`, ready events and runtime snapshots. `model_changed` and
+`runtime_refreshed` carry both the reference and the configured `model`.
+The reference identifies the Session choice even when several profiles use
+the same service model. The Runtime resolves connection details and rebuilds
+the execution plane on profile changes. Clients must update to this major.
+
+Major 11 changed the effect of opening a Session. After the ready/snapshot
 pair, pending Job results can trigger a model call without new user input.
 Core records results in the Journal and acknowledges each delivery in the same
 event as the conversation message. Runtime rebuilds pending work from those

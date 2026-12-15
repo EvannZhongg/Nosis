@@ -32,14 +32,14 @@ from .workspace import WorkspaceResolver
 
 
 # Messages the browser may forward to the bridge verbatim. ``open_session``
-# is excluded because the server owns the Workspace and provider selection.
+# is excluded because the server owns the Workspace and model selection.
 RELAYED_MESSAGE_TYPES = frozenset(
     {
         "user_turn",
         "user_steer",
         "approval_response",
         "permission_set",
-        "provider_set",
+        "model_set",
         "workspace_set",
         "runtime_refresh",
         "user_question_response",
@@ -172,7 +172,7 @@ def create_sessions_router(
                         for item in session.items
                     ],
                     "workspace": session.workspace,
-                    "provider": store.provider_for(session.session_id),
+                    "model_ref": store.model_ref_for(session.session_id),
                     "permission_preset": session.permission_preset.value,
                     "context_window": None,
                     "cache_usage": cache_usage_to_dict(session.cache_usage),
@@ -216,7 +216,7 @@ def create_sessions_router(
                         for item in forked.items
                     ],
                     "workspace": forked.workspace,
-                    "provider": store.provider_for(forked.session_id),
+                    "model_ref": store.model_ref_for(forked.session_id),
                     "permission_preset": forked.permission_preset.value,
                     "context_window": None,
                     "event_sequence": 0,
@@ -239,13 +239,13 @@ def create_sessions_router(
     @router.delete("/api/active-sessions/{session_id}")
     async def release_active_session(
         session_id: str,
-        provider: str | None = None,
+        model_ref: str | None = None,
         attachment_id: str | None = None,
     ) -> dict[str, bool]:
         try:
             released = await active_sessions.release_idle(
                 session_id,
-                provider=provider,
+                model_ref=model_ref,
                 attachment_id=attachment_id,
             )
         except SessionRunningError as error:
@@ -426,14 +426,14 @@ def _open_session_message(
     if not isinstance(session_id, str) or not session_id:
         raise ValueError("'session_id' must be a non-empty string")
 
-    provider = opening.get("provider")
-    if provider is not None and provider not in models:
+    model_ref = opening.get("model_ref")
+    if model_ref is not None and (not isinstance(model_ref, str) or model_ref not in models):
         raise ValueError("请选择已配置的模型。")
 
     return {
         "type": "open_session",
         "session_id": session_id,
-        "provider": provider,
+        "model_ref": model_ref,
     }
 
 

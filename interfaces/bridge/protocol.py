@@ -30,7 +30,7 @@ from agent_core import (
 from agent_core.usage import cache_usage_to_dict, usage_to_dict
 
 
-PROTOCOL_VERSION = 11
+PROTOCOL_VERSION = 12
 
 
 class ProtocolError(ValueError):
@@ -44,7 +44,7 @@ class SessionAlreadyOpenError(ProtocolError):
 
 COMMAND_TYPES = frozenset({
     "open_session", "user_turn", "user_steer", "cancel", "approval_response",
-    "user_question_response", "user_question_cancel", "permission_set", "provider_set", "workspace_set",
+    "user_question_response", "user_question_cancel", "permission_set", "model_set", "workspace_set",
     "list_sessions", "list_workspaces", "load_session", "session_snapshot", "settings_get",
     "settings_provider_save", "settings_agent_save", "settings_routing_save",
     "runtime_refresh",
@@ -139,7 +139,7 @@ def session_ready_message(
     *,
     session_id: str,
     workspace: str,
-    provider: str,
+    model_ref: str,
     model: str,
     resumed: bool,
     message_count: int,
@@ -150,7 +150,7 @@ def session_ready_message(
         "protocol_version": PROTOCOL_VERSION,
         "session_id": session_id,
         "workspace": workspace,
-        "provider": provider,
+        "model_ref": model_ref,
         "model": model,
         "resumed": resumed,
         "message_count": message_count,
@@ -172,7 +172,7 @@ def runtime_state_message(
     turn_id: str | None = None,
     approval: dict[str, object] | None = None,
     question: dict[str, object] | None = None,
-    provider: str | None = None,
+    model_ref: str | None = None,
     permission_preset: str = "ask_for_approval",
     context_window: dict[str, object] | None = None,
     cache_usage: dict[str, int] | None = None,
@@ -193,7 +193,7 @@ def runtime_state_message(
         "turn_id": turn_id,
         "approval": approval,
         "question": question,
-        "provider": provider,
+        "model_ref": model_ref,
         "permission_preset": permission_preset,
         "context_window": context_window,
         "cache_usage": cache_usage,
@@ -210,7 +210,7 @@ def runtime_state_message(
 
 def inactive_runtime_state(
     *,
-    provider: str | None = None,
+    model_ref: str | None = None,
     workspace: str | None = None,
     cache_usage: dict[str, int] | None = None,
     event_sequence: int | None = None,
@@ -218,7 +218,7 @@ def inactive_runtime_state(
     """Build a placeholder snapshot before an execution plane is available."""
     return runtime_state_message(
         phase="inactive",
-        provider=provider,
+        model_ref=model_ref,
         workspace=workspace,
         cache_usage=cache_usage,
         event_sequence=event_sequence,

@@ -49,7 +49,7 @@ Bridge 路由的输入包括：
 
 - `user_turn`、`user_steer` 和 `cancel`
 - `approval_response` 与 `user_question_response`
-- `permission_set`、`provider_set` 和 `workspace_set`
+- `permission_set`、`model_set` 和 `workspace_set`
 - Session 列表与历史加载
 - 设置读取及 Provider、Agent、路由更新
 - 进程级 `close_channel` 是关闭通道，`shutdown` 是结束连接。常驻宿主继续管理已附着过的 Runtime。

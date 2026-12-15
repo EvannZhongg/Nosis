@@ -118,7 +118,7 @@ class MetadataDirectoryTest(unittest.TestCase):
             session.add_item("user", "first question")
             session.set_permission_preset(PermissionPreset.FULL_ACCESS)
             session.finish_turn("completed")
-        self.store.set_provider("main", "provider", self.workspace)
+        self.store.set_model_ref("main", "provider", self.workspace)
         self.store.set_title("main", "会话", "manual")
         self.store.set_routing_summary("main", "摘要", 1)
         self.store.record_activity("main")
@@ -170,7 +170,7 @@ class MetadataDirectoryTest(unittest.TestCase):
         session = Session("main")
         session.add_item("user", "hello")
         self.store.append_events("main", session.journal, self.workspace)
-        self.store.set_provider("main", "saved", self.workspace)
+        self.store.set_model_ref("main", "saved", self.workspace)
         self.store.append_events("other", session.journal, self.workspace)
         files = [self.session / "session.json", self.session.parent / "workspace.json"]
         before = [path.stat().st_mtime_ns for path in files]
@@ -180,8 +180,8 @@ class MetadataDirectoryTest(unittest.TestCase):
         self.assertEqual(self.store.list_sessions(), [])
         with self.store.open_journal("main"):
             self.assertEqual(self.store.load("main").items[0].content, "hello")
-        self.assertEqual(self.rows("SELECT session_id, provider FROM sessions"),
-                         [{"session_id": "main", "provider": "saved"}])
+        self.assertEqual(self.rows("SELECT session_id, model_ref FROM sessions"),
+                         [{"session_id": "main", "model_ref": "saved"}])
         self.assertEqual([path.stat().st_mtime_ns for path in files], before)
         with self.store.open_journal("other", self.workspace):
             self.assertEqual(len(self.store.list_workspace_sessions(self.workspace)), 2)

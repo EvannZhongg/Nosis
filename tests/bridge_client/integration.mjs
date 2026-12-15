@@ -89,7 +89,7 @@ const timeout = setTimeout(() => {
   console.error(JSON.stringify({ stage, messages, diagnostics: client.diagnostics() }));
   void client.shutdown();
 }, 45000);
-client.send({ type: 'open_session', workspace: process.cwd(), session_id: null, provider: 'fixture' }, 'main');
+client.send({ type: 'open_session', workspace: process.cwd(), session_id: null, model_ref: 'fixture/default' }, 'main');
 const result = await client.closed;
 clearTimeout(timeout);
 assert.equal(stage, 'done', JSON.stringify({ stage, messages, diagnostics: client.diagnostics() }));

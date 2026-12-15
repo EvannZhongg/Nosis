@@ -45,7 +45,7 @@ class WorkspaceMetadataTest(unittest.TestCase):
             lambda: self.store.bind_workspace("bound", self.workspace),
             lambda: self.enterContext(self.store.open_journal("opened", self.workspace)),
             lambda: self.store.append_events("appended", session.journal, self.workspace),
-            lambda: self.store.set_provider("provider", "main", self.workspace),
+            lambda: self.store.set_model_ref("provider", "main", self.workspace),
             lambda: self.store.set_permission_preset("permission", PermissionPreset.FULL_ACCESS, self.workspace),
         )
         for index, action in enumerate(actions):
@@ -77,7 +77,7 @@ class WorkspaceMetadataTest(unittest.TestCase):
                 session.finish_turn("completed")
             self.advance()
             self.store.append_events("second", session.journal)
-            self.store.set_provider("first", "main", self.workspace)
+            self.store.set_model_ref("first", "main", self.workspace)
             self.store.set_permission_preset("second", PermissionPreset.FULL_ACCESS, self.workspace)
             self.store.set_title("first", "Renamed", "manual")
             self.store.load("first")

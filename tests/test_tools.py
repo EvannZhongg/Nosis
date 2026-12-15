@@ -868,7 +868,7 @@ class ScheduledTaskToolTest(unittest.TestCase):
             store = JsonlSessionStore(sessions_directory)
             session = Session("origin")
             store.bind_workspace(session.session_id, workspace.path)
-            store.set_provider(session.session_id, "configured", workspace.path)
+            store.set_model_ref(session.session_id, "configured", workspace.path)
             scheduler = SchedulerService(root / "schedule.jsonl")
             context = scheduled_context_for(
                 workspace,
@@ -894,7 +894,7 @@ class ScheduledTaskToolTest(unittest.TestCase):
                     self.assertEqual(result.output["permission_preset"], preset.value)
                     self.assertEqual(store.load(scheduled_session).permission_preset, preset)
                     self.assertEqual(store.workspace_for(scheduled_session), str(workspace.path))
-                    self.assertEqual(store.provider_for(scheduled_session), "configured")
+                    self.assertEqual(store.model_ref_for(scheduled_session), "configured")
 
 
 class ToolSetTest(unittest.TestCase):

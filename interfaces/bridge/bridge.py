@@ -130,7 +130,7 @@ class Bridge:
             elif type == "session_open_failed" and self.host.sessions.session is not None:
                 state = self._runtime_snapshot()
             elif type in {
-                "permission_changed", "provider_changed", "workspace_changed",
+                "permission_changed", "model_changed", "workspace_changed",
                 "plan_updated", "context_window", "model_completed", "compression_completed", "job_status", "fatal",
                 "turn_completed", "turn_cancelled", "turn_failed",
                 "runtime_refreshed", "runtime_refresh_failed",
@@ -394,7 +394,7 @@ class Bridge:
             turn_id=self.host.turns.turn_id,
             approval=self._approval,
             question=self._question,
-            provider=self.host.sessions.provider_name,
+            model_ref=self.host.sessions.model_ref,
             context_window=(
                 context_window_to_dict(plane.context_window)
                 if plane is not None and plane.context_window is not None
@@ -537,8 +537,8 @@ class Bridge:
             self.run_turn(message)
         elif kind == "permission_set":
             self._set_permission_preset(message)
-        elif kind == "provider_set":
-            self._set_provider(message)
+        elif kind == "model_set":
+            self._set_model(message)
         elif kind == "workspace_set":
             self._set_workspace(message)
         elif kind == "runtime_refresh":
@@ -565,7 +565,7 @@ class Bridge:
         resumed = self.host.open_session(
             Path(str(message["workspace"])),
             session_id=self._bound_session_id or session_id,
-            provider=message.get("provider"),
+            model_ref=message.get("model_ref"),
         )
         self._on_session_opened(resumed and bool(session_id))
 
@@ -584,8 +584,8 @@ class Bridge:
         self.emit(**session_ready_message(
             session_id=state.session.session_id,
             workspace=str(state.workspace.path),
-            provider=state.provider_name,
-            model=load_model_options(self.host.config_directory / "provider_config.json")[1][state.provider_name],
+            model_ref=state.model_ref,
+            model=load_model_options(self.host.config_directory / "provider_config.json")[1][state.model_ref],
             resumed=resumed,
             message_count=len(state.session.items),
             permission_preset=state.session.permission_preset.value,
@@ -597,12 +597,12 @@ class Bridge:
         self.host.set_permission_preset(preset)
         self.emit("permission_changed", preset=preset.value)
 
-    def _set_provider(self, message: dict[str, object]) -> None:
-        provider = message.get("provider")
-        if not isinstance(provider, str) or not provider:
-            raise ValueError("provider must be a non-empty string")
-        changed, model = self.host.change_provider(provider)
-        self.emit("provider_changed", provider=provider, model=model)
+    def _set_model(self, message: dict[str, object]) -> None:
+        model_ref = message.get("model_ref")
+        if not isinstance(model_ref, str) or not model_ref:
+            raise ValueError("model_ref must be a non-empty string")
+        changed, model = self.host.change_model(model_ref)
+        self.emit("model_changed", model_ref=model_ref, model=model)
         if changed:
             self._emit_runtime_state("inactive")
 
@@ -617,14 +617,14 @@ class Bridge:
 
     def _refresh_runtime(self) -> None:
         try:
-            provider, model = self.host.refresh_runtime()
+            model_ref, model = self.host.refresh_runtime()
         except Exception as error:
             self.emit(
                 "runtime_refresh_failed",
                 error=runtime_failure_to_dict(runtime_error_info(error)),
             )
         else:
-            self.emit("runtime_refreshed", provider=provider, model=model)
+            self.emit("runtime_refreshed", model_ref=model_ref, model=model)
 
     def run_turn(self, message: dict[str, object]) -> None:
         self.host.run_turn(

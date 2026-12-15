@@ -388,7 +388,7 @@ class JsonlSessionStore:
             metadata["permission_preset"] = preset.value
             self._save_metadata(directory, metadata)
 
-    def provider_for(self, session_id: str) -> str | None:
+    def model_ref_for(self, session_id: str) -> str | None:
         _validate_session_id(session_id)
         with self._locked_session(session_id):
             if not self._group_by_workspace:
@@ -396,20 +396,20 @@ class JsonlSessionStore:
             current = self._find_session_directory(session_id)
             if current is None:
                 return None
-            value = _session_metadata(current).get("provider")
+            value = _session_metadata(current).get("model_ref")
             return value if isinstance(value, str) and value else None
 
-    def set_provider(
+    def set_model_ref(
         self,
         session_id: str,
-        provider: str,
+        model_ref: str,
         workspace: Path | str,
     ) -> None:
         with self._locked_session(session_id):
             directory = session_directory(self._directory, workspace, session_id)
             self._ensure_session_metadata(directory, workspace)
             metadata = _session_metadata(directory)
-            metadata["provider"] = provider
+            metadata["model_ref"] = model_ref
             self._save_metadata(directory, metadata)
 
     def append_events(

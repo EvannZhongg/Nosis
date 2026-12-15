@@ -40,9 +40,9 @@ class FakeWebSocket {
 
 const noop = () => {};
 const session = { session_id: "connection", workspace: "/workspace", items: [], permission_preset: "full_access" as const };
-const providers = [{ id: "test", model: "test/model" }];
+const providers = [{ id: "test", models: { main: { model: "test/model" }, fast: { model: "test/small" } } }];
 const snapshot: Incoming = {
-  type: "runtime_state", phase: "idle", turn_id: null, provider: "test",
+  type: "runtime_state", phase: "idle", turn_id: null, model_ref: "test/main",
   permission_preset: "full_access", context_window: null, cache_usage: null,
   jobs: [], approval: null, question: null, plan: null, event_sequence: 12,
 };
@@ -51,7 +51,7 @@ let runtime: SessionRuntime;
 function Harness({ selected = true }: { selected?: boolean }) {
   runtime = useSessionRuntime({
     session, selected, contextWindow: null, workspaceOptions: [], backgroundActive: false,
-    providers, provider: "test", onProviderChange: noop, onBusyChange: noop,
+    providers, model_ref: "test/main", onModelChange: noop, onBusyChange: noop,
     onContextWindowChange: noop, onSessionAvailable: noop, onTurnEnd: noop, onInitialPromptConsumed: noop,
   });
   return null;

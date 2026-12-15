@@ -259,11 +259,17 @@ pre { overflow: auto; white-space: pre-wrap; overflow-wrap: anywhere; font-famil
 .attachment-input { display: none; }
 .composer-bottom { display: flex; align-items: center; }
 .model-selector { display: flex; align-items: center; position: relative; min-width: 0; max-width: 55%; color: #74829b; }
-.model-selector select { appearance: none; width: 100%; min-width: 0; border: 0; border-radius: 5px; background: transparent; padding: 6px 20px 6px 5px; color: inherit; font-size: 11px; cursor: pointer; text-overflow: ellipsis; }
-.model-selector select:hover { background: #f3f5f9; }
-.model-selector select:focus-visible { outline: 2px solid #a7b5d2; }
-.model-selector select:disabled { opacity: .55; cursor: default; }
-.model-selector > svg { position: absolute; right: 5px; pointer-events: none; }
+.model-selector button { border: 0; background: transparent; }
+.model-trigger { display: flex; align-items: center; gap: 5px; min-width: 0; padding: 6px 5px; border-radius: 5px; color: inherit; font-size: 11px; }
+.model-trigger span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.model-selector svg { flex-shrink: 0; }
+.model-selector button:hover, .model-option[aria-pressed=true] { background: #f3f5f9; }
+.model-selector button:focus-visible { outline: 2px solid #a7b5d2; outline-offset: -2px; }
+.model-menu { position: absolute; bottom: calc(100% + 4px); left: 0; z-index: 5; width: min(290px, 70vw); max-height: min(340px, 50vh); overflow-y: auto; overscroll-behavior: contain; padding: 5px; border: 1px solid #dfe4ed; border-radius: 10px; background: white; box-shadow: 0 8px 24px #20385c18; }
+.model-menu button { display: flex; align-items: center; gap: 7px; width: 100%; text-align: left; padding: 8px; border-radius: 6px; font-size: 12px; color: #262b36; overflow-wrap: anywhere; }
+.model-menu [aria-expanded=false] svg:first-child { transform: rotate(-90deg); }
+.model-menu small { display: block; margin-left: auto; color: #65738a; font-size: 11px; }
+.model-menu .model-option { padding-left: 28px; justify-content: space-between; }
 .permission-selector { display: flex; align-items: center; position: relative; color: #74829b; }
 .permission-selector > svg:first-child { flex: none; margin-left: 4px; }
 .permission-selector select { appearance: none; border: 0; border-radius: 5px; background: transparent; padding: 6px 20px 6px 5px; color: inherit; font-size: 11px; cursor: pointer; }
@@ -458,7 +464,10 @@ pre { overflow: auto; white-space: pre-wrap; overflow-wrap: anywhere; font-famil
 .settings-field input:focus, .settings-field select:focus { border-color: #9dacc9; box-shadow: 0 0 0 3px #7184b50d; }
 .settings-field input:disabled { background: #f4f5f7; color: #929aa8; }
 .settings-field small { margin-top: -2px; color: #9ca5b3; font-size: 9px; font-weight: 400; line-height: 1.4; }
-.provider-options, .toggle-list { display: grid; gap: 8px; }
+.provider-model { margin: 14px 0; padding: 14px 0 0; border-top: 1px solid #edf0f4; }
+.provider-model-heading { display: flex; align-items: center; justify-content: space-between; gap: 10px; margin-bottom: 12px; }
+.provider-model-heading label { display: flex; align-items: center; gap: 6px; color: #626d80; font-size: 11px; }
+.toggle-list { display: grid; gap: 8px; }
 .settings-toggle { position: relative; display: flex; align-items: center; gap: 10px; padding: 10px 11px; border: 1px solid #e5e8ee; border-radius: 7px; background: #fafbfc; color: #596477; cursor: pointer; }
 .settings-toggle:hover { border-color: #cdd5e1; }
 .settings-toggle.compact { min-height: 44px; padding: 8px 10px; }

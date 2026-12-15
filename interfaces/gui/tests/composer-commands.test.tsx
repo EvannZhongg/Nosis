@@ -15,7 +15,7 @@ const onSessionAvailable = vi.fn();
 const onTitleChange = vi.fn();
 const noop = () => {};
 const session = { session_id: "commands", workspace: "/workspace", items: [], permission_preset: "full_access" as const };
-const providers = [{ id: "test", model: "test/model" }];
+const providers = [{ id: "test", models: { main: { model: "test/model" }, fast: { model: "test/small" } } }];
 
 vi.mock("../src/session", () => ({
   SessionSocket: class {
@@ -29,7 +29,7 @@ vi.mock("../src/session", () => ({
 function TestComposer() {
   const runtime = useSessionRuntime({
     session, selected: true, contextWindow: null, workspaceOptions: [], backgroundActive: false,
-    providers, provider: "test", onProviderChange: noop, onBusyChange: noop,
+    providers, model_ref: "test/main", onModelChange: noop, onBusyChange: noop,
     onContextWindowChange: noop, onSessionAvailable, onTitleChange, onTurnEnd, onInitialPromptConsumed: noop,
   });
   return <AssistantRuntimeProvider runtime={runtime.assistantRuntime}><ThreadPrimitive.Root className="thread">
@@ -41,7 +41,7 @@ describe("composer commands", () => {
   let container: HTMLDivElement;
   let root: Root;
   const snapshot: Incoming = {
-    type: "runtime_state", phase: "idle", turn_id: null, provider: "test",
+    type: "runtime_state", phase: "idle", turn_id: null, model_ref: "test/main",
     permission_preset: "full_access", context_window: null, cache_usage: null,
     jobs: [], approval: null, question: null, plan: null,
   };
@@ -80,6 +80,18 @@ describe("composer commands", () => {
     await act(async () => connection.onMessage(message));
   }
 
+  it("expands a provider before switching to another model on the same connection", async () => {
+    await act(async () => container.querySelector<HTMLButtonElement>('[aria-label="选择模型"]')!.click());
+    expect(container.querySelector(".model-option")).toBeNull();
+    await act(async () => container.querySelector<HTMLButtonElement>(".model-menu button")!.click());
+    expect(sent).toEqual([]);
+    expect(container.querySelector(".model-menu")?.textContent).toContain("test/small");
+    await act(async () => container.querySelector<HTMLButtonElement>('.model-option[aria-pressed="false"]')!.click());
+    expect(sent).toEqual([{ type: "model_set", model_ref: "test/fast" }]);
+    expect(container.querySelector(".model-menu")).toBeNull();
+    expect(container.querySelector(".model-trigger")?.textContent).toBe("test/fast");
+  });
+
   it("applies title updates during a running turn without treating them as turn completion", async () => {
     await receive({ ...snapshot, phase: "running", turn_id: "active" });
     await receive({
@@ -100,7 +112,7 @@ describe("composer commands", () => {
     expect(container.textContent).toContain("正在重新加载运行环境");
     expect(container.querySelector('[aria-label="停止执行"]')).toBeNull();
     await receive({ ...snapshot, phase: "idle" });
-    await receive({ type: "runtime_refreshed", provider: "test", model: "test/model" });
+    await receive({ type: "runtime_refreshed", model_ref: "test/main", model: "test/model" });
     expect(container.textContent).toContain("运行环境已重新加载");
     expect(onTurnEnd).not.toHaveBeenCalled();
     expect(onSessionAvailable).not.toHaveBeenCalled();
@@ -150,7 +162,7 @@ describe("composer commands", () => {
     expect(sent).toEqual([{ type: "runtime_refresh" }]);
     expect(input().value).toBe("continue afterwards");
     await receive(snapshot);
-    await receive({ type: "runtime_refreshed", provider: "test", model: "test/model" });
+    await receive({ type: "runtime_refreshed", model_ref: "test/main", model: "test/model" });
     await key("Enter");
     expect(sent.at(-1)).toEqual(expect.objectContaining({ type: "user_turn", text: "continue afterwards" }));
   });

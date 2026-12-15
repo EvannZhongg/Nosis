@@ -1,4 +1,4 @@
-# Public Bridge protocol, major 11
+# Public Bridge protocol, major 12
 
 This is the local client API for third-party frontends. Install `nosis-agent`,
 start **`nosis-bridge`** as a child process, and exchange UTF-8 newline-delimited
@@ -15,7 +15,7 @@ There is no fixed small line limit: checkpoints can contain the full transcript.
 
 ## Stability and scope
 
-Every `session_ready` advertises `protocol_version: 11`. Clients must check this
+Every `session_ready` advertises `protocol_version: 12`. Clients must check this
 before using the session. A breaking change to documented public fields or
 semantics increments this major and is recorded in this document. Additive fields
 and event kinds may appear within a major; ignore unknown fields/events. This is
@@ -27,7 +27,7 @@ for a new Session. Use the stored Session ID to resume one.
 
 A standalone owner initializes configuration and warms the default provider SDK,
 tokenizer and TLS trust context once, without resolving credentials or calling a
-model, then emits `{"type":"bridge_ready","protocol_version":11}`. With a resident
+model, then emits `{"type":"bridge_ready","protocol_version":12}`. With a resident
 `nosis-server` for the same configuration directory, the process instead relays
 protocol messages to that host over its authenticated local endpoint; the host owns
 configuration initialization, warmup and `bridge_ready`.
@@ -100,13 +100,16 @@ Send the opening command first:
 To resume a stored Session, use its ID for both fields.
 Use an existing workspace directory accessible to the Bridge. Prefer absolute
 paths; relative paths resolve in the Bridge's cwd. A resumed session's stored
-workspace takes precedence. Optional `provider` selects a configured provider;
-otherwise the stored provider or configured default is used. `provider` is a
-configuration ID, not an arbitrary model name or credential.
+workspace takes precedence. Optional `model_ref` selects a configured profile,
+for example `gateway/fast`. The Runtime persists the chosen reference. If omitted,
+the saved Session reference takes precedence over `main_agent.model`.
+A reference combines the provider ID and its local profile ID with a slash.
+The separate `model` field reports the configured model name, which may itself
+contain slashes. Credentials stay in the Runtime.
 
 Successful open emits, in order:
 
-1. `session_ready`: protocol major, actual `session_id`, `workspace`, `provider`,
+1. `session_ready`: protocol major, actual `session_id`, `workspace`, `model_ref`,
    `model`, `resumed`, `message_count`, and `permission_preset`. Its `transcript`
    contains the restored conversation.
 2. `runtime_state`: the authoritative snapshot, including any Turn already
@@ -134,7 +137,7 @@ with `SessionAlreadyOpenError` and preserves the current binding. Use
 ordinary turn events. The scheduled Turn can send output and terminal events to
 an attached client. It uses the Session's permission preset and runs unattended.
 
-In major 11, opening a Session with undelivered Job results can start a model
+Opening a Session with undelivered Job results can start a model
 turn immediately after the initial `session_ready` and `runtime_state` pair.
 Clients must be ready to handle this event even before sending any user input.
 `{"type":"job_result_turn_started","turn_id":"…"}` announces a fresh ID
@@ -157,7 +160,7 @@ remain bound. No model request or conversation turn is created.
 
 Clients must disable refresh during an active turn; ordinary commands are
 processed serially by the Bridge. Runtime also enforces the idle requirement.
-Wait for `runtime_refreshed` (with `provider` and `model`) or
+Wait for `runtime_refreshed` (with `model_ref` and `model`) or
 `runtime_refresh_failed` (with a structured `error`). These events carry the
 current `runtime` snapshot. Assembly publishes `starting`, then `idle` on
 success or `failed` on failure. A failed refresh keeps the Bridge alive so the
@@ -179,7 +182,7 @@ Normal turns still check configuration changes automatically before executing.
 | `waiting_user` | Waiting for structured user response. |
 | `failed` | Execution plane startup failed, or a fatal process error occurred. |
 
-The snapshot also includes `turn_id`, `provider`, `permission_preset`,
+The snapshot also includes `turn_id`, `model_ref`, `permission_preset`,
 `context_window`, `cache_usage`, `jobs`, `approval`, `question`, `plan`, optional
 `workspace` and `runtime_warnings`. A standalone `runtime_state` or embedded
 `runtime` replaces the prior snapshot. Embedded snapshots are complete, not
@@ -199,7 +202,7 @@ turn: it is emitted before the terminal event. The process may have queued input
 | `user_question_cancel` | Outstanding `request_id`; cancel only the displayed question; its group Job continues with the remaining questions. |
 | `user_question_response` | Outstanding `request_id` and `answer: {question_id, option_ids?, text?}` for the displayed question. |
 | `permission_set` | `preset`; `permission_changed` with complete `runtime`. Can run during a turn. |
-| `provider_set` | Configured `provider`; `provider_changed` with `provider`, `model`, `runtime`. |
+| `model_set` | Configured `model_ref`; `model_changed` with `model_ref`, `model`, `runtime`. |
 | `workspace_set` | `workspace`; `workspace_changed` with actual path and `runtime`. |
 | `list_sessions` | `sessions_listed.sessions`: current workspace session summaries. |
 | `list_workspaces` | `workspaces_listed.workspaces`: absolute workspace paths with stored conversation history, most recently active first. |
@@ -208,7 +211,7 @@ turn: it is emitted before the terminal event. The process may have queued input
 | `runtime_refresh` | Idle-only forced re-assembly; `runtime_refreshed` or `runtime_refresh_failed` carrying the current `runtime` snapshot. |
 
 Permission presets are `ask_for_approval`, `workspace_access`, `full_access`.
-Responses confirm the Runtime's actual changes. Changing provider/workspace may
+Responses confirm the Runtime's actual changes. Changing model/workspace may
 also emit `runtime_state: inactive`. Send these changes while idle. Commands other
 than steer/cancel/interactions/permission are serialized behind an active
 turn within that channel. There is no generic RPC or universal request ID. Serialize listing/history requests if matching responses matters.
@@ -370,7 +373,7 @@ than clearing them on terminal turn events.
 `idle` means no active turn; jobs can remain active. Idle-only channel release is
 rejected while jobs run or a result check is queued. Rebuilding an ExecutionPlane
 first cancels and joins its jobs. These teardown cancellations remain available
-for delivery at the next safe point or Session reopen. Provider and Workspace changes use
+for delivery at the next safe point or Session reopen. Model and Workspace changes use
 this same resource boundary.
 
 ## Events, order and transcript checkpoints
@@ -457,9 +460,9 @@ Forced termination cannot guarantee completed persistence.
 
 ```text
 spawn nosis-bridge (pipes)
-receive bridge_ready; check protocol_version == 11
+receive bridge_ready; check protocol_version == 12
 send channel_command(chat-1, open_session)
-receive channel_event(chat-1, session_ready); check protocol_version == 11; apply checkpoint
+receive channel_event(chat-1, session_ready); check protocol_version == 12; apply checkpoint
 receive channel_event(chat-1, runtime_state); apply snapshot
 send channel_command(chat-1, user_turn) with a fresh turn_id
 receive/render events; answer interactions by request_id

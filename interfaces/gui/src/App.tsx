@@ -6,7 +6,7 @@ import { AppLayout } from "./AppLayout";
 import { initialRuntimeState, runtimeIsActive, type ContextWindow, type RuntimePhase } from "@nosis/protocol";
 import { deleteSession, forkSession, get, sessionUrl, type ModelOption, type ModelOptions, type Session, type SessionSearchMatch, type WorkspaceSessions } from "./api";
 
-type ActiveSession = Session & { provider: string | null; phase: RuntimePhase };
+type ActiveSession = Session & { model_ref: string | null; phase: RuntimePhase };
 const SELECTED_SESSION_KEY = "nosis.selectedSessionId";
 
 function newSession(workspace?: string | null): Session {
@@ -31,8 +31,8 @@ export function App() {
   const [error, setError] = useState("");
   const [workspaceVersion, setWorkspaceVersion] = useState(0);
   const [providers, setProviders] = useState<ModelOption[]>([]);
-  const [defaultProvider, setDefaultProvider] = useState<string>();
-  const [providerBySession, setProviderBySession] = useState<Record<string, string>>({});
+  const [defaultModel, setDefaultModel] = useState<string>();
+  const [modelBySession, setModelBySession] = useState<Record<string, string>>({});
   const [settingsSection, setSettingsSection] = useState<SettingsSection | null>(null);
   const [initialPrompts, setInitialPrompts] = useState<Record<string, string>>({});
   const [pendingFork, setPendingFork] = useState<{ sessionId: string; itemIndex: number; text: string } | null>(null);
@@ -71,8 +71,8 @@ export function App() {
           ...all.filter((item) => item.session_id !== restored.session_id),
         ]);
         setSelectedSessionId(restored.session_id);
-        if (restored.provider) {
-          setProviderBySession((all) => ({ ...all, [restored.session_id]: restored.provider! }));
+        if (restored.model_ref) {
+          setModelBySession((all) => ({ ...all, [restored.session_id]: restored.model_ref! }));
         }
         if (restored.context_window) {
           setContextBySession((all) => ({ ...all, [restored.session_id]: restored.context_window ?? null }));
@@ -97,8 +97,8 @@ export function App() {
   }, [restoringSession, selectedSessionId]);
   const refreshModels = useCallback(() => {
     get<ModelOptions>("/api/models").then((options) => {
-      setProviders(options.models);
-      setDefaultProvider(options.default);
+      setProviders(options.providers);
+      setDefaultModel(options.default);
     }).catch((error) => setError(String(error)));
   }, []);
   useEffect(() => { refreshModels(); }, [refreshModels]);
@@ -108,9 +108,9 @@ export function App() {
         ...all,
         ...Object.fromEntries(activeSessions.map((session) => [session.session_id, runtimeIsActive(session.phase)])),
       }));
-      setProviderBySession((all) => ({
+      setModelBySession((all) => ({
         ...all,
-        ...Object.fromEntries(activeSessions.flatMap((session) => session.provider ? [[session.session_id, session.provider]] : [])),
+        ...Object.fromEntries(activeSessions.flatMap((session) => session.model_ref ? [[session.session_id, session.model_ref]] : [])),
       }));
       setContextBySession((all) => ({
         ...all,
@@ -140,8 +140,8 @@ export function App() {
     try {
       const loaded = await get<Session>(sessionUrl(id));
       setChatSessions((all) => all.some((item) => item.session_id === id) ? all : [...all, loaded]);
-      if (loaded.provider) {
-        setProviderBySession((all) => ({ ...all, [id]: loaded.provider! }));
+      if (loaded.model_ref) {
+        setModelBySession((all) => ({ ...all, [id]: loaded.model_ref! }));
       }
       if (loaded.context_window) {
         setContextBySession((all) => ({ ...all, [id]: loaded.context_window ?? null }));
@@ -176,7 +176,7 @@ export function App() {
       if (selectedSessionIdRef.current === id) createNewChat();
       setBusyBySession((all) => { const next = { ...all }; delete next[id]; return next; });
       setContextBySession((all) => { const next = { ...all }; delete next[id]; return next; });
-      setProviderBySession((all) => { const next = { ...all }; delete next[id]; return next; });
+      setModelBySession((all) => { const next = { ...all }; delete next[id]; return next; });
       await refreshSessions();
     } catch (error) {
       setError(String(error));
@@ -194,8 +194,8 @@ export function App() {
     try {
       const forked = await forkSession(source.session_id, anchorId);
       setChatSessions((all) => [...all.filter((item) => item.session_id !== forked.session_id), forked]);
-      if (forked.provider) {
-        setProviderBySession((all) => ({ ...all, [forked.session_id]: forked.provider! }));
+      if (forked.model_ref) {
+        setModelBySession((all) => ({ ...all, [forked.session_id]: forked.model_ref! }));
       }
       setInitialPrompts((all) => ({ ...all, [forked.session_id]: content }));
       setSelectedSessionId(forked.session_id);
@@ -222,8 +222,8 @@ export function App() {
     }
   }, [refreshSessions]);
 
-  const handleProviderChange = useCallback((sessionId: string, provider: string) => {
-    setProviderBySession((all) => all[sessionId] === provider ? all : { ...all, [sessionId]: provider });
+  const handleModelChange = useCallback((sessionId: string, model_ref: string) => {
+    setModelBySession((all) => all[sessionId] === model_ref ? all : { ...all, [sessionId]: model_ref });
   }, []);
   const handleBusyChange = useCallback((sessionId: string, busy: boolean) => {
     setBusyBySession((all) => all[sessionId] === busy ? all : { ...all, [sessionId]: busy });
@@ -263,10 +263,10 @@ export function App() {
         <header className="chat-header"><div className="breadcrumb">Chat <ChevronRight size={14} /><span>{restoringSession ? "…" : selectedTitle}</span></div><span className="status-label"><span className={`status-dot ${busy ? "working" : ""}`} />{busy ? "Working" : "Ready"}</span></header>
         {error && <div className="error-banner" role="alert">{error}</div>}
         {!restoringSession && chatSessions.map((current) => {
-          const provider = providerBySession[current.session_id] ?? defaultProvider;
+          const model_ref = modelBySession[current.session_id] ?? defaultModel;
           const forkPreview = pendingFork?.sessionId === current.session_id ? pendingFork : undefined;
           return <div key={current.session_id} style={{ display: current.session_id === selectedSessionId ? "contents" : "none" }}><Chat session={current} selected={!pendingFork && current.session_id === selectedSessionId} searchTarget={searchTarget?.sessionId === current.session_id ? searchTarget : undefined} forkPreview={forkPreview} contextWindow={current.session_id === selectedSessionId ? contextWindow : contextBySession[current.session_id] ?? current.context_window ?? null} workspaceOptions={sessionGroups} backgroundActive={Boolean(busyBySession[current.session_id])}
-            providers={providers} provider={provider} onProviderChange={handleProviderChange} onBusyChange={handleBusyChange} onContextWindowChange={handleContextWindowChange} onTurnEnd={handleTurnEnd} onSessionAvailable={refreshSessions} onTitleChange={handleTitleChange} onWorkspaceChange={handleWorkspaceChange} onEditMessage={forkFromMessage} initialPrompt={initialPrompts[current.session_id]} onInitialPromptConsumed={handleInitialPromptConsumed} /></div>;
+            providers={providers} model_ref={model_ref} onModelChange={handleModelChange} onBusyChange={handleBusyChange} onContextWindowChange={handleContextWindowChange} onTurnEnd={handleTurnEnd} onSessionAvailable={refreshSessions} onTitleChange={handleTitleChange} onWorkspaceChange={handleWorkspaceChange} onEditMessage={forkFromMessage} initialPrompt={initialPrompts[current.session_id]} onInitialPromptConsumed={handleInitialPromptConsumed} /></div>;
         })}
       </main>
     </AppLayout>

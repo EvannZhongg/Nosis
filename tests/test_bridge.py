@@ -155,7 +155,7 @@ class ProtocolTest(unittest.TestCase):
     def test_initial_runtime_state_contract_and_independent_arrays(self) -> None:
         expected = {
             "type": "runtime_state", "phase": "inactive", "turn_id": None,
-            "approval": None, "question": None, "provider": None,
+            "approval": None, "question": None, "model_ref": None,
             "permission_preset": "ask_for_approval", "context_window": None,
             "cache_usage": None, "jobs": [], "runtime_warnings": [], "plan": None,
         }
@@ -169,10 +169,10 @@ class ProtocolTest(unittest.TestCase):
     def test_initial_runtime_state_preserves_attachment_context(self) -> None:
         totals = {"input_tokens": 100, "cache_read_tokens": 60}
         state = inactive_runtime_state(
-            provider="second", workspace="/workspace", cache_usage=totals, event_sequence=0,
+            model_ref="second/default", workspace="/workspace", cache_usage=totals, event_sequence=0,
         )
         self.assertEqual(state, {
-            **inactive_runtime_state(), "provider": "second", "workspace": "/workspace",
+            **inactive_runtime_state(), "model_ref": "second/default", "workspace": "/workspace",
             "cache_usage": totals, "event_sequence": 0,
         })
 
@@ -428,7 +428,7 @@ class ProtocolTest(unittest.TestCase):
             session_ready_message(
                 session_id="s1",
                 workspace="/tmp/work",
-                provider="test",
+                model_ref="test/default",
                 model="test/model",
                 resumed=False,
                 message_count=0,
@@ -436,10 +436,10 @@ class ProtocolTest(unittest.TestCase):
             ),
             {
                 "type": "session_ready",
-                "protocol_version": 11,
+                "protocol_version": 12,
                 "session_id": "s1",
                 "workspace": "/tmp/work",
-                "provider": "test",
+                "model_ref": "test/default",
                 "model": "test/model",
                 "resumed": False,
                 "message_count": 0,
@@ -461,7 +461,7 @@ class ProtocolTest(unittest.TestCase):
                 turn_id="t1",
                 approval=approval,
                 question=None,
-                provider="second",
+                model_ref="second/default",
                 permission_preset="full_access",
                 context_window={"input_tokens": 120},
                 event_sequence=12,
@@ -479,7 +479,7 @@ class ProtocolTest(unittest.TestCase):
                 "turn_id": "t1",
                 "approval": approval,
                 "question": None,
-                "provider": "second",
+                "model_ref": "second/default",
                 "permission_preset": "full_access",
                 "context_window": {"input_tokens": 120},
                 "cache_usage": None,
@@ -707,7 +707,7 @@ class PermissionProtocolTest(BridgeTestCase):
         bridge, stdout = self.make_bridge([], root)
         bridge.open_session(open_session_message(root, session_id="s"))
 
-        bridge._set_provider({"type": "provider_set", "provider": "second"})
+        bridge._set_model({"type": "model_set", "model_ref": "second/default"})
         bridge._set_workspace(
             {"type": "workspace_set", "workspace": str(next_workspace)}
         )
@@ -717,8 +717,8 @@ class PermissionProtocolTest(BridgeTestCase):
 
         self.assertIsNone(bridge.host.planes.current)
         self.assertEqual(
-            JsonlSessionStore(root / "sessions").provider_for("s"),
-            "second",
+            JsonlSessionStore(root / "sessions").model_ref_for("s"),
+            "second/default",
         )
         self.assertEqual(
             bridge.host.sessions.workspace.path,
@@ -731,7 +731,7 @@ class PermissionProtocolTest(BridgeTestCase):
         self.assertEqual(
             [message["type"] for message in emitted(stdout)[-5:]],
             [
-                "provider_changed",
+                "model_changed",
                 "runtime_state",
                 "workspace_changed",
                 "runtime_state",
@@ -763,8 +763,8 @@ class PermissionProtocolTest(BridgeTestCase):
                 wraps=plane.execution_router.close,
             ) as close_execution_router,
         ):
-            bridge._set_provider(
-                {"type": "provider_set", "provider": "second"}
+            bridge._set_model(
+                {"type": "model_set", "model_ref": "second/default"}
             )
 
         self.assertIsNone(bridge.host.planes.current)
@@ -1409,7 +1409,7 @@ class BridgeServeTest(BridgeTestCase):
 
         snapshot = next(message for message in emitted(stdout) if message["type"] == "settings_snapshot")
         self.assertEqual(snapshot["request_id"], "settings-1")
-        self.assertEqual(snapshot["settings"]["default_provider"], "first")
+        self.assertEqual(snapshot["settings"]["default_model"], "first/default")
         self.assertIsNone(bridge.host.planes.current)
 
 
@@ -2310,7 +2310,7 @@ class BridgeSessionOpenTest(BridgeTestCase):
         original = bridge.host.sessions.session
         original.add_item("user", "original history")
         permissions, plan = bridge.host.sessions.permissions, bridge.host.sessions.plan
-        for change in ({"workspace": str(root / "missing")}, {"provider": "unknown"}):
+        for change in ({"workspace": str(root / "missing")}, {"model_ref": "unknown/default"}):
             with self.subTest(change=change), self.assertRaises(ValueError):
                 bridge.open_session({**opening, "session_id": "target", **change})
             self.assertIs(bridge.host.sessions.session, original)
@@ -2444,7 +2444,7 @@ class BridgeSessionOpenTest(BridgeTestCase):
         self.assertEqual(restored.execution_router.authority, FULL_ACCESS_AUTHORITY)
 
     def test_switching_sessions_rebuilds_resources_for_a_different_workspace_or_provider(self) -> None:
-        for change in ("workspace", "provider"):
+        for change in ("workspace", "model_ref"):
             with self.subTest(change=change):
                 root = Path(self.enterContext(tempfile.TemporaryDirectory()))
                 bridge, _ = self.make_bridge([], root)
@@ -2453,7 +2453,7 @@ class BridgeSessionOpenTest(BridgeTestCase):
                 first = bridge.host.planes.ensure(bridge.host.sessions)
                 other = root / "other"
                 other.mkdir()
-                opening[change] = str(other) if change == "workspace" else "second"
+                opening[change] = str(other) if change == "workspace" else "second/default"
                 bridge.open_session(opening)
                 with patch.object(first.mcp, "close", wraps=first.mcp.close) as close:
                     second = bridge.host.planes.ensure(bridge.host.sessions)
@@ -2603,22 +2603,52 @@ class BridgeSessionOpenTest(BridgeTestCase):
     def test_selects_the_configured_or_requested_provider(self) -> None:
         for label, extra, expected in (
             ("default", {}, "openai/first"),
-            ("requested", {"provider": "second"}, "openai/second"),
-            ("explicit default", {"provider": None}, "openai/first"),
+            ("requested", {"model_ref": "second/default"}, "openai/second"),
+            ("explicit default", {"model_ref": None}, "openai/first"),
         ):
             with self.subTest(label=label):
                 self.assertEqual(self.started_model(**extra), expected)
+
+    def test_switching_profiles_rebuilds_and_restores_the_session_model(self) -> None:
+        root = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        bridge, stdout = self.make_bridge([], root)
+        opening = open_session_message(root, session_id="shared", provider_config={
+            "main_agent": {"model": "gateway/main"},
+            "providers": {"gateway": {
+                "url": "https://example.test/v1", "key": "shared-key",
+                "models": {
+                    "main": {"model": "openai/main", "max_context_tokens": 8000},
+                    "fast": {"model": "openai/fast", "max_context_tokens": 4000},
+                },
+            }},
+        })
+        bridge.open_session(opening)
+        first = bridge.host.planes.ensure(bridge.host.sessions)
+        with self.assertRaisesRegex(ValueError, "not configured"):
+            bridge._set_model({"model_ref": "gateway/missing"})
+        self.assertIs(bridge.host.planes.current, first)
+        bridge._set_model({"model_ref": "gateway/fast"})
+        self.assertIsNone(bridge.host.planes.current)
+        second = bridge.host.planes.ensure(bridge.host.sessions)
+        self.assertEqual(second.provider.model_name, "openai/fast")
+        self.assertEqual(second.provider.max_context_tokens, 4000)
+        self.assertEqual(first.provider._base_url, second.provider._base_url)
+        self.assertEqual(second.provider._base_url, "https://example.test/v1")
+        bridge.open_session(opening)
+        ready = [m for m in emitted(stdout) if m["type"] == "session_ready"][-1]
+        self.assertEqual(ready["model_ref"], "gateway/fast")
+        self.assertEqual(ready["model"], "openai/fast")
 
     def test_restores_the_session_provider_selection(self) -> None:
         directory = self.enterContext(tempfile.TemporaryDirectory())
         root = Path(directory)
         store = JsonlSessionStore(root / "sessions")
-        store.set_provider("saved", "second", root)
+        store.set_model_ref("saved", "second/default", root)
         bridge, stdout = self.make_bridge([], root)
 
         bridge.open_session(open_session_message(root, session_id="saved"))
 
-        self.assertEqual(emitted(stdout)[0]["provider"], "second")
+        self.assertEqual(emitted(stdout)[0]["model_ref"], "second/default")
         self.assertEqual(emitted(stdout)[0]["model"], "openai/second")
 
     def test_opening_a_session_does_not_initialize_the_agent_runtime(self) -> None:
@@ -2642,11 +2672,11 @@ class BridgeSessionOpenTest(BridgeTestCase):
         bridge.open_session(open_session_message(
             root,
             provider_config={
-                "main_agent": {"provider": "first"},
-                "fast_model": {"provider": "second"},
+                "main_agent": {"model": "first/default"},
+                "fast_model": {"model": "second/default"},
                 "providers": {
-                    "first": {"model": "openai/first", "max_context_tokens": 1200},
-                    "second": {"model": "openai/second", "max_context_tokens": 200},
+                    "first": {"models": {"default": {"model": "openai/first", "max_context_tokens": 1200}}},
+                    "second": {"models": {"default": {"model": "openai/second", "max_context_tokens": 200}}},
                 },
             },
         ))
@@ -2714,11 +2744,11 @@ class BridgeSessionOpenTest(BridgeTestCase):
                 "memory": {"enabled": False},
             },
             provider_config={
-                "main_agent": {"provider": "first"},
-                "fast_model": {"provider": "fast"},
+                "main_agent": {"model": "first/default"},
+                "fast_model": {"model": "fast/default"},
                 "providers": {
-                    "first": {"model": "openai/first", "max_context_tokens": 1000},
-                    "fast": {"model": "openai/fast", "max_context_tokens": 1000},
+                    "first": {"models": {"default": {"model": "openai/first", "max_context_tokens": 1000}}},
+                    "fast": {"models": {"default": {"model": "openai/fast", "max_context_tokens": 1000}}},
                 },
             },
         ))
@@ -2748,11 +2778,11 @@ class BridgeSessionOpenTest(BridgeTestCase):
                 },
             },
             provider_config={
-                "main_agent": {"provider": "first"},
-                "subagent_roles": {"researcher": {"provider": "second"}},
+                "main_agent": {"model": "first/default"},
+                "subagent_roles": {"researcher": {"model": "second/default"}},
                 "providers": {
-                    "first": {"model": "openai/first", "max_context_tokens": 1000},
-                    "second": {"model": "openai/second", "max_context_tokens": 1000},
+                    "first": {"models": {"default": {"model": "openai/first", "max_context_tokens": 1000}}},
+                    "second": {"models": {"default": {"model": "openai/second", "max_context_tokens": 1000}}},
                 },
             },
         ))
@@ -2845,19 +2875,13 @@ class BridgeSessionOpenTest(BridgeTestCase):
                 },
                 provider_config={
                     "main_agent": {
-                        "provider": "first",
-                        "vision_provider": "second",
+                        "model": "first/default",
+                        "vision_model": "second/default",
                     },
-                    "subagent": {"provider": ""},
+                    "subagent": {"model": ""},
                     "providers": {
-                        "first": {
-                            "model": "openai/first",
-                            "max_context_tokens": 1000,
-                        },
-                        "second": {
-                            "model": "openai/second",
-                            "max_context_tokens": 1000,
-                        },
+                        "first": {"models": {"default": {"model": "openai/first", "max_context_tokens": 1000}}},
+                        "second": {"models": {"default": {"model": "openai/second", "max_context_tokens": 1000}}},
                     },
                 },
             )
@@ -2893,12 +2917,9 @@ class BridgeSessionOpenTest(BridgeTestCase):
         message = open_session_message(
             root,
             provider_config={
-                "main_agent": {"provider": "first"},
+                "main_agent": {"model": "first/default"},
                 "providers": {
-                    "first": {
-                        "model": "openai/first",
-                        "key": "${MISSING_NOSIS_TEST_KEY}",
-                    }
+                    "first": {"models": {"default": {"model": "openai/first"}}, "key": "${MISSING_NOSIS_TEST_KEY}"}
                 },
             },
         )
@@ -2928,7 +2949,7 @@ class BridgeSessionOpenTest(BridgeTestCase):
                     "main_agent": {"tools": {"generate_image": True}},
                 },
                 provider_config={
-                    "main_agent": {"provider": "first"},
+                    "main_agent": {"model": "first/default"},
                     "image_generation": {
                         "provider": "images",
                         "model": "openrouter/example/image",
@@ -2936,12 +2957,9 @@ class BridgeSessionOpenTest(BridgeTestCase):
                         "default_image_size": "2K",
                     },
                     "providers": {
-                        "first": {
-                            "model": "openai/first",
-                            "max_context_tokens": 1000,
-                        },
+                        "first": {"models": {"default": {"model": "openai/first", "max_context_tokens": 1000}}},
                         "images": {
-                            "model": "openrouter/unused",
+                            "models": {"default": {"model": "openrouter/unused"}},
                             "url": "https://example.test/v1",
                             "key": "secret",
                         },
@@ -3037,7 +3055,7 @@ class BridgeSessionOpenTest(BridgeTestCase):
 
     def test_rejects_an_unconfigured_provider(self) -> None:
         with self.assertRaisesRegex(ValueError, "not configured"):
-            self.started_model(provider="unknown")
+            self.started_model(model_ref="unknown/default")
 
     def test_registers_discovered_skills_and_their_read_tool(self) -> None:
         directory = self.enterContext(tempfile.TemporaryDirectory())
@@ -3524,7 +3542,7 @@ class BridgeSessionOpenTest(BridgeTestCase):
         config = json.loads(
             (root / "provider_config.json").read_text(encoding="utf-8")
         )
-        config["providers"]["first"]["model"] = "openai/updated"
+        config["providers"]["first"]["models"]["default"]["model"] = "openai/updated"
         (root / "provider_config.json").write_text(
             json.dumps(config),
             encoding="utf-8",
@@ -3583,13 +3601,12 @@ class BridgeSessionOpenTest(BridgeTestCase):
         directory = self.enterContext(tempfile.TemporaryDirectory())
         root = Path(directory)
         config = {
-            "main_agent": {"provider": "first"},
-            "subagent": {"provider": ""},
+            "main_agent": {"model": "first/default"},
+            "subagent": {"model": ""},
             "providers": {
                 "first": {
-                    "model": "openai/first",
+                    "models": {"default": {"model": "openai/first", "max_context_tokens": 1000}},
                     "key": "${FIRST_KEY}",
-                    "max_context_tokens": 1000,
                 }
             },
         }
@@ -3972,7 +3989,7 @@ class PluginAgentStartTest(BridgeTestCase):
             encoding="utf-8",
         )
         for name, model in (
-            ("matched", "second"),
+            ("matched", "second/default"),
             ("fallback", "opus"),
             ("overridden", "inherit"),
         ):
@@ -3999,20 +4016,14 @@ class PluginAgentStartTest(BridgeTestCase):
                     "main_agent": {"tools": {"subagent": True}},
                 },
                 provider_config={
-                    "main_agent": {"provider": "first"},
-                    "subagent": {"provider": "first"},
+                    "main_agent": {"model": "first/default"},
+                    "subagent": {"model": "first/default"},
                     "subagent_roles": {
-                        "review-kit:overridden": {"provider": "second"}
+                        "review-kit:overridden": {"model": "second/default"}
                     },
                     "providers": {
-                        "first": {
-                            "model": "openai/first",
-                            "max_context_tokens": 1000,
-                        },
-                        "second": {
-                            "model": "openai/second",
-                            "max_context_tokens": 1000,
-                        },
+                        "first": {"models": {"default": {"model": "openai/first", "max_context_tokens": 1000}}},
+                        "second": {"models": {"default": {"model": "openai/second", "max_context_tokens": 1000}}},
                     },
                 },
             )
@@ -4052,9 +4063,9 @@ class AnalyzeImageDerivationTest(BridgeTestCase):
         role_tools: dict | None = None,
     ) -> tuple[list[str], list[str]]:
         """Return (main agent tool names, 'researcher' role tool names)."""
-        main_agent: dict[str, object] = {"provider": "main"}
+        main_agent: dict[str, object] = {"model": "main/default"}
         if vision_provider is not None:
-            main_agent["vision_provider"] = vision_provider
+            main_agent["vision_model"] = f"{vision_provider}/default"
         directory = self.enterContext(tempfile.TemporaryDirectory())
         bridge, _ = self.make_bridge([], Path(directory))
         with patch.object(
@@ -4065,23 +4076,17 @@ class AnalyzeImageDerivationTest(BridgeTestCase):
                     Path(directory),
                     provider_config={
                         "main_agent": main_agent,
-                        "subagent": {"provider": ""},
+                        "subagent": {"model": ""},
                         "subagent_roles": role_blocks or {},
                         "providers": {
                             "main": {
-                                "model": main_model,
-                                "api": "chat_completions",
-                                "max_context_tokens": 1000,
+                                "models": {"default": {"model": main_model, "api": "chat_completions", "max_context_tokens": 1000}},
                             },
                             "seeing": {
-                                "model": VISION_MODEL,
-                                "api": "chat_completions",
-                                "max_context_tokens": 1000,
+                                "models": {"default": {"model": VISION_MODEL, "api": "chat_completions", "max_context_tokens": 1000}},
                             },
                             "blind": {
-                                "model": TEXT_MODEL,
-                                "api": "chat_completions",
-                                "max_context_tokens": 1000,
+                                "models": {"default": {"model": TEXT_MODEL, "api": "chat_completions", "max_context_tokens": 1000}},
                             },
                         },
                     },
@@ -4157,7 +4162,7 @@ class AnalyzeImageDerivationTest(BridgeTestCase):
         main, role = self.tool_names(
             VISION_MODEL,
             "seeing",
-            role_blocks={"researcher": {"provider": "blind"}},
+            role_blocks={"researcher": {"model": "blind/default"}},
         )
 
         self.assertNotIn("analyze_image", main)
@@ -4180,14 +4185,11 @@ class CrossFileRoleValidationTest(BridgeTestCase):
             open_session_message(
                 Path(directory),
                 provider_config={
-                    "main_agent": {"provider": "first"},
-                    "subagent": {"provider": ""},
+                    "main_agent": {"model": "first/default"},
+                    "subagent": {"model": ""},
                     "subagent_roles": provider_roles,
                     "providers": {
-                        "first": {
-                            "model": "openai/first",
-                            "max_context_tokens": 1000,
-                        }
+                        "first": {"models": {"default": {"model": "openai/first", "max_context_tokens": 1000}}}
                     },
                 },
                 agent_config={
@@ -4207,13 +4209,13 @@ class CrossFileRoleValidationTest(BridgeTestCase):
             ValueError, "unknown subagent role\\(s\\): codr"
         ):
             self.start(
-                {"codr": {"provider": "first"}},
+                {"codr": {"model": "first/default"}},
                 {"coder": {"description": "Writes.", "tools": {}}},
             )
 
     def test_accepts_matching_role_names(self) -> None:
         self.start(
-            {"coder": {"provider": "first"}},
+            {"coder": {"model": "first/default"}},
             {"coder": {"description": "Writes.", "tools": {}}},
         )
 

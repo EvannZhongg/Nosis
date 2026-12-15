@@ -46,7 +46,7 @@ class SessionMetadataTest(unittest.TestCase):
         with self.store.open_journal("opened", self.root):
             pass
         self.store.append_events("appended", session.journal, self.root)
-        self.store.set_provider("provider", "main", self.root)
+        self.store.set_model_ref("provider", "main", self.root)
         self.store.set_permission_preset("permission", PermissionPreset.FULL_ACCESS, self.root)
         for session_id in ("bound", "opened", "appended", "provider", "permission"):
             with self.subTest(session_id=session_id):
@@ -58,7 +58,7 @@ class SessionMetadataTest(unittest.TestCase):
 
     def test_only_explicit_activity_refreshes_time_and_preserves_existing_fields(self) -> None:
         self.store.bind_workspace("session", self.root)
-        self.store.set_provider("session", "main", self.root)
+        self.store.set_model_ref("session", "main", self.root)
         before = self.metadata("session")
         self.advance()
         with self.store.open_journal("session") as sink:
@@ -256,7 +256,7 @@ class SessionMetadataTest(unittest.TestCase):
         directory.mkdir(parents=True)
         existing = {
             "title": "保留标题", "title_source": "manual", "has_activity": True,
-            "provider": "main", "permission_preset": "full_access", "extra": {"keep": 1},
+            "model_ref": "main", "permission_preset": "full_access", "extra": {"keep": 1},
         }
         path = directory / "session.json"
         path.write_text(json.dumps(existing), encoding="utf-8")

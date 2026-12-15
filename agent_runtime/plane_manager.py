@@ -39,7 +39,7 @@ from agent_core.hooks import HookRunner
 from .config import (
     configured_skill_sources,
     configured_role_names,
-    load_config_with_name,
+    load_config,
     load_fast_config,
     load_image_generation_config,
     load_model_options,
@@ -83,7 +83,7 @@ class ExecutionPlaneManager:
             or session.store is None
             or session.workspace is None
             or session.sessions_directory is None
-            or session.provider_name is None
+            or session.model_ref is None
         ):
             raise RuntimeError("received 'user_turn' before 'open_session'")
 
@@ -111,7 +111,7 @@ class ExecutionPlaneManager:
             not force and plane is not None and plane.mcp.config == mcp_config
             and plane.matches(
                 workspace=session.workspace,
-                provider_name=session.provider_name,
+                model_ref=session.model_ref,
                 agent_config=agent_config,
                 configuration_fingerprint=config_fingerprint,
                 instructions=instructions,
@@ -126,7 +126,7 @@ class ExecutionPlaneManager:
         self.callbacks.on_phase("starting", ())
         config_path = self._config_path
         workspace = session.workspace
-        _, config = load_config_with_name(config_path, session.provider_name)
+        config = load_config(config_path, session.model_ref)
         plugin_agents, agent_warnings = plugins.load_agents()
         hook_definitions, hook_warnings = plugins.load_hooks()
         if agent_config.tools.is_enabled("subagent"):
@@ -259,7 +259,7 @@ class ExecutionPlaneManager:
             )
             plane = ExecutionPlane(
                 workspace=workspace,
-                provider_name=session.provider_name,
+                model_ref=session.model_ref,
                 agent_config=agent_config,
                 tool_settings=tool_settings,
                 configuration_fingerprint=config_fingerprint,
@@ -382,6 +382,7 @@ class ExecutionPlaneManager:
                 agent_config,
                 catalog,
                 config_path,
+                plane.model_ref,
                 workspace,
                 session.permissions,
                 prompts.subagent,
@@ -521,6 +522,7 @@ class ExecutionPlaneManager:
         agent_config,
         catalog,
         config_path: Path,
+        model_ref: str,
         workspace: Workspace,
         permission_controller: PermissionController,
         subagent_prompt_template: str,
@@ -539,7 +541,7 @@ class ExecutionPlaneManager:
                 description=role.description,
                 tools=role_tools[name],
                 provider=self._provider_for(
-                    load_config_with_name(config_path, role=name)[1],
+                    load_config(config_path, model_ref, role=name),
                     workspace,
                     agent_config,
                 ),
@@ -552,18 +554,18 @@ class ExecutionPlaneManager:
             for name, role in agent_config.subagent_roles.items()
             if role.enabled
         ]
-        provider_names = set(load_model_options(config_path)[1])
+        model_refs = set(load_model_options(config_path)[1])
         for agent in plugin_agents:
-            declared_provider = (
+            declared_model = (
                 agent.model
                 if agent.model not in {None, "inherit"}
-                and agent.model in provider_names
+                and agent.model in model_refs
                 else None
             )
             provider_config = (
-                load_config_with_name(config_path, declared_provider)[1]
-                if declared_provider is not None
-                else load_config_with_name(config_path, role=agent.name)[1]
+                load_config(config_path, declared_model)
+                if declared_model is not None
+                else load_config(config_path, model_ref, role=agent.name)
             )
             roles.append(
                 SubagentRole(

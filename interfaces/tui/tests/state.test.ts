@@ -23,10 +23,10 @@ it('shares protocol defaults while keeping initial UI state separate', () => {
 
 const READY = {
   type: 'session_ready' as const,
-  protocol_version: 11 as const,
+  protocol_version: 12 as const,
   session_id: 'abc12345-0000',
   workspace: '/tmp/work',
-  provider: 'deepseek',
+  model_ref: 'deepseek',
   model: 'deepseek/deepseek-chat',
   resumed: false,
   message_count: 0,
@@ -37,7 +37,7 @@ const RUNTIME_READY = {
   type: 'runtime_state' as const, cache_usage: null,
   phase: 'idle' as const,
   turn_id: null,
-  provider: 'deepseek',
+  model_ref: 'deepseek',
   permission_preset: 'ask_for_approval' as const,
   approval: null,
   question: null,
@@ -539,7 +539,7 @@ describe('reducer', () => {
       type: 'message', message: { type: 'user_turn_received', turn_id: 't2' },
     }).usage).toEqual(state.usage);
     const messages: Incoming[] = [
-      { type: 'provider_changed', provider: 'next', model: 'next/model' },
+      { type: 'model_changed', model_ref: 'next', model: 'next/model' },
       { type: 'workspace_changed', workspace: '/next' },
     ];
     for (const message of messages) {

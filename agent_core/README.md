@@ -76,7 +76,7 @@ Runtime 继续在 `workspace.json` 和 `session.json` 中保存元数据。Core 
 
 SQLite 事务和文件替换不能跨存储原子提交。若已有记录与文件内容不符，可停止 Nosis 并运行 [`scripts/rebuild_directory.py`](../scripts/README.md#rebuild_directorypy)。重建不改写 JSON 或 Journal，也不补齐旧格式字段。
 
-每个 Session 的 `session.json` 在原有标题、活动标记、Provider、权限与分叉字段之外，保存 `session_id`、`workspace_id`、`created` 和 `updated`。主 Session 的使用时间与 Workspace 在相同生命周期节点刷新；旧字段的更新语义不变。分叉 Session 使用新的 ID 与创建时间，不继承源 Session 的创建时间；移动 Workspace 时更新自身与嵌套子 Agent 的 Workspace ID。子 Agent 会话继承父会话的 Workspace ID，在创建与执行结束时记录时间；未绑定 Workspace 的独立库调用记录 `workspace_id: null`。旧记录缺少字段时，使用同一补全脚本迁移，运行时不补字段。
+每个 Session 的 `session.json` 在原有标题、活动标记、模型引用 `model_ref`、权限与分叉字段之外，保存 `session_id`、`workspace_id`、`created` 和 `updated`。主 Session 的使用时间与 Workspace 在相同生命周期节点刷新；旧字段的更新语义不变。分叉 Session 使用新的 ID 与创建时间，不继承源 Session 的创建时间；移动 Workspace 时更新自身与嵌套子 Agent 的 Workspace ID。子 Agent 会话继承父会话的 Workspace ID，在创建与执行结束时记录时间；未绑定 Workspace 的独立库调用记录 `workspace_id: null`。旧记录缺少字段时，使用同一补全脚本迁移，运行时不补字段。
 
 Runtime 通过 `JsonlSessionStore.open_journal()` 持有当前 Session 的写入句柄，Session 关闭或切换时释放；子 Agent 在执行期间持有自己的句柄。Windows 句柄仅共享读取，阻止同用户子进程删除、重命名或覆盖打开的 Journal，Runtime 继续通过原句柄追加并 fsync。保护不覆盖已关闭的 Session、其他 Session 文件、POSIX 删除语义或能够终止 Runtime 的进程，不等同于独立权限的审计存储。
 

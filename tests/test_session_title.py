@@ -166,8 +166,8 @@ class SessionTitleRuntimeTest(unittest.TestCase):
             "memory": {"enabled": False}, "mcp": {"enabled": False},
             "generate_session_title": enabled,
         }, provider_config={
-            "main_agent": {"provider": "main"}, "fast_model": {"provider": "fast"},
-            "providers": {"main": {"model": "openai/main"}, "fast": {"model": "openai/fast"}},
+            "main_agent": {"model": "main/default"}, "fast_model": {"model": "fast/default"},
+            "providers": {"main": {"models": {"default": {"model": "openai/main"}}}, "fast": {"models": {"default": {"model": "openai/fast"}}}},
         })
         output = io.StringIO()
         with patch("tests.bridge_fixtures.default_config_directory", return_value=root):
