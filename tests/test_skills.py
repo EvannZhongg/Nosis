@@ -59,7 +59,7 @@ class SkillRegistryTest(unittest.TestCase):
             )
 
             registry = load_skills(root)
-            prompt = registry.prompt_section()
+            prompt = render_system_prompt("Base", Workspace(root), registry)
 
         self.assertEqual(registry.names, ("Demo Skill",))
         self.assertIn("Demo Skill", prompt)

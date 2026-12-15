@@ -23,6 +23,7 @@ from agent_core.llm import LLMRequest
 from agent_core.mcp.config import load_mcp_config
 from agent_core.mcp.manager import McpClientManager
 from agent_core.mcp.tool import McpTool
+from agent_core.prompting import render_system_prompt
 from agent_core.providers.base import _request_tools
 from agent_core.tools.config import TOOL_NAMES, load_tool_config
 from agent_runtime.config import configured_skill_sources
@@ -144,10 +145,11 @@ class RegistrationOrderTest(unittest.TestCase):
                     definition.parameters["properties"]["name"]["enum"],
                     list(expected),
                 )
-                catalog = fromstring(registry.prompt_section())
+                prompt = render_system_prompt("", context.workspace, registry)
+                catalog = fromstring(prompt)
                 entries = tuple(skill.attrib["name"] for skill in catalog.findall("skill"))
                 self.assertEqual(entries, expected)
-                snapshots.append((registry.prompt_section(), definition))
+                snapshots.append((prompt, definition))
             self.assertEqual(*snapshots)
 
     def test_mcp_connection_completion_does_not_change_server_order(self):

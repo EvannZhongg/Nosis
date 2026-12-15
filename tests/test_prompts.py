@@ -1,5 +1,6 @@
 import tempfile
 import unittest
+from dataclasses import FrozenInstanceError, replace
 from pathlib import Path
 from xml.etree.ElementTree import fromstring
 
@@ -11,8 +12,12 @@ from agent_core import (
     WorkspaceInstruction,
     WorkspaceInstructions,
 )
-from agent_core.prompting import render_subagent_prompt, render_system_prompt
 from agent_core.mcp.manager import McpServerInstructions
+from agent_core.prompt_contributors import (
+    PromptContributors, PromptRole, PromptSkill, SystemPromptFacts,
+    available_skills, mcp_server_instructions, role_instructions, workspace_instructions,
+)
+from agent_core.prompting import render_subagent_prompt, render_system_prompt
 from agent_core.skills import Skill, SkillRegistry
 
 
@@ -38,6 +43,78 @@ class _TextOnlyProvider(LLMProvider):
 
 
 class PromptsTest(unittest.TestCase):
+    def test_contributors_render_only_their_own_facts(self):
+        workspace = Workspace(Path.cwd())
+        empty = SystemPromptFacts(workspace)
+        facts = SystemPromptFacts(
+            workspace,
+            instructions=self.instructions(workspace.path),
+            skills=(PromptSkill("demo:review", "Inspect code."),),
+            mcp_instructions=(McpServerInstructions("docs", "Search first."),),
+            role=PromptRole("reviewer", "Review code.", "Report findings."),
+        )
+        for contribute, tag, selected in (
+            (role_instructions, "role_instructions", {"role": facts.role}),
+            (workspace_instructions, "workspace_instructions", {"instructions": facts.instructions}),
+            (available_skills, "available_skills", {"skills": facts.skills}),
+            (mcp_server_instructions, "mcp_server_instructions", {"mcp_instructions": facts.mcp_instructions}),
+        ):
+            with self.subTest(tag=tag):
+                self.assertIsNone(contribute(empty))
+                section = contribute(facts)
+                self.assertTrue(section.startswith(f"<{tag}>\n"))
+                self.assertTrue(section.endswith(f"\n</{tag}>"))
+                self.assertEqual(contribute(replace(empty, **selected)), section)
+
+    def test_fixed_placements_preserve_order_and_omit_empty_sections(self):
+        workspace = Workspace(Path.cwd())
+        role = SubagentRole("reviewer", "Review code.", (), _TextOnlyProvider())
+        sources = PromptContributors(
+            mcp=(lambda _: "last",),
+            skills=(lambda _: "", lambda _: "one", lambda _: None, lambda _: "two"),
+            workspace_instructions=(lambda facts: str(facts.workspace.path),),
+            role=(lambda facts: facts.role.name if facts.role else None,),
+        )
+        for render, args, prefix in (
+            (render_system_prompt, ("Main", workspace), "Main"),
+            (render_subagent_prompt, ("{{role_description}}", workspace, role), "Review code.\n\nreviewer"),
+        ):
+            with self.subTest(render=render.__name__):
+                self.assertEqual(
+                    render(*args, contributors=sources),
+                    f"{prefix}\n\n{workspace.path}\n\none\n\ntwo\n\nlast",
+                )
+
+    def test_contributors_share_one_immutable_snapshot_without_runtime_handles(self):
+        workspace = Workspace(Path.cwd())
+        registry = SkillRegistry((Skill("review", "Inspect code.", workspace.path, "demo"),))
+        role = SubagentRole("reviewer", "Review code.", ("echo",), _TextOnlyProvider())
+        instructions = self.instructions(workspace.path)
+        servers = (McpServerInstructions("docs", "Search first."),)
+        seen = []
+
+        def observe(facts):
+            seen.append(facts)
+            return None
+
+        sources = PromptContributors(role=(observe,), skills=(observe,))
+        render_subagent_prompt(
+            SUBAGENT_TEMPLATE, workspace, role, registry, instructions=instructions,
+            mcp_instructions=servers, contributors=sources,
+        )
+        first, second = seen
+        self.assertIs(first, second)
+        self.assertEqual(first, SystemPromptFacts(
+            workspace, instructions, (PromptSkill("demo:review", "Inspect code."),), servers,
+            PromptRole("reviewer", "Review code.", ""),
+        ))
+        for obj, field in (
+            (first, "workspace"), (first.role, "name"), (first.skills[0], "description"),
+            (first.instructions.documents[0], "content"), (first.mcp_instructions[0], "instructions"),
+        ):
+            with self.subTest(field=field), self.assertRaises(FrozenInstanceError):
+                setattr(obj, field, "changed")
+
     def test_markdown_template_values_are_literal_and_substituted_once(self):
         role = SubagentRole("a&b", "Check x < y -> z & <div>", (), _TextOnlyProvider())
         with tempfile.TemporaryDirectory() as directory:

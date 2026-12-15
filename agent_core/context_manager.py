@@ -10,7 +10,6 @@ from .auxiliary import AuxiliaryCallTracker
 from .config import AgentConfig
 from .context_contributors import (
     ActiveJob, ContextContributors, DynamicContext, StableContext,
-    render_sections,
 )
 from .llm import (
     AuxiliaryModelCall, LLMProvider, LLMRequest, LLMResponse,
@@ -18,6 +17,7 @@ from .llm import (
 )
 from .memory import MemoryContext
 from .projection import ContextUnit, project_context_units
+from .prompt_sections import render_sections
 from .session import Message, Session, UserAnchor
 from .tools import ToolDefinition
 from .usage import InputTokenEstimate

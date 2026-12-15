@@ -12,7 +12,7 @@ from typing import Callable, Literal
 from .auxiliary import AuxiliaryCallTracker
 from .file_lock import acquire_file_lock
 from .llm import AuxiliaryModelCall, LLMProvider, LLMRequest
-from .prompting import prompt_block
+from .prompt_sections import prompt_block
 from .atomic import atomic_write_text
 from .session import Message
 from .session_paths import workspace_directory, workspace_from_key

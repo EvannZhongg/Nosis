@@ -41,7 +41,9 @@ interfaces → agent_runtime → agent_core
 | `turn_control.py` | Turn 取消和用户 steering mailbox |
 | `loop_policy.py` | 调用上限、重复调用防护与 Turn 续跑策略 |
 | `errors.py` | Runtime 错误的结构化表示 |
-| `prompting.py` | 主 Agent 与子 Agent system prompt 渲染 |
+| `prompting.py` | 主 Agent 与子 Agent 的系统提示模板替换、位置排序和最终拼接 |
+| `prompt_contributors.py` | 系统提示的只读事实、分段渲染函数及默认组合 |
+| `prompt_sections.py` | 系统提示和运行时上下文共用的分段合并、标签和转义规则 |
 
 ## 基础类型与配置
 
@@ -112,7 +114,11 @@ Runtime 通过 `JsonlSessionStore.open_journal()` 持有当前 Session 的写入
 
 消息内容统一表示为文本、图片和文件 part。图片可以进入支持视觉的 Provider；普通附件以 Workspace 文件引用进入上下文。
 
-主 Agent 和子 Agent 的基础提示使用 Markdown，模板变量按原文替换一次。`prompting.py` 的 `prompt_block` 和 `prompt_entry` 用成对标签分隔注入的文本。标签名由对应的渲染函数指定。提示可以包含任意 Markdown 和代码，不能按整篇 XML 解析。
+主 Agent 和子 Agent 共用 `prompting.py` 的组装逻辑。每次渲染都创建一份不可变的 `SystemPromptFacts`，包含 Workspace、工作区指令、按注册顺序排列的技能标识与描述、按可用工具筛选的 MCP 说明，以及子 Agent 的角色文本。渲染函数通过这份快照获取数据，无法通过参数访问 SkillRegistry、Provider 或 MCP 客户端。
+
+`prompting.py` 先按原文替换一次 Markdown 模板变量，再依次拼接角色指令、工作区指令、技能目录和 MCP 说明。`PromptContributors` 为每个位置声明一组纯函数。每个函数返回一段文本或 `None`，同一位置按声明顺序合并，空段省略。主 Agent 默认省略角色指令。
+
+系统提示和运行时上下文共用 `prompt_sections.py` 的 `prompt_block` 和 `prompt_entry`，用成对标签分隔注入的文本。标签名由对应的渲染函数指定。提示可以包含任意 Markdown 和代码，不能按整篇 XML 解析。
 
 来源名称等属性值单独转义。正文只在遇到当前条目或外层块的闭合标签时，将起始的 `<` 写成 `&lt;`。引用、运算符、其他标签和已有实体保持原文，无需对正文统一解码。标签仅用于划分内容，权限仍由执行层判定。Journal 原消息、工具结果和 `MEMORY.md` 文件保持原样，预算按渲染后的请求计算。
 

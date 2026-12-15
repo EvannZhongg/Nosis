@@ -3,17 +3,13 @@
 import json
 from dataclasses import dataclass
 from datetime import datetime
-from typing import Callable, TypeAlias, TypeVar
+from typing import TypeAlias
 
 from .content import historical_content
 from .memory import MemoryContext
 from .plan import PlanSnapshot, plan_snapshot_to_dict
-from .prompting import prompt_block, prompt_entry
+from .prompt_sections import SectionContributor, prompt_block, prompt_entry
 from .session import UserAnchor
-
-
-_T = TypeVar("_T")
-ContextContributor: TypeAlias = Callable[[_T], str | None]
 
 
 @dataclass(frozen=True)
@@ -99,12 +95,7 @@ def active_jobs(context: DynamicContext) -> str | None:
 class ContextContributors:
     """Within each placement, sections appear in declaration order."""
 
-    stable: tuple[ContextContributor[StableContext], ...] = (long_term_memory, archived_summary)
-    anchors: tuple[ContextContributor[AnchorContext], ...] = (user_anchors,)
-    before_user: tuple[ContextContributor[datetime], ...] = (turn_context,)
-    dynamic: tuple[ContextContributor[DynamicContext], ...] = (current_plan, active_jobs)
-
-
-def render_sections(contributors: tuple[ContextContributor[_T], ...], context: _T) -> str | None:
-    sections = (contribute(context) for contribute in contributors)
-    return "\n\n".join(section for section in sections if section) or None
+    stable: tuple[SectionContributor[StableContext], ...] = (long_term_memory, archived_summary)
+    anchors: tuple[SectionContributor[AnchorContext], ...] = (user_anchors,)
+    before_user: tuple[SectionContributor[datetime], ...] = (turn_context,)
+    dynamic: tuple[SectionContributor[DynamicContext], ...] = (current_plan, active_jobs)
