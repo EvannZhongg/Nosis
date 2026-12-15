@@ -150,6 +150,11 @@ class WebSearchTool(Tool):
                     "and not all whitespace for DeepSeek"
                 )
 
+        if provider == "webrouter":
+            # WebRouter owns the Exa-to-You.com fallback. Surface any
+            # remaining error through the tool rather than trying DuckDuckGo.
+            return {"query": query, "results": _search_webrouter(query, num_results)}
+
         fallback_reason = None
         if provider in ("exa", "deepseek") and not config.api_key:
             fallback_reason = "missing_api_key"
@@ -191,6 +196,38 @@ class WebSearchTool(Tool):
             }
 
         return {"query": query, "results": results}
+
+
+def _search_webrouter(query: str, num_results: int) -> list[JSONValue]:
+    try:
+        from web_router import WebRouter
+    except ModuleNotFoundError as error:
+        if error.name != "web_router":
+            raise
+        raise RuntimeError(
+            "The webrouter search provider requires nosis-agent[webrouter]."
+        ) from error
+
+    # Keep the opt-in search limited to these two public endpoints.
+    with WebRouter(
+        "auto",
+        use_environment=False,
+        provider_config={"auto": {"chain": ["exa-mcp", "you-mcp"]}},
+    ) as router:
+        response = router.search(
+            query, max_results=num_results, timeout=20.0, data_apis=False,
+        )
+
+    results: list[JSONValue] = []
+    for item in response.results[:num_results]:
+        snippet = (item.description or item.content)[:MAX_HIGHLIGHT_CHARACTERS]
+        results.append({
+            "title": item.title,
+            "url": item.url,
+            "published_date": item.published_date,
+            "highlights": [snippet] if snippet else None,
+        })
+    return results
 
 
 def _search_duckduckgo(
