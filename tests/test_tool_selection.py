@@ -25,6 +25,14 @@ class ToolSelectionTest(unittest.TestCase):
         ))
         self.workspace = Workspace(Path.cwd())
 
+    def test_main_and_child_identity_must_agree_with_session_ownership(self):
+        for is_main, parent_id in ((True, "parent"), (False, None)):
+            with self.subTest(is_main=is_main, parent_id=parent_id):
+                with self.assertRaisesRegex(ValueError, "parent_session_id"):
+                    ToolRuntimeServices(
+                        self.workspace, Session(), is_main=is_main, parent_session_id=parent_id,
+                    )
+
     def test_image_tool_uses_this_agents_provider_before_auxiliary_vision(self):
         for provider, vision_provider, expected in (
             (self.text, None, ()),
@@ -34,7 +42,7 @@ class ToolSelectionTest(unittest.TestCase):
         ):
             with self.subTest(provider=provider, vision_provider=vision_provider):
                 context = ToolExecutionContext(ToolRuntimeServices(
-                    self.workspace, Session(), parent_session_id="parent",
+                    self.workspace, Session(), is_main=False, parent_session_id="parent",
                     input_modalities=provider.capabilities.input_modalities,
                     vision_provider=vision_provider,
                 ))
@@ -63,7 +71,8 @@ class ToolSelectionTest(unittest.TestCase):
         names = compose_tool_names(initial, ("echo",))
         tools = ToolCatalog((Inspect(),)).select(names, context)
         self.assertEqual(len(tools.definitions), 1)
-        self.assertIsInstance(initial, ToolCapabilityFacts)
+        self.assertIs(initial, context.services.base_facts)
+        self.assertEqual(initial, ToolCapabilityFacts.from_services(context.services))
         self.assertEqual(len(seen), 3)
         self.assertTrue(all(facts is initial for facts in seen))
 
@@ -86,6 +95,8 @@ class ToolSelectionTest(unittest.TestCase):
         ))
         role = SubagentRole("main", "Reads", (), self.text, vision_provider=self.vision)
         child = parent.for_child(role, Session(), None, Path.cwd())
+        self.assertTrue(parent.facts.is_main)
+        self.assertFalse(child.facts.is_main)
         self.assertEqual(compose_tool_names(child.facts), ("analyze_image",))
         self.assertIs(child.services.vision_provider, self.vision)
         self.assertIs(child.services.mcp, parent.services.mcp)
@@ -105,9 +116,9 @@ class ToolSelectionTest(unittest.TestCase):
         for skills in (None, SkillRegistry()):
             with self.subTest(skills=skills):
                 services = ToolRuntimeServices(
-                    self.workspace, Session(), parent_session_id="parent", skills=skills,
+                    self.workspace, Session(), is_main=False, parent_session_id="parent", skills=skills,
                 )
-                self.assertEqual(compose_tool_names(ToolExecutionContext(services).facts), ())
+                self.assertEqual(compose_tool_names(services.base_facts), ())
 
     def test_contributor_order_and_first_occurrence_are_stable(self):
         services = ToolRuntimeServices(
@@ -116,7 +127,7 @@ class ToolSelectionTest(unittest.TestCase):
             memory=Mock(spec=MemoryManager),
         )
         names = compose_tool_names(
-            ToolExecutionContext(services).facts,
+            services.base_facts,
             configured=("search_files", "read_file", "read_file", "read_skill"),
             dynamic_tools=("plugin__z", "remember", "plugin__a", "plugin__z", "read_file"),
         )
@@ -128,12 +139,12 @@ class ToolSelectionTest(unittest.TestCase):
 
     def test_child_derives_capabilities_without_automatic_main_tools(self):
         services = ToolRuntimeServices(
-            self.workspace, Session(), parent_session_id="parent", agent_role="main",
+            self.workspace, Session(), is_main=False, parent_session_id="parent", agent_role="main",
             vision_provider=self.vision,
             skills=SkillRegistry((Skill("demo", "Demo", Path.cwd()),)),
             memory=Mock(spec=MemoryManager),
         )
-        self.assertEqual(compose_tool_names(ToolExecutionContext(services).facts, ("read_file", "mcp__docs__echo")), (
+        self.assertEqual(compose_tool_names(services.base_facts, ("read_file", "mcp__docs__echo")), (
             "read_file", "mcp__docs__echo", "analyze_image", "read_skill", "remember",
         ))
 

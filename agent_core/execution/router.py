@@ -7,6 +7,7 @@ from .authority import (
     ExecutionScope,
 )
 from .executor import CommandExecutor
+from .sandbox.base import FilesystemAccess, NetworkAccess
 
 if TYPE_CHECKING:
     from ..tools.base import ToolCall
@@ -54,8 +55,14 @@ class ExecutionRouter:
         return source() if callable(source) else source
 
     @property
-    def workspace_policy(self) -> object | None:
-        return getattr(self._workspace_executor, "policy", None)
+    def workspace_write_restricted(self) -> bool:
+        policy = getattr(self._workspace_executor, "policy", None)
+        return getattr(policy, "host_filesystem", None) is FilesystemAccess.WRITE_RESTRICTED
+
+    @property
+    def workspace_network_allowed(self) -> bool:
+        policy = getattr(self._workspace_executor, "policy", None)
+        return getattr(policy, "network", None) is NetworkAccess.ALLOW
 
     def resolve(
         self, call: "ToolCall", command: DeclaredCommand | None = None,

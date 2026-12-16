@@ -1,14 +1,12 @@
 from dataclasses import dataclass, field, replace
 from pathlib import Path
-from typing import TYPE_CHECKING, Callable, Literal, Protocol
+from typing import TYPE_CHECKING, Callable, Protocol
 
-from ..execution.authority import ExecutionAuthority, WORKSPACE_ACCESS_AUTHORITY
-from ..execution.sandbox.base import FilesystemAccess, NetworkAccess
-from ..scheduler import SchedulerService
 from ..session_paths import default_sessions_directory
 from ..turn_control import TurnControl
 from ..workspace import Workspace
 from .base import JSONValue
+from .capabilities import ToolCapabilityFacts
 from .config import ToolSettings
 
 if TYPE_CHECKING:
@@ -20,6 +18,7 @@ if TYPE_CHECKING:
     from ..mcp.manager import McpClientManager
     from ..plan import PlanManager
     from ..permissions import PermissionController
+    from ..scheduler import SchedulerService
     from ..session import Session
     from ..skills import SkillRegistry
     from ..subagent import SubagentRole, SubagentRuntime
@@ -65,33 +64,6 @@ class DesktopResult:
 
 
 @dataclass(frozen=True)
-class ToolCapabilityFacts:
-    """Immutable schema inputs. No service handles, callbacks or credentials."""
-
-    is_main: bool
-    vision: Literal["native", "auxiliary"] | None
-    skill_names: tuple[str, ...]
-    roles: tuple[tuple[str, str], ...]
-    memory: bool
-    image_generation: bool
-    mcp: bool
-    jobs: bool
-    plan: bool
-    ask_user: bool
-    scheduler: bool
-    screenshot: bool
-    computer: bool
-    computer_windows: bool
-    web_search_provider: str
-    web_fetch_provider: str
-    execution: bool
-    workspace_write_restricted: bool
-    workspace_network: bool
-    authority: ExecutionAuthority
-    interactive: bool = True
-
-
-@dataclass(frozen=True)
 class ToolInvocation:
     """State scoped to one call, including its cancellation and approval route."""
 
@@ -116,6 +88,7 @@ class ToolRuntimeServices:
     workspace: Workspace
     session: "Session"
     sessions_directory: Path = field(default_factory=default_sessions_directory)
+    is_main: bool = True
     agent_role: str = "main"
     parent_session_id: str | None = None
     artifact_directory: Path | None = None
@@ -130,7 +103,7 @@ class ToolRuntimeServices:
     skills: "SkillRegistry | None" = None
     plan: "PlanManager | None" = None
     ask_user: AskUserCallback | None = None
-    scheduler: SchedulerService | None = None
+    scheduler: "SchedulerService | None" = None
     session_permissions: Callable[[str], "AbstractContextManager[PermissionController]"] | None = None
     memory: "MemoryManager | None" = None
     hooks: "HookRunner | None" = None
@@ -139,39 +112,13 @@ class ToolRuntimeServices:
     screenshot: Callable[[dict[str, JSONValue]], DesktopResult] | None = None
     computer: Callable[[dict[str, JSONValue]], DesktopResult] | None = None
     computer_windows: bool = False
-    _facts: ToolCapabilityFacts = field(init=False, repr=False)
+    base_facts: ToolCapabilityFacts = field(init=False, repr=False)
 
     def __post_init__(self) -> None:
+        if self.is_main != (self.parent_session_id is None):
+            raise ValueError("parent_session_id is required for child agents and forbidden for the main agent")
         object.__setattr__(self, "sessions_directory", self.sessions_directory.expanduser().resolve())
-        router = self.execution_router
-        policy = router.workspace_policy if router is not None else None
-        native = "image" in self.input_modalities
-        object.__setattr__(self, "_facts", ToolCapabilityFacts(
-            is_main=self.parent_session_id is None,
-            vision="native" if native else "auxiliary" if self.vision_provider is not None else None,
-            skill_names=self.skills.names if self.skills else (),
-            roles=tuple(
-                (role.name, role.description) for role in self.subagents.roles
-            ) if self.subagents is not None else (),
-            memory=self.memory is not None,
-            image_generation=self.image_generator is not None,
-            mcp=self.mcp is not None,
-            jobs=self.jobs is not None,
-            plan=self.plan is not None,
-            ask_user=self.ask_user is not None and self.jobs is not None,
-            scheduler=isinstance(self.scheduler, SchedulerService),
-            screenshot=self.screenshot is not None,
-            computer=self.computer is not None,
-            computer_windows=self.computer_windows,
-            web_search_provider=self.tool_settings.web_search.provider,
-            web_fetch_provider=self.tool_settings.web_fetch.provider,
-            execution=router is not None,
-            workspace_write_restricted=(
-                getattr(policy, "host_filesystem", None) is FilesystemAccess.WRITE_RESTRICTED
-            ),
-            workspace_network=getattr(policy, "network", None) is NetworkAccess.ALLOW,
-            authority=router.authority if router is not None else WORKSPACE_ACCESS_AUTHORITY,
-        ))
+        object.__setattr__(self, "base_facts", ToolCapabilityFacts.from_services(self))
 
 
 @dataclass(frozen=True)
@@ -184,7 +131,7 @@ class ToolExecutionContext:
     @property
     def facts(self) -> ToolCapabilityFacts:
         # Permission presets may change between requests in the same Session.
-        facts = self.services._facts
+        facts = self.services.base_facts
         router = self.services.execution_router
         if self.invocation.execution is not None:
             authority = self.invocation.execution.authority
@@ -209,7 +156,8 @@ class ToolExecutionContext:
         parent = self.services
         services = ToolRuntimeServices(
             workspace=parent.workspace, sessions_directory=parent.sessions_directory,
-            session=session, agent_role=role.name, parent_session_id=parent.session.session_id,
+            session=session, is_main=False, agent_role=role.name,
+            parent_session_id=parent.session.session_id,
             artifact_directory=artifact_directory, memory=memory,
             input_modalities=role.provider.capabilities.input_modalities,
             vision_provider=role.vision_provider, max_generation_tokens=parent.max_generation_tokens,

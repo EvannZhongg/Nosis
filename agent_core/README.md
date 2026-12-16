@@ -143,7 +143,8 @@ Runtime 通过 `JsonlSessionStore.open_journal()` 持有当前 Session 的写入
 
 `ToolCatalog` 保存跨 Agent、跨线程共享的无状态工具。`ToolSet` 绑定一个 Agent 的工具、上下文和授权策略，`Agent` 从中取得同一份 Session 和运行时服务。
 
-- `ToolRuntimeServices` 保存 Agent 身份、Workspace、Session 和服务句柄。装配时根据模型输入类型、可用服务、技能名和角色描述生成不可变的 `ToolCapabilityFacts`。
+- `ToolRuntimeServices` 保存 Agent 身份、Workspace、Session 和服务句柄。主 Agent 和子 Agent 在构造时显式指定 `is_main`。主 Agent 的 `parent_session_id` 必须为空，子 Agent 必须提供父 Session ID。角色名不参与身份判断。
+- `ToolCapabilityFacts.from_services()` 在装配时生成一次不可变的 `base_facts`，包含模型输入能力、可用服务、技能名和角色描述等。沙箱的写入与网络限制由 `ExecutionRouter` 解释。
 - `compose_tool_names(facts, configured, dynamic_tools=...)` 按固定顺序组合候选名称并保留首次出现的位置。`available(facts)` 和 `definition(facts)` 只读取能力事实。每次生成定义时按当前权限和交互模式更新快照，服务句柄与密钥留在执行层。
 - `ToolInvocation` 保存单次调用的取消信号、Turn 和 Job 标识、交互限制、已解析的执行路由及 Hook 数据。`ToolExecutionContext` 组合 `services` 和 `invocation`，通过 `facts` 提供当前能力快照。`for_job()` 复用服务，`for_child()` 为子 Session 重新绑定角色、视觉能力和记忆，只传递明确共享的服务。
 
@@ -181,7 +182,8 @@ Runtime 通过 `JsonlSessionStore.open_journal()` 持有当前 Session 的写入
 | `catalog.py` | Catalog 与按名称选取的 ToolSet |
 | `command.py` | 固定命令工具的参数校验，以及与 Hook 共享的 JSON 标准输入和执行结果处理 |
 | `config.py` | Tool 开关配置与 Runtime 注入的参数结构 |
-| `context.py` | 能力事实、Agent 服务、单次调用状态及子 Agent 和 Job 的上下文派生 |
+| `capabilities.py` | 从 Agent 服务提取工具选择和 Schema 所需的能力事实 |
+| `context.py` | Agent 服务、单次调用状态及子 Agent 和 Job 的上下文派生 |
 | `paths.py` | 读取路径解析与 Workspace 包含校验 |
 | `globs.py` | 文件路径 glob 匹配 |
 | `policy.py` | Shell、文件写入、桌面自动化与 MCP 的授权策略组合 |

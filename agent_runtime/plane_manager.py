@@ -393,6 +393,7 @@ class ExecutionPlaneManager:
                 create_memory if store is not None else None,
             )
             services = ToolRuntimeServices(
+                is_main=True,
                 workspace=workspace,
                 session=session.session,
                 sessions_directory=session.sessions_directory,

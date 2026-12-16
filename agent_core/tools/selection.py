@@ -9,7 +9,7 @@ from .builtin import (
     RememberTool,
     UpdatePlanTool,
 )
-from .context import ToolCapabilityFacts
+from .capabilities import ToolCapabilityFacts
 
 
 def compose_tool_names(

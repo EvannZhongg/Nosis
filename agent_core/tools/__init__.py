@@ -33,9 +33,10 @@ from .builtin import (
     ScheduledTaskTool,
     builtin_catalog,
 )
+from .capabilities import ToolCapabilityFacts
 from .catalog import ToolCatalog, ToolSet
 from .config import ROLE_TOOL_NAMES, TOOL_NAMES, ToolConfig, load_tool_config
-from .context import ToolCapabilityFacts, ToolExecutionContext, ToolInvocation, ToolRuntimeServices
+from .context import ToolExecutionContext, ToolInvocation, ToolRuntimeServices
 from .paths import resolve_image, resolve_readable_path
 from .policy import (
     CompositeToolPolicy,
