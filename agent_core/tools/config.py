@@ -53,7 +53,7 @@ TOOL_NAMES = (
 
 # ``read_image``, ``analyze_image`` and ``read_skill`` are absent by design:
 # they are derived from Runtime capabilities rather than configured. See
-# ``agent_core.subagent``.
+# ``agent_core.tools.selection``.
 
 # A role runs inside a sub-agent, so it cannot delegate or manage parent jobs. Image
 # generation is kept on the main Agent so generated media joins the visible

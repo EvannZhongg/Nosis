@@ -179,6 +179,7 @@ Runtime 通过 `JsonlSessionStore.open_journal()` 持有当前 Session 的写入
 | `paths.py` | 读取路径解析与 Workspace 包含校验 |
 | `globs.py` | 文件路径 glob 匹配 |
 | `policy.py` | Shell、文件写入、桌面自动化与 MCP 的授权策略组合 |
+| `selection.py` | 按配置、能力与 Runtime 注入组合每个 Agent 的 Tool 选择顺序 |
 | `../files.py` | Workspace 写入的共享落盘与路径校验（模块位于 `agent_core/` 根，由内置 Tool 复用） |
 | `budget.py` | Tool 结果大小预算 |
 | `builtin/` | 内置 Tool 实现 |

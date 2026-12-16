@@ -63,7 +63,7 @@ from agent_core.scheduler import (
 from agent_core.usage import usage_to_dict
 from agent_core.session_paths import session_directory
 from agent_core.providers import ModelProvider
-from agent_core.subagent import vision_aware_tool_names
+from agent_core.tools.selection import ToolSelectionContext, compose_tool_names
 from agent_core.tools.config import ROLE_TOOL_NAMES, TOOL_NAMES
 from interfaces.bridge.bridge import Cancelled
 from tests.bridge_fixtures import Bridge
@@ -3908,9 +3908,12 @@ class AnalyzeImageDerivationTest(BridgeTestCase):
                 "researcher"
             )
             role_names = sorted(
-                vision_aware_tool_names(
-                    role.tools, role.provider, role.vision_provider
-                )
+                compose_tool_names(ToolSelectionContext(
+                    configured=role.tools,
+                    provider=role.provider,
+                    vision_provider=role.vision_provider,
+                    role=role.name,
+                ))
             )
         return main_names, role_names
 

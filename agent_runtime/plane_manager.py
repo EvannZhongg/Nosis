@@ -25,8 +25,8 @@ from agent_core import (
     builtin_catalog,
     load_agent_config,
     merge_mcp_servers,
-    vision_aware_tool_names,
-    skill_aware_tool_names,
+    ToolSelectionContext,
+    compose_tool_names,
     platform_workspace_sandbox_backend,
     SchedulerService,
     Session,
@@ -433,21 +433,14 @@ class ExecutionPlaneManager:
                 ),
             )
             tools = catalog.select(
-                (
-                    *skill_aware_tool_names(
-                        vision_aware_tool_names(
-                            agent_config.tools.enabled,
-                            main_provider,
-                            vision_provider,
-                        ),
-                        skills,
-                    ),
-                    "ask_user",
-                    "present_file",
-                    "update_plan",
-                    *plane.dynamic_tool_names,
-                    *(("remember",) if memory is not None else ()),
-                ),
+                compose_tool_names(ToolSelectionContext(
+                    configured=agent_config.tools.enabled,
+                    provider=main_provider,
+                    vision_provider=vision_provider,
+                    skills=skills,
+                    memory=memory,
+                    dynamic_tools=plane.dynamic_tool_names,
+                )),
                 context,
                 policy=session.permissions,
             )

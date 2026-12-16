@@ -142,9 +142,8 @@ from .subagent import (
     SubagentRole,
     SubagentRoleRegistry,
     SubagentRuntime,
-    skill_aware_tool_names,
-    vision_aware_tool_names,
 )
+from .tools.selection import ToolSelectionContext, compose_tool_names
 from .tool_result import (
     DEFAULT_TOOL_RESULT_PREVIEW_CHARS,
     ToolResultNormalizer,
@@ -362,6 +361,7 @@ __all__ = [
     "ToolResult",
     "ToolResultEvent",
     "ToolResultNormalizer",
+    "ToolSelectionContext",
     "TurnControl",
     "ToolSet",
     "UnsupportedImageError",
@@ -394,6 +394,7 @@ __all__ = [
     "WorkspaceInstruction",
     "WorkspaceInstructions",
     "builtin_catalog",
+    "compose_tool_names",
     "estimate_image_tokens",
     "image_extension",
     "load_agent_config",
@@ -408,6 +409,4 @@ __all__ = [
     "resolve_image",
     "resolve_readable_path",
     "runtime_error_info",
-    "skill_aware_tool_names",
-    "vision_aware_tool_names",
 ]
