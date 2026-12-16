@@ -13,7 +13,7 @@ from ...path_utils import path_for_comparison
 from ...turn_control import AgentCancelled
 from ..base import JSONValue, Tool, ToolDefinition
 from ..budget import output_fits
-from ..context import ToolExecutionContext
+from ..context import ToolCapabilityFacts, ToolExecutionContext
 from ..globs import matches_path_glob
 
 
@@ -69,7 +69,7 @@ class _SearchState:
 class SearchFilesTool(Tool):
     name = "search_files"
 
-    def definition(self, context: ToolExecutionContext) -> ToolDefinition:
+    def definition(self, facts: ToolCapabilityFacts) -> ToolDefinition:
         return ToolDefinition(
             name=self.name,
             description=(
@@ -184,10 +184,10 @@ class SearchFilesTool(Tool):
         state = _SearchState(
             deadline=time.monotonic() + timeout_seconds,
             timeout_seconds=timeout_seconds,
-            cancellation=context.cancellation,
+            cancellation=context.invocation.cancellation,
         )
         state.check()
-        workspace = context.workspace
+        workspace = context.services.workspace
         directory_path = workspace.resolve_path(options["path"])
         if not directory_path.is_dir():
             raise ValueError("search_files path must be a directory")

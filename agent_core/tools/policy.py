@@ -17,7 +17,7 @@ class ShellApprovalPolicy:
     def authorize(
         self, call: ToolCall, context: ToolExecutionContext
     ) -> bool:
-        route = context.execution
+        route = context.invocation.execution
         if route is not None and route.command is not None:
             command = (
                 f"[{route.command.scope.value}] {command_display(route.command.argv)}\n"
@@ -31,7 +31,7 @@ class ShellApprovalPolicy:
                 command = "[Hook] " + command_display((command, *call.arguments["args"]))
         else:
             return False
-        if not context.interactive or not self._request_permission(command, context=context):
+        if not context.invocation.interactive or not self._request_permission(command, context=context):
             raise PermissionError("shell command was not approved")
         return True
 
@@ -43,7 +43,7 @@ class FileWriteApprovalPolicy:
     def authorize(self, call: ToolCall, context: ToolExecutionContext) -> bool:
         if call.name not in WORKSPACE_WRITE_TOOLS:
             return False
-        if not context.interactive or not self._request_permission(
+        if not context.invocation.interactive or not self._request_permission(
             approval_description(call), kind="file", tool_name=call.name, context=context,
         ):
             raise PermissionError("file change was not approved")
@@ -77,7 +77,7 @@ class McpApprovalPolicy:
     ) -> bool:
         if not self._requires_approval(call.name):
             return False
-        if not context.interactive or not self._request_permission(call, context):
+        if not context.invocation.interactive or not self._request_permission(call, context):
             raise PermissionError("MCP tool call was not approved")
         return True
 
@@ -91,7 +91,7 @@ class ComputerApprovalPolicy:
     def authorize(self, call: ToolCall, context: ToolExecutionContext) -> bool:
         if call.name not in {"computer_action", "computer_screenshot"}:
             return False
-        if not context.interactive or not self._request_permission(
+        if not context.invocation.interactive or not self._request_permission(
             f"{call.name}({call.arguments})", kind="computer", context=context
         ):
             raise PermissionError("computer action was not approved")

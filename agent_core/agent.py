@@ -16,7 +16,7 @@ from .content import AttachmentPart
 from .errors import ProviderError, ProviderProtocolError, runtime_error_info
 from .tool_result import ToolResultNormalizer
 from .tool_batch import ToolBatchExecutor
-from .tools import ToolCall, ToolExecutionContext, ToolResult, ToolSet
+from .tools import ToolCall, ToolResult, ToolSet
 from .turn_control import AgentCancelled, TurnControl, UserSteer
 from .loop_policy import ToolCallRepetitionGuard, TurnContinuationPolicy
 from .memory import MemoryContext
@@ -156,44 +156,42 @@ class Agent:
     def __init__(
         self,
         provider: LLMProvider,
-        session: Session,
         system_prompt: str,
         consolidator_prompt: str,
         config: AgentConfig,
         tools: ToolSet,
-        context: ToolExecutionContext,
         now: Callable[[], datetime] | None = None,
         memory_context: MemoryContext | None = None,
     ) -> None:
         self._provider = provider
-        self._session = session
         self._config = config
         self._now = now or (lambda: datetime.now(timezone.utc))
         self._tools = tools
-        self._execution_context = context
+        self._services = tools.context.services
+        self._session = self._services.session
         tool_result_normalizer = ToolResultNormalizer(
-            context.workspace,
-            session.session_id,
-            sessions_directory=context.sessions_directory,
-            artifact_directory=context.artifact_directory,
+            self._services.workspace,
+            self._session.session_id,
+            sessions_directory=self._services.sessions_directory,
+            artifact_directory=self._services.artifact_directory,
         )
-        if context.jobs is not None:
-            context.jobs.set_result_normalizer(tool_result_normalizer)
+        if self._services.jobs is not None:
+            self._services.jobs.set_result_normalizer(tool_result_normalizer)
         self._tool_batch_executor = ToolBatchExecutor(
             tools=tools,
-            session=session,
+            session=self._session,
             result_normalizer=tool_result_normalizer,
             now=self._now,
         )
         self._context = ContextManager(
             provider=provider,
-            session=session,
+            session=self._session,
             system_prompt=system_prompt,
             consolidator_prompt=consolidator_prompt,
             memory_context=memory_context,
-            jobs=context.jobs,
+            jobs=self._services.jobs,
             config=config,
-            media_root=context.workspace.path,
+            media_root=self._services.workspace.path,
         )
 
     def build_request(self, turn_control: TurnControl | None = None) -> LLMRequest:
@@ -212,7 +210,7 @@ class Agent:
         turn_control: TurnControl | None = None,
         input_source: TurnSource = "user",
     ) -> AgentRunResult:
-        jobs = self._execution_context.jobs
+        jobs = self._services.jobs
         if jobs is not None:
             jobs.ensure_available()
         if input_source == "job_result":
@@ -239,8 +237,8 @@ class Agent:
             self._session.finish_turn("cancelled")
             raise
         except Exception as error:
-            if isinstance(error, CancellationIncompleteError) and self._execution_context.jobs is not None:
-                self._execution_context.jobs.invalidate(error)
+            if isinstance(error, CancellationIncompleteError) and self._services.jobs is not None:
+                self._services.jobs.invalidate(error)
             self._session.finish_turn(
                 "failed",
                 error=runtime_error_info(error),
@@ -279,7 +277,7 @@ class Agent:
                 raise HookRejectedError(hook.reason)
             return hook.feedback
 
-        jobs = self._execution_context.jobs
+        jobs = self._services.jobs
         repetition = ToolCallRepetitionGuard(self._config.max_same_tool_calls)
         continuation = TurnContinuationPolicy(
             turn_control, repetition,
@@ -294,8 +292,8 @@ class Agent:
 
         def check_execution() -> None:
             continuation.raise_if_cancelled()
-            if self._execution_context.jobs is not None:
-                self._execution_context.jobs.ensure_available()
+            if self._services.jobs is not None:
+                self._services.jobs.ensure_available()
 
         def on_compression_call(_call: AuxiliaryModelCall) -> None:
             if on_event is not None:
@@ -501,7 +499,7 @@ class Agent:
                 on_event(UnitCompletedEvent(unit_start, len(self._session.items)))
             def before_finish() -> bool:
                 nonlocal stop_continuations
-                hooks = self._execution_context.hooks
+                hooks = self._services.hooks
                 if not hooks or not any(hook.event == "Stop" for hook in hooks.definitions):
                     return False
                 hook = self._tools.run_hooks("Stop", {

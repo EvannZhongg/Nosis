@@ -12,7 +12,7 @@ import httpx
 
 from ..base import JSONValue, Tool, ToolDefinition
 from ..budget import MAX_TOOL_RESULT_CHARS, escaped_length, envelope_chars
-from ..context import ToolExecutionContext
+from ..context import ToolCapabilityFacts, ToolExecutionContext
 from ...public_url import require_public_url
 
 
@@ -30,8 +30,8 @@ class WebFetchTool(Tool):
     name = "web_fetch"
     concurrent = True
 
-    def definition(self, context: ToolExecutionContext) -> ToolDefinition:
-        provider = context.tool_settings.web_fetch.provider
+    def definition(self, facts: ToolCapabilityFacts) -> ToolDefinition:
+        provider = facts.web_fetch_provider
         url_schema: dict[str, JSONValue] = {
             "type": "string",
             "description": "Public http(s) URL to read.",
@@ -68,7 +68,7 @@ class WebFetchTool(Tool):
         if set(arguments) != {"url"}:
             raise ValueError("web_fetch accepts only 'url'")
 
-        config = context.tool_settings.web_fetch
+        config = context.services.tool_settings.web_fetch
         fallback_reason = None
         output = None
         if config.provider == "deepseek":

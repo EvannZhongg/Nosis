@@ -1,11 +1,15 @@
 import tempfile
 import unittest
-from dataclasses import replace
 from pathlib import Path
 from unittest.mock import Mock, patch
 
-from agent_core import MemoryManager, ProviderCapabilities, Skill, SkillRegistry
-from agent_core.tools.selection import ToolSelectionContext, compose_tool_names
+from agent_core import (
+    ExecutionRouter, FULL_ACCESS_AUTHORITY, MemoryManager, ProviderCapabilities,
+    Session, Skill, SkillRegistry, SubagentRole, ToolCapabilityFacts, ToolCatalog,
+    ToolInvocation, TurnControl, WORKSPACE_ONLY_AUTHORITY,
+    ToolExecutionContext, ToolRuntimeServices, Workspace, builtin_catalog,
+)
+from agent_core.tools.selection import compose_tool_names
 from agent_runtime.plane_manager import ExecutionPlaneManager
 from agent_runtime.plugins import PluginManager
 from tests.agent_fixtures import EchoTool, MockProvider
@@ -19,7 +23,7 @@ class ToolSelectionTest(unittest.TestCase):
         self.vision = MockProvider([], capabilities=ProviderCapabilities(
             input_modalities=frozenset({"text", "image"}),
         ))
-        self.context = ToolSelectionContext(configured=(), provider=self.text)
+        self.workspace = Workspace(Path.cwd())
 
     def test_image_tool_uses_this_agents_provider_before_auxiliary_vision(self):
         for provider, vision_provider, expected in (
@@ -29,44 +33,107 @@ class ToolSelectionTest(unittest.TestCase):
             (self.vision, self.vision, ("read_image",)),
         ):
             with self.subTest(provider=provider, vision_provider=vision_provider):
-                context = replace(self.context, provider=provider,
-                                  vision_provider=vision_provider, role="researcher")
-                self.assertEqual(compose_tool_names(context), expected)
+                context = ToolExecutionContext(ToolRuntimeServices(
+                    self.workspace, Session(), parent_session_id="parent",
+                    input_modalities=provider.capabilities.input_modalities,
+                    vision_provider=vision_provider,
+                ))
+                self.assertEqual(compose_tool_names(context.facts), expected)
+                tools = builtin_catalog().select(("analyze_image", "read_image"), context)
+                self.assertEqual(tuple(tool.name for tool in tools.definitions), expected)
+
+    def test_selection_and_schema_share_facts_and_refresh_only_dynamic_inputs(self):
+        seen = []
+
+        class Inspect(EchoTool):
+            def available(self, facts):
+                seen.append(facts)
+                return True
+
+            def definition(self, facts):
+                seen.append(facts)
+                return super().definition(facts)
+
+        authority = FULL_ACCESS_AUTHORITY
+        router = ExecutionRouter(Mock(), Mock(), authority=lambda: authority)
+        context = ToolExecutionContext(ToolRuntimeServices(
+            self.workspace, Session(), execution_router=router,
+        ))
+        initial = context.facts
+        names = compose_tool_names(initial, ("echo",))
+        tools = ToolCatalog((Inspect(),)).select(names, context)
+        self.assertEqual(len(tools.definitions), 1)
+        self.assertIsInstance(initial, ToolCapabilityFacts)
+        self.assertEqual(len(seen), 3)
+        self.assertTrue(all(facts is initial for facts in seen))
+
+        authority = WORKSPACE_ONLY_AUTHORITY
+        tools.definitions_for(TurnControl(interactive=False))
+        self.assertIs(seen[-1], seen[-2])
+        self.assertIs(seen[-1].authority, WORKSPACE_ONLY_AUTHORITY)
+        self.assertFalse(seen[-1].interactive)
+        self.assertTrue(context.facts.interactive)
+        self.assertIs(initial.authority, FULL_ACCESS_AUTHORITY)
+
+    def test_child_rebinds_vision_and_memory_and_inherits_only_shared_dependencies(self):
+        parent = ToolExecutionContext(ToolRuntimeServices(
+            self.workspace, Session(), input_modalities=self.vision.capabilities.input_modalities,
+            memory=Mock(), jobs=Mock(), ask_user=Mock(), plan=Mock(), mcp=Mock(),
+            image_generator=Mock(), screenshot=Mock(), computer=Mock(),
+        ), ToolInvocation(
+            execution=Mock(), hook_invocation=Mock(), job_id="job", origin_turn_id="origin",
+            cancellation=TurnControl(interactive=False),
+        ))
+        role = SubagentRole("main", "Reads", (), self.text, vision_provider=self.vision)
+        child = parent.for_child(role, Session(), None, Path.cwd())
+        self.assertEqual(compose_tool_names(child.facts), ("analyze_image",))
+        self.assertIs(child.services.vision_provider, self.vision)
+        self.assertIs(child.services.mcp, parent.services.mcp)
+        self.assertEqual(child.services.parent_session_id, parent.services.session.session_id)
+        for name in ("memory", "jobs", "plan", "ask_user", "image_generator", "screenshot", "computer"):
+            self.assertIsNone(getattr(child.services, name))
+        self.assertIsNone(child.invocation.execution)
+        self.assertIsNone(child.invocation.hook_invocation)
+        self.assertFalse(child.invocation.interactive)
+        self.assertEqual(child.invocation.job_id, "job")
+        self.assertEqual(child.invocation.origin_turn_id, "origin")
+        self.assertIs(child.invocation.cancellation, parent.invocation.cancellation)
+        self.assertEqual(parent.facts.vision, "native")
+        self.assertTrue(parent.facts.memory)
 
     def test_empty_skills_and_absent_memory_add_no_tools(self):
         for skills in (None, SkillRegistry()):
             with self.subTest(skills=skills):
-                self.assertEqual(compose_tool_names(replace(
-                    self.context, skills=skills, role="researcher",
-                )), ())
+                services = ToolRuntimeServices(
+                    self.workspace, Session(), parent_session_id="parent", skills=skills,
+                )
+                self.assertEqual(compose_tool_names(ToolExecutionContext(services).facts), ())
 
     def test_contributor_order_and_first_occurrence_are_stable(self):
-        context = replace(
-            self.context,
-            configured=("search_files", "read_file", "read_file", "read_skill"),
-            provider=self.vision,
+        services = ToolRuntimeServices(
+            self.workspace, Session(), input_modalities=self.vision.capabilities.input_modalities,
             skills=SkillRegistry((Skill("demo", "Demo", Path.cwd()),)),
             memory=Mock(spec=MemoryManager),
+        )
+        names = compose_tool_names(
+            ToolExecutionContext(services).facts,
+            configured=("search_files", "read_file", "read_file", "read_skill"),
             dynamic_tools=("plugin__z", "remember", "plugin__a", "plugin__z", "read_file"),
         )
-        expected = (
+        self.assertEqual(names, (
             "search_files", "read_file", "read_skill", "read_image",
             "ask_user", "present_file", "update_plan",
             "plugin__z", "remember", "plugin__a",
-        )
-        self.assertEqual(compose_tool_names(context), expected)
+        ))
 
     def test_child_derives_capabilities_without_automatic_main_tools(self):
-        # A role's name can itself be 'main'; only None denotes the main Agent.
-        context = replace(
-            self.context,
-            configured=("read_file", "mcp__docs__echo"),
+        services = ToolRuntimeServices(
+            self.workspace, Session(), parent_session_id="parent", agent_role="main",
             vision_provider=self.vision,
             skills=SkillRegistry((Skill("demo", "Demo", Path.cwd()),)),
             memory=Mock(spec=MemoryManager),
-            role="main",
         )
-        self.assertEqual(compose_tool_names(context), (
+        self.assertEqual(compose_tool_names(ToolExecutionContext(services).facts, ("read_file", "mcp__docs__echo")), (
             "read_file", "mcp__docs__echo", "analyze_image", "read_skill", "remember",
         ))
 
@@ -101,8 +168,8 @@ class RuntimeToolSelectionTest(BridgeTestCase):
             "read_file", "subagent", "read_image", "read_skill",
             "ask_user", "present_file", "update_plan", "echo", "remember",
         ))
-        context = plane.agent._tools._context
-        context.subagents.run("reader", "Inspect", context, attachments=())
+        context = plane.agent._tools.context
+        context.services.subagents.run("reader", "Inspect", context, attachments=())
         self.assertEqual(tuple(tool.name for tool in provider.requests[0].tools), (
             "read_file", "read_image", "read_skill", "remember",
         ))

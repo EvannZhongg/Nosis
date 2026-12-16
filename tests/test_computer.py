@@ -8,7 +8,7 @@ from unittest.mock import Mock, call, patch
 from PIL import Image
 
 from agent_core import AgentCancelled, ComputerActionTool, ComputerScreenshotTool, Session, Workspace
-from agent_core.tools.context import DesktopResult, DesktopWindow, ToolExecutionContext
+from agent_core.tools.context import DesktopResult, DesktopWindow, ToolExecutionContext, ToolRuntimeServices
 from agent_runtime.callbacks import RuntimeCallbacks
 from agent_runtime.desktop import DesktopCapability
 from agent_runtime.desktop.computer import DesktopComputer
@@ -422,10 +422,10 @@ class DesktopComputerTest(unittest.TestCase):
             (self.computer(), False, "editor", "unavailable on this platform"),
         ):
             with self.subTest(supports_windows=supports_windows, selector=selector):
-                context = ToolExecutionContext(
+                context = ToolExecutionContext(ToolRuntimeServices(
                     workspace=self.workspace, session=Session(), computer_windows=supports_windows,
                     screenshot=computer.capture, computer=computer.control,
-                )
+                ))
                 with patch.object(computer, "_capture_image", wraps=computer._capture_image) as capture:
                     with self.assertRaisesRegex(ValueError, error):
                         ComputerScreenshotTool().execute({"window": selector}, context)

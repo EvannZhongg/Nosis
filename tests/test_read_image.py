@@ -17,6 +17,7 @@ from agent_core import (
     ToolCall,
     ToolCatalog,
     ToolExecutionContext,
+    ToolRuntimeServices,
     Workspace,
 )
 from agent_core.config import ContextCompressionConfig
@@ -36,12 +37,12 @@ class ReadImageToolTest(unittest.TestCase):
         self.session = Session()
 
     def context(self, vision_input: bool = True) -> ToolExecutionContext:
-        return ToolExecutionContext(
+        return ToolExecutionContext(ToolRuntimeServices(
             workspace=self.workspace,
             session=self.session,
             sessions_directory=self.sessions,
-            vision_input=vision_input,
-        )
+            input_modalities=frozenset({"text", "image"}) if vision_input else frozenset({"text"}),
+        ))
 
     def write_image(self, name: str, width: int = 8, height: int = 6) -> None:
         (self.root / name).write_bytes(png_bytes(width, height))
@@ -49,11 +50,11 @@ class ReadImageToolTest(unittest.TestCase):
     def test_unavailable_without_image_input(self) -> None:
         """A text-only model would have the image stripped anyway."""
         self.assertFalse(
-            ReadImageTool().available(self.context(vision_input=False))
+            ReadImageTool().available(self.context(vision_input=False).facts)
         )
 
     def test_available_with_image_input(self) -> None:
-        self.assertTrue(ReadImageTool().available(self.context()))
+        self.assertTrue(ReadImageTool().available(self.context().facts))
 
     def test_returns_the_image_as_an_attachment(self) -> None:
         self.write_image("shot.png", 40, 20)
@@ -168,22 +169,20 @@ class ToolMediaInjectionTest(unittest.TestCase):
             max_context_tokens=100_000,
             capabilities=ProviderCapabilities(frozenset({"text", "image"})),
         )
-        context = ToolExecutionContext(
+        context = ToolExecutionContext(ToolRuntimeServices(
             workspace=self.workspace,
             session=session,
             sessions_directory=self.sessions,
-            vision_input=True,
-        )
+            input_modalities=frozenset({"text", "image"}),
+        ))
         agent = Agent(
             provider=provider,
-            session=session,
             system_prompt="S",
             consolidator_prompt=CONSOLIDATOR_PROMPT,
             config=replace(AGENT_CONFIG, context=ContextCompressionConfig(enabled=False)),
             tools=ToolCatalog((ReadImageTool(),)).select(
                 ("read_image",), context
             ),
-            context=context,
             now=lambda: datetime(2024, 1, 1, tzinfo=timezone.utc),
         )
         agent.run("look at it")

@@ -12,7 +12,7 @@ from unittest.mock import patch
 from agent_core import (
     ApplyPatchTool, EditFileTool, GeneratedImage, GenerateImageTool,
     ListDirectoryTool, ReadFileTool, SearchFilesTool, Session,
-    ToolCall, ToolCatalog, ToolExecutionContext, Workspace, WriteFileTool,
+    ToolCall, ToolCatalog, ToolExecutionContext, ToolRuntimeServices, Workspace, WriteFileTool,
 )
 from agent_core.files import bind_file, filesystem
 from agent_core.media import encode_data_url
@@ -36,7 +36,7 @@ class FileBoundaryTest(unittest.TestCase):
         self.saved = self.workspace / "saved"
         (self.directory / "file.txt").write_bytes(b"old\n")
         (self.outside / "file.txt").write_bytes(b"OUTSIDE_SECRET\n")
-        self.context = ToolExecutionContext(Workspace(self.workspace), Session())
+        self.context = ToolExecutionContext(ToolRuntimeServices(Workspace(self.workspace), Session()))
 
     def swap(self):
         self.directory.rename(self.saved)
@@ -231,7 +231,9 @@ class FileBoundaryTest(unittest.TestCase):
             return generate(**kwargs)
 
         generator.generate = swap_before_provider
-        context = ToolExecutionContext(Workspace(self.workspace), Session(), image_generator=generator)
+        context = ToolExecutionContext(ToolRuntimeServices(
+            Workspace(self.workspace), Session(), image_generator=generator,
+        ))
         GenerateImageTool().execute({"prompt": "edit", "reference_images": ["d/image.png"]}, context)
 
     def test_attachment_writers_reject_destination_directory_substitution(self):
@@ -239,7 +241,7 @@ class FileBoundaryTest(unittest.TestCase):
         attachments.mkdir(parents=True)
         open_directory = filesystem.open_directory
         generator = StubImageGenerator((GeneratedImage(png_bytes(3, 2)),))
-        self.context = ToolExecutionContext(
+        self.context = ToolExecutionContext(ToolRuntimeServices(
             Workspace(self.workspace), Session(), image_generator=generator,
             mcp=SimpleNamespace(call_tool=lambda *args, **kwargs: {
                 "content": [{
@@ -247,7 +249,7 @@ class FileBoundaryTest(unittest.TestCase):
                     "data": base64.b64encode(png_bytes(3, 2)).decode(),
                 }],
             }),
-        )
+        ))
         for tool, arguments in (
             (PresentFileTool(), {"path": "d/file.txt"}),
             (GenerateImageTool(), {"prompt": "draw"}),

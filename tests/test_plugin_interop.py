@@ -175,7 +175,7 @@ class PluginInteropTest(BridgeTestCase):
             self.assertTrue(all(request.system_prompt == requests[0].system_prompt for request in requests))
         self.assertTrue(any("source review" in str(message.content) for message in self.child.requests[-1].messages))
         plane = bridge.host.planes.current
-        runtime = plane.agent._tools._context.subagents
+        runtime = plane.agent._tools.context.services.subagents
         self.assertIs(runtime._catalog, plane.catalog)
         self.assertIs(runtime._tool_policy, bridge.host.sessions.permissions)
         self.assertTrue(any("subagents" in path.parts for path in self.root.rglob("*.jsonl")))
@@ -277,7 +277,7 @@ class PluginInteropTest(BridgeTestCase):
                 write_agent(self.plugin, fields=f"tools: [{TOOL + '_typo' if reason == 'typo' else TOOL}]\n")
                 bridge, _ = self.open(mcp_enabled=reason != "global_disabled")
                 plane = bridge.host.planes.ensure(bridge.host.sessions)
-                runtime = plane.agent._tools._context.subagents
+                runtime = plane.agent._tools.context.services.subagents
                 self.assertEqual([role.name for role in runtime.roles], ["review-kit:legacy", "review-kit:empty"])
                 self.assertEqual(runtime.roles.get("review-kit:legacy").tools, ROLE_TOOL_NAMES)
                 self.assertEqual(runtime.roles.get("review-kit:empty").tools, ())

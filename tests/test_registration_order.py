@@ -15,6 +15,7 @@ from agent_core import (
     Session,
     SkillLoader,
     ToolExecutionContext,
+    ToolRuntimeServices,
     Workspace,
     builtin_catalog,
 )
@@ -40,7 +41,7 @@ class RegistrationOrderTest(unittest.TestCase):
                 self.assertEqual(config.enabled, TOOL_NAMES)
 
     def test_tool_selection_and_provider_preserve_requested_order(self):
-        context = ToolExecutionContext(Workspace(Path.cwd()), Session())
+        context = ToolExecutionContext(ToolRuntimeServices(Workspace(Path.cwd()), Session()))
         catalog = builtin_catalog()
         requested = ("list_directory", "read_file", "search_files")
         self.assertNotEqual(catalog.names[:3], requested)
@@ -135,9 +136,9 @@ class RegistrationOrderTest(unittest.TestCase):
                         *manager.skill_sources(),
                     ))
                 self.assertEqual(registry.names, expected)
-                context = ToolExecutionContext(
+                context = ToolExecutionContext(ToolRuntimeServices(
                     Workspace(root), Session(), skills=registry,
-                )
+                ))
                 definition, = builtin_catalog().select(
                     ("read_skill",), context,
                 ).definitions
@@ -145,7 +146,7 @@ class RegistrationOrderTest(unittest.TestCase):
                     definition.parameters["properties"]["name"]["enum"],
                     list(expected),
                 )
-                prompt = render_system_prompt("", context.workspace, registry)
+                prompt = render_system_prompt("", context.services.workspace, registry)
                 catalog = fromstring(prompt)
                 entries = tuple(skill.attrib["name"] for skill in catalog.findall("skill"))
                 self.assertEqual(entries, expected)
@@ -187,9 +188,9 @@ class RegistrationOrderTest(unittest.TestCase):
                         self.assertEqual(tuple(entry.instructions for entry in instructions), tuple(
                             f"Use {name}." for name in server_names
                         ))
-                        context = ToolExecutionContext(
+                        context = ToolExecutionContext(ToolRuntimeServices(
                             Workspace(Path.cwd()), Session(), mcp=manager,
-                        )
+                        ))
                         definitions = builtin_catalog().extend(tools).select(
                             manager.tool_names, context,
                         ).definitions
@@ -219,9 +220,9 @@ class RegistrationOrderTest(unittest.TestCase):
                 for index, names in enumerate(pages)
             ]))
             tools = asyncio.run(manager._discover_tools(session, config.servers[0]))
-            context = ToolExecutionContext(
+            context = ToolExecutionContext(ToolRuntimeServices(
                 Workspace(Path.cwd()), Session(), mcp=manager,
-            )
+            ))
             definitions = builtin_catalog().extend(tools).select(
                 (tool.name for tool in tools), context,
             ).definitions

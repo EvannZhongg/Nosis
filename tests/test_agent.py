@@ -49,6 +49,7 @@ from agent_core import (
     TextPart,
     ToolCatalog,
     ToolExecutionContext,
+    ToolRuntimeServices,
     UpdatePlanTool,
 )
 from agent_core.context_manager import (
@@ -265,12 +266,12 @@ class AgentTest(unittest.TestCase):
         session = Session()
         jobs = JobManager(session)
         self.addCleanup(jobs.close)
-        context = ToolExecutionContext(
+        context = ToolExecutionContext(ToolRuntimeServices(
             workspace=TEST_WORKSPACE, session=session, ask_user=lambda *args, **kwargs: "yes",
             jobs=jobs,
-        )
+        ))
         tools = ToolCatalog((AskUserTool(),)).select(("ask_user",), context)
-        agent = Agent(provider, session, "system", CONSOLIDATOR_PROMPT, AGENT_CONFIG, tools, context)
+        agent = Agent(provider, "system", CONSOLIDATOR_PROMPT, AGENT_CONFIG, tools)
         events = []
         agent.run("finish", turn_control=TurnControl(interactive=False),
                   input_source="scheduled", on_event=events.append)
@@ -296,14 +297,14 @@ class AgentTest(unittest.TestCase):
             "done",
         ])
         session = Session("invalid-plan")
-        context = ToolExecutionContext(
+        context = ToolExecutionContext(ToolRuntimeServices(
             workspace=TEST_WORKSPACE, session=session, plan=PlanManager(session),
-        )
+        ))
         tools = ToolCatalog((UpdatePlanTool(), EchoTool())).select(
             ("update_plan", "echo"), context,
         )
-        agent = Agent(provider, session, "system", CONSOLIDATOR_PROMPT,
-                      AGENT_CONFIG, tools, context)
+        agent = Agent(provider, "system", CONSOLIDATOR_PROMPT,
+                      AGENT_CONFIG, tools)
         events = []
 
         result = agent.run("finish", on_event=events.append, turn_id="turn-1")
@@ -334,10 +335,9 @@ class AgentTest(unittest.TestCase):
             for i in range(3)
         ])
         session = Session("invalid-repeat")
-        agent = Agent(provider, session, "system", CONSOLIDATOR_PROMPT,
+        agent = Agent(provider, "system", CONSOLIDATOR_PROMPT,
                       replace(AGENT_CONFIG, max_same_tool_calls=2),
-                      tool_set(EchoTool(), session=session),
-                      ToolExecutionContext(workspace=TEST_WORKSPACE, session=session))
+                      tool_set(EchoTool(), session=session))
 
         with self.assertRaises(ToolCallLimitExceededError):
             agent.run("work", turn_id="turn-1")
@@ -358,11 +358,10 @@ class AgentTest(unittest.TestCase):
         provider._input_tokens = iter([10, 4, 1, 800, 1, 1, 1])
         session = Session("compression-steer")
         agent = Agent(
-            provider, session, "system", CONSOLIDATOR_PROMPT,
+            provider, "system", CONSOLIDATOR_PROMPT,
             replace(AGENT_CONFIG, max_same_tool_calls=1,
                     context=ContextCompressionConfig(keep_recent_units=1)),
             tool_set(EchoTool(), session=session),
-            ToolExecutionContext(workspace=TEST_WORKSPACE, session=session),
         )
 
         result = agent.run("work", turn_control=control)
@@ -470,12 +469,10 @@ class AgentTest(unittest.TestCase):
         events = []
         agent = Agent(
             provider,
-            session,
             "You are helpful.",
             CONSOLIDATOR_PROMPT,
             AGENT_CONFIG,
             tool_set(EchoTool(), session=session),
-            ToolExecutionContext(workspace=TEST_WORKSPACE, session=session),
             now=clock(REQUEST_TIME, TOOL_CALL_TIME, TOOL_RESULT_TIME, RESPONSE_TIME, RESPONSE_TIME),
         )
 
@@ -509,12 +506,10 @@ class AgentTest(unittest.TestCase):
         session = Session("session-1")
         agent = Agent(
             provider,
-            session,
             "You are helpful.",
             CONSOLIDATOR_PROMPT,
             AGENT_CONFIG,
             tool_set(session=session),
-            ToolExecutionContext(workspace=TEST_WORKSPACE, session=session),
             now=clock(
                 REQUEST_TIME,
                 RESPONSE_TIME,
@@ -554,7 +549,6 @@ class AgentTest(unittest.TestCase):
         )
         agent = Agent(
             provider,
-            session,
             "You are helpful.",
             CONSOLIDATOR_PROMPT,
             AgentConfig(
@@ -565,7 +559,6 @@ class AgentTest(unittest.TestCase):
                 context=ContextCompressionConfig(keep_recent_units=1),
             ),
             tool_set(EchoTool(), session=session),
-            ToolExecutionContext(workspace=TEST_WORKSPACE, session=session),
             now=clock(REQUEST_TIME, RESPONSE_TIME),
         )
 
@@ -801,9 +794,9 @@ class AgentTest(unittest.TestCase):
         ], input_tokens=800)
         tools = tool_set(EchoTool(), session=session)
         agent = Agent(
-            provider, session, "System", CONSOLIDATOR_PROMPT,
+            provider, "System", CONSOLIDATOR_PROMPT,
             replace(AGENT_CONFIG, context=ContextCompressionConfig(keep_recent_units=1)),
-            tools, ToolExecutionContext(workspace=TEST_WORKSPACE, session=session),
+            tools,
         )
         with patch.object(tools, "execute") as execute:
             result = agent.run("new request")
@@ -841,9 +834,9 @@ class AgentTest(unittest.TestCase):
         ], input_tokens=800)
         events = []
         agent = Agent(
-            provider, session, "System", CONSOLIDATOR_PROMPT,
+            provider, "System", CONSOLIDATOR_PROMPT,
             replace(AGENT_CONFIG, context=ContextCompressionConfig(keep_recent_units=1)),
-            tool_set(session=session), ToolExecutionContext(workspace=TEST_WORKSPACE, session=session),
+            tool_set(session=session),
         )
 
         def on_event(event):
@@ -872,9 +865,9 @@ class AgentTest(unittest.TestCase):
         ] * (ARCHIVE_RETRY_COUNT + 1), input_tokens=800)
         events = []
         agent = Agent(
-            provider, session, "System", CONSOLIDATOR_PROMPT,
+            provider, "System", CONSOLIDATOR_PROMPT,
             replace(AGENT_CONFIG, context=ContextCompressionConfig(keep_recent_units=1)),
-            tool_set(session=session), ToolExecutionContext(workspace=TEST_WORKSPACE, session=session),
+            tool_set(session=session),
         )
         with self.assertRaisesRegex(ValueError, "invalid checkpoint after"):
             agent.run("new request", events.append)
@@ -1506,12 +1499,10 @@ class AgentTest(unittest.TestCase):
                 provider = MockProvider([LLMResponse(content="new answer")])
                 agent = Agent(
                     provider,
-                    session,
                     "You are helpful.",
                     CONSOLIDATOR_PROMPT,
                     AGENT_CONFIG,
                     tool_set(EchoTool(), session=session),
-                    ToolExecutionContext(workspace=TEST_WORKSPACE, session=session),
                     now=clock(REQUEST_TIME, RESPONSE_TIME),
                 )
 
@@ -1881,9 +1872,9 @@ class AgentTest(unittest.TestCase):
             provider.requests[0].tools,
             (
                 EchoTool().definition(
-                    ToolExecutionContext(
+                    ToolExecutionContext(ToolRuntimeServices(
                         workspace=TEST_WORKSPACE, session=session
-                    )
+                    )).facts
                 ),
             ),
         )
@@ -2500,12 +2491,10 @@ class ConcurrentToolBatchTest(unittest.TestCase):
         session = Session("session-1")
         agent = Agent(
             MockProvider([LLMResponse(None, tool_calls=calls)]),
-            session,
             "You are helpful.",
             CONSOLIDATOR_PROMPT,
             AGENT_CONFIG,
             tool_set(CancellingTool(), session=session),
-            ToolExecutionContext(workspace=TEST_WORKSPACE, session=session),
             now=lambda: REQUEST_TIME,
         )
 
@@ -2530,10 +2519,8 @@ class CooperativeCancellationTest(unittest.TestCase):
         calls = tuple(ToolCall(name, "echo", {"text": name}) for name in ("first", "second"))
         session = Session()
         agent = Agent(
-            MockProvider([LLMResponse(None, tool_calls=calls)]), session,
-            "system", CONSOLIDATOR_PROMPT, AGENT_CONFIG,
+            MockProvider([LLMResponse(None, tool_calls=calls)]), "system", CONSOLIDATOR_PROMPT, AGENT_CONFIG,
             tool_set(CancellingTool(), session=session),
-            ToolExecutionContext(workspace=TEST_WORKSPACE, session=session),
         )
         with self.assertRaises(AgentCancelled):
             agent.run("run both", turn_control=control)
@@ -2602,7 +2589,7 @@ class BlockingTool(Tool):
         self._active = 0
         self.peak_concurrency = 0
 
-    def definition(self, context) -> ToolDefinition:
+    def definition(self, facts) -> ToolDefinition:
         return ToolDefinition(
             name=self.name,
             description="Block until the batch has arrived.",
@@ -2656,7 +2643,7 @@ class OrderedCompletionTool(Tool):
     def __init__(self, controller: CompletionController) -> None:
         self._controller = controller
 
-    def definition(self, context) -> ToolDefinition:
+    def definition(self, facts) -> ToolDefinition:
         return ToolDefinition(
             name=self.name,
             description="Complete when released by the test.",

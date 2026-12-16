@@ -7,7 +7,7 @@ from pathlib import Path
 from ...path_utils import relative_to_root
 from ...turn_control import AgentCancelled
 from ..base import JSONValue, Tool, ToolDefinition, ToolError, ToolExecutionError
-from ..context import ToolExecutionContext
+from ..context import ToolCapabilityFacts, ToolExecutionContext
 from ...files import bind_file
 
 
@@ -40,7 +40,7 @@ _HUNK_HEADER = re.compile(
 class ApplyPatchTool(Tool):
     name = "apply_patch"
 
-    def definition(self, context: ToolExecutionContext) -> ToolDefinition:
+    def definition(self, facts: ToolCapabilityFacts) -> ToolDefinition:
         return ToolDefinition(
             name=self.name,
             description=(
@@ -84,7 +84,7 @@ class ApplyPatchTool(Tool):
             raise ValueError("apply_patch requires a non-empty string 'patch'")
 
         changes = _prepare_changes(patch, context)
-        if context.cancellation is not None and context.cancellation.cancelled:
+        if context.invocation.cancellation is not None and context.invocation.cancellation.cancelled:
             raise AgentCancelled
         files: list[JSONValue] = [
             {"path": change.path, "operation": change.operation}
@@ -96,7 +96,7 @@ class ApplyPatchTool(Tool):
             try:
                 adding = change.operation == "added"
                 with bind_file(
-                    context.workspace.path, Path(change.path), create_parents=adding,
+                    context.services.workspace.path, Path(change.path), create_parents=adding,
                 ) as file:
                     if change.operation == "deleted":
                         file.unlink()
@@ -135,7 +135,7 @@ def _prepare_changes(
 
     changes: list[_FileChange] = []
     seen_paths: set[Path] = set()
-    root = context.workspace.path
+    root = context.services.workspace.path
     index = 1
     while index < len(lines) - 1:
         if not lines[index]:
@@ -144,7 +144,7 @@ def _prepare_changes(
         header = lines[index]
         index += 1
         operation, raw_path = _parse_file_header(header)
-        file_path = relative_to_root(context.workspace.resolve_path(raw_path), root)
+        file_path = relative_to_root(context.services.workspace.resolve_path(raw_path), root)
         display_path = file_path.as_posix()
         if file_path in seen_paths:
             raise ValueError(

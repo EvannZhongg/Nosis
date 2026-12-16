@@ -11,6 +11,7 @@ from agent_core import (
     ComputerApprovalPolicy,
     ToolCall,
     ToolExecutionContext,
+    ToolRuntimeServices,
     Workspace,
 )
 from pathlib import Path
@@ -34,13 +35,13 @@ def context(
         UnusedExecutor(),
         authority=lambda: current.permission_preset.authority,
     )
-    result = ToolExecutionContext(
+    result = ToolExecutionContext(ToolRuntimeServices(
         Workspace(Path(__file__).parent),
         current,
         execution_router=router,
-    )
+    ))
     if call is not None:
-        result = replace(result, execution=router.resolve(call))
+        result = replace(result, invocation=replace(result.invocation, execution=router.resolve(call)))
     return result
 
 

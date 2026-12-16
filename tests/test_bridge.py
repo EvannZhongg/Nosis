@@ -46,6 +46,7 @@ from agent_core import (
     ToolResult,
     ToolResultEvent,
     ToolExecutionContext,
+    ToolRuntimeServices,
     UserSteerAppliedEvent,
     TurnControl,
     FULL_ACCESS_AUTHORITY,
@@ -63,7 +64,7 @@ from agent_core.scheduler import (
 from agent_core.usage import usage_to_dict
 from agent_core.session_paths import session_directory
 from agent_core.providers import ModelProvider
-from agent_core.tools.selection import ToolSelectionContext, compose_tool_names
+from agent_core.tools.selection import compose_tool_names
 from agent_core.tools.config import ROLE_TOOL_NAMES, TOOL_NAMES
 from interfaces.bridge.bridge import Cancelled
 from tests.bridge_fixtures import Bridge
@@ -2355,8 +2356,8 @@ class BridgeSessionOpenTest(BridgeTestCase):
         self.assertEqual(bridge.host.sessions.store.workspace_for(original.session_id), str(root.resolve()))
 
         plane = bridge.host.planes.ensure(bridge.host.sessions)
-        self.assertEqual(plane.agent._execution_context.workspace.path, other.resolve())
-        self.assertIs(plane.agent._execution_context.session, fresh)
+        self.assertEqual(plane.agent._tools.context.services.workspace.path, other.resolve())
+        self.assertIs(plane.agent._tools.context.services.session, fresh)
         plane.agent = SuccessfulAgent(fresh)
         bridge.run_turn({"turn_id": "new-workspace-turn", "text": "hello new workspace"})
         self.assertEqual(emitted(output)[-1]["type"], "turn_completed")
@@ -2430,13 +2431,13 @@ class BridgeSessionOpenTest(BridgeTestCase):
             self.assertIs(rebound, plane)
             self.assertIsNot(rebound.agent, first_agent)
             self.assertIsNot(rebound.jobs, first_jobs)
-            context = rebound.agent._execution_context
-            self.assertIs(context.session, bridge.host.sessions.session)
-            self.assertEqual(context.session.items, [])
-            self.assertIsNone(context.plan.snapshot)
+            context = rebound.agent._tools.context
+            self.assertIs(context.services.session, bridge.host.sessions.session)
+            self.assertEqual(context.services.session.items, [])
+            self.assertIsNone(context.services.plan.snapshot)
             self.assertIs(rebound.agent._tools._policy, bridge.host.sessions.permissions)
-            self.assertEqual(context.execution_router.authority, bridge.host.sessions.permissions.authority)
-            self.assertNotEqual(context.execution_router.authority, FULL_ACCESS_AUTHORITY)
+            self.assertEqual(context.services.execution_router.authority, bridge.host.sessions.permissions.authority)
+            self.assertNotEqual(context.services.execution_router.authority, FULL_ACCESS_AUTHORITY)
             close_jobs.assert_called_once()
             start_mcp.assert_not_called()
             close_mcp.assert_not_called()
@@ -2444,8 +2445,8 @@ class BridgeSessionOpenTest(BridgeTestCase):
         bridge.open_session({**opening, "session_id": first_session.session_id})
         restored = bridge.host.planes.ensure(bridge.host.sessions)
         self.assertIs(restored, plane)
-        self.assertEqual(restored.agent._execution_context.session.items[0].content, "first conversation")
-        self.assertEqual(restored.agent._execution_context.plan.snapshot.goal, "first plan")
+        self.assertEqual(restored.agent._tools.context.services.session.items[0].content, "first conversation")
+        self.assertEqual(restored.agent._tools.context.services.plan.snapshot.goal, "first plan")
         self.assertEqual(restored.execution_router.authority, FULL_ACCESS_AUTHORITY)
 
     def test_switching_sessions_rebuilds_resources_for_a_different_workspace_or_provider(self) -> None:
@@ -2792,8 +2793,8 @@ class BridgeSessionOpenTest(BridgeTestCase):
             },
         ))
         plane = bridge.host.planes.ensure(bridge.host.sessions)
-        context = plane.agent._tools._context
-        subagents = context.subagents
+        context = plane.agent._tools.context
+        subagents = context.services.subagents
         assert subagents is not None
         provider = subagents.roles.get("researcher").provider
         responses = [
@@ -2903,8 +2904,8 @@ class BridgeSessionOpenTest(BridgeTestCase):
         ):
             plane = bridge.host.planes.ensure(bridge.host.sessions)
         main_provider = plane.agent._provider
-        vision_provider = plane.agent._tools._context.vision_provider
-        subagents = plane.agent._tools._context.subagents
+        vision_provider = plane.agent._tools.context.services.vision_provider
+        subagents = plane.agent._tools.context.services.subagents
         assert vision_provider is not None
         assert subagents is not None
         role_provider = subagents.roles.get("researcher").provider
@@ -2974,7 +2975,7 @@ class BridgeSessionOpenTest(BridgeTestCase):
         )
 
         plane = bridge.host.planes.ensure(bridge.host.sessions)
-        generator = plane.agent._tools._context.image_generator
+        generator = plane.agent._tools.context.services.image_generator
 
         self.assertIsNotNone(generator)
         self.assertEqual(generator.model, "openrouter/example/image")
@@ -3025,10 +3026,10 @@ class BridgeSessionOpenTest(BridgeTestCase):
         assert bridge.host.sessions.permissions is not None
         bridge.host.sessions.permissions.authorize(
             TOOL_CALL,
-            ToolExecutionContext(
+            ToolExecutionContext(ToolRuntimeServices(
                 workspace=Workspace(Path(__file__).parent),
                 session=bridge.host.sessions.permissions._session,
-            ),
+            )),
         )
         self.assertFalse(
             any(message["type"] == "approval_request" for message in emitted(stdout))
@@ -3129,7 +3130,7 @@ class BridgeSessionOpenTest(BridgeTestCase):
 
         bridge.open_session(message)
         plane = bridge.host.planes.ensure(bridge.host.sessions)
-        skills = plane.agent._execution_context.skills
+        skills = plane.agent._tools.context.services.skills
 
         assert skills is not None
         self.assertEqual(skills.names, ("global-skill", "workspace-skill"))
@@ -3375,7 +3376,7 @@ class BridgeSessionOpenTest(BridgeTestCase):
 
         second_plane = bridge.host.planes.ensure(bridge.host.sessions)
         self.assertIsNot(second_plane, first_plane)
-        settings = second_plane.agent._execution_context.tool_settings
+        settings = second_plane.agent._tools.context.services.tool_settings
         self.assertIs(settings, second_plane.tool_settings)
         self.assertEqual(settings.web_search.provider, "exa")
         self.assertEqual(settings.web_search.api_key, "first-key")
@@ -3385,7 +3386,7 @@ class BridgeSessionOpenTest(BridgeTestCase):
         bridge.open_session(opening)
         rebound = bridge.host.planes.ensure(bridge.host.sessions)
         self.assertIs(rebound, second_plane)
-        self.assertIs(rebound.agent._execution_context.tool_settings, settings)
+        self.assertIs(rebound.agent._tools.context.services.tool_settings, settings)
 
         (root / ".env").write_text("SEARCH_KEY=second-key\n", encoding="utf-8")
         third_plane = bridge.host.planes.ensure(bridge.host.sessions)
@@ -3653,7 +3654,7 @@ class SubagentRoleStartTest(BridgeTestCase):
             )
         )
         plane = bridge.host.planes.ensure(bridge.host.sessions)
-        subagents = plane.agent._tools._context.subagents
+        subagents = plane.agent._tools.context.services.subagents
         if subagents is None:
             return []
         return [role.name for role in subagents.roles]
@@ -3742,10 +3743,10 @@ class SubagentRoleStartTest(BridgeTestCase):
         main_names = {
             definition.name for definition in plane.agent._tools.definitions
         }
-        subagent = plane.agent._tools._context.subagents
+        subagent = plane.agent._tools.context.services.subagents
         assert subagent is not None
         role = subagent.roles.get("researcher")
-        role_context = plane.agent._tools._context
+        role_context = plane.agent._tools.context
         role_names = {
             definition.name
             for definition in subagent._catalog.select(
@@ -3826,7 +3827,7 @@ class PluginAgentStartTest(BridgeTestCase):
         )
 
         plane = bridge.host.planes.ensure(bridge.host.sessions)
-        runtime = plane.agent._tools._context.subagents
+        runtime = plane.agent._tools.context.services.subagents
         assert runtime is not None
         matched = runtime.roles.get("review-kit:matched")
         fallback = runtime.roles.get("review-kit:fallback")
@@ -3904,16 +3905,15 @@ class AnalyzeImageDerivationTest(BridgeTestCase):
             main_names = sorted(
                 d.name for d in plane.agent._tools.definitions
             )
-            role = plane.agent._tools._context.subagents.roles.get(
+            role = plane.agent._tools.context.services.subagents.roles.get(
                 "researcher"
             )
             role_names = sorted(
-                compose_tool_names(ToolSelectionContext(
-                    configured=role.tools,
-                    provider=role.provider,
-                    vision_provider=role.vision_provider,
-                    role=role.name,
-                ))
+                compose_tool_names(
+                    plane.agent._tools.context.for_child(
+                        role, Session(), None, Path(directory),
+                    ).facts, role.tools,
+                )
             )
         return main_names, role_names
 

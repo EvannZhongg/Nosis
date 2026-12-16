@@ -12,6 +12,7 @@ from agent_core import (
     ToolCall,
     ToolConfig,
     ToolExecutionContext,
+    ToolRuntimeServices,
     Workspace,
     builtin_catalog,
 )
@@ -56,11 +57,11 @@ class PlanToolTest(unittest.TestCase):
         with tempfile.TemporaryDirectory() as root:
             session = Session("session-1")
             manager = PlanManager(session)
-            context = ToolExecutionContext(
+            context = ToolExecutionContext(ToolRuntimeServices(
                 workspace=Workspace(Path(root)),
                 session=session,
                 plan=manager,
-            )
+            ))
             tools = builtin_catalog().select(("update_plan",), context)
 
             first = tools.execute(ToolCall("call-1", "update_plan", {
@@ -99,11 +100,11 @@ class PlanToolTest(unittest.TestCase):
     def test_rejects_duplicate_ids(self) -> None:
         with tempfile.TemporaryDirectory() as root:
             session = Session("session-1")
-            context = ToolExecutionContext(
+            context = ToolExecutionContext(ToolRuntimeServices(
                 workspace=Workspace(Path(root)),
                 session=session,
                 plan=PlanManager(session),
-            )
+            ))
             tools = builtin_catalog().select(("update_plan",), context)
             result = tools.execute(ToolCall("call-1", "update_plan", {
                 "goal": "Invalid",
@@ -120,11 +121,11 @@ class PlanToolTest(unittest.TestCase):
     def test_rejects_multiple_active_steps(self) -> None:
         with tempfile.TemporaryDirectory() as root:
             session = Session("session-1")
-            context = ToolExecutionContext(
+            context = ToolExecutionContext(ToolRuntimeServices(
                 workspace=Workspace(Path(root)),
                 session=session,
                 plan=PlanManager(session),
-            )
+            ))
             tools = builtin_catalog().select(("update_plan",), context)
             result = tools.execute(ToolCall("call-1", "update_plan", {
                 "goal": "Invalid",
@@ -140,11 +141,11 @@ class PlanToolTest(unittest.TestCase):
     def test_rejects_an_outcome_over_the_length_limit(self) -> None:
         with tempfile.TemporaryDirectory() as root:
             session = Session("session-1")
-            context = ToolExecutionContext(
+            context = ToolExecutionContext(ToolRuntimeServices(
                 workspace=Workspace(Path(root)),
                 session=session,
                 plan=PlanManager(session),
-            )
+            ))
             tools = builtin_catalog().select(("update_plan",), context)
             result = tools.execute(ToolCall("call-1", "update_plan", {
                 "goal": "Invalid",
@@ -162,11 +163,11 @@ class PlanToolTest(unittest.TestCase):
     def test_rejects_an_outcome_for_an_unfinished_step(self) -> None:
         with tempfile.TemporaryDirectory() as root:
             session = Session("session-1")
-            context = ToolExecutionContext(
+            context = ToolExecutionContext(ToolRuntimeServices(
                 workspace=Workspace(Path(root)),
                 session=session,
                 plan=PlanManager(session),
-            )
+            ))
             tools = builtin_catalog().select(("update_plan",), context)
             result = tools.execute(ToolCall("call-1", "update_plan", {
                 "goal": "Invalid",
@@ -183,10 +184,10 @@ class PlanToolTest(unittest.TestCase):
 
     def test_is_unavailable_without_a_plan_manager(self) -> None:
         with tempfile.TemporaryDirectory() as root:
-            context = ToolExecutionContext(
+            context = ToolExecutionContext(ToolRuntimeServices(
                 workspace=Workspace(Path(root)),
                 session=Session("session-1"),
-            )
+            ))
             tools = builtin_catalog().select(("update_plan",), context)
             self.assertEqual(tools.definitions, ())
 

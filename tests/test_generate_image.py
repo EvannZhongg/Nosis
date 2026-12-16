@@ -7,6 +7,7 @@ from agent_core import (
     GeneratedImage,
     Session,
     ToolExecutionContext,
+    ToolRuntimeServices,
     Workspace,
 )
 from agent_core.media import MAX_IMAGE_BYTES, UnsupportedImageError
@@ -34,19 +35,19 @@ class GenerateImageToolTest(unittest.TestCase):
         self.session = Session()
 
     def context(self, generator=None) -> ToolExecutionContext:
-        return ToolExecutionContext(
+        return ToolExecutionContext(ToolRuntimeServices(
             workspace=self.workspace,
             session=self.session,
             image_generator=generator,
-        )
+        ))
 
     def test_is_available_only_with_a_generator(self) -> None:
         tool = GenerateImageTool()
 
-        self.assertFalse(tool.available(self.context()))
+        self.assertFalse(tool.available(self.context().facts))
         self.assertTrue(
             tool.available(
-                self.context(StubImageGenerator((GeneratedImage(b"x"),)))
+                self.context(StubImageGenerator((GeneratedImage(b"x"),))).facts
             )
         )
 

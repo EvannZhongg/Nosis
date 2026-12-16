@@ -24,7 +24,7 @@ def desktop_output(
         output["action"] = action
         output["observation_changed"] = result.observation_changed
         output["screen_changed"] = result.screen_changed
-        if context.computer_windows:
+        if context.services.computer_windows:
             for key in (
                 "window_at_point",
                 "window_at_destination",
@@ -43,7 +43,7 @@ def desktop_output(
         return ToolOutput(output=output)
 
     try:
-        relative = result.screenshot.resolve().relative_to(context.workspace.path).as_posix()
+        relative = result.screenshot.resolve().relative_to(context.services.workspace.path).as_posix()
         part, info = resolve_image(relative, context)
     except (UnsupportedImageError, OSError, ValueError) as error:
         if action is None:

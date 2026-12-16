@@ -2,14 +2,15 @@ import json
 import tempfile
 import unittest
 from pathlib import Path
-from unittest.mock import Mock
+from unittest.mock import Mock, patch
 
 from agent_core import (
     AgentCancelled, CommandExecutionResult, ExecutionRouter, PermissionController, PermissionPreset,
-    Session, ShellApprovalPolicy, ToolCall, ToolExecutionContext, TurnControl,
+    Session, ShellApprovalPolicy, ToolCall, ToolExecutionContext, ToolRuntimeServices, ToolInvocation, TurnControl,
     ToolResultNormalizer, WORKSPACE_ONLY_AUTHORITY, Workspace, builtin_catalog,
 )
 from agent_core.hooks import HookResult
+from agent_core.tools.command import CommandTool
 from agent_core.mcp.tool import McpTool
 from agent_runtime.plugins import PluginManager
 from tests.plugin_fixtures import write_manifest
@@ -41,12 +42,12 @@ class PluginToolTest(unittest.TestCase):
         tool, = tools
         self.plugin = manifest.parent.resolve()
         self.name = tool.name
-        context = ToolExecutionContext(
-            Workspace(self.root), self.session, allow_interaction=interactive, hooks=hooks,
+        context = ToolExecutionContext(ToolRuntimeServices(
+            Workspace(self.root), self.session, hooks=hooks,
             execution_router=ExecutionRouter(
                 self.workspace, self.host, authority=authority or (lambda: self.policy.authority),
             ),
-        )
+        ), ToolInvocation(allow_interaction=interactive))
         catalog = builtin_catalog().extend(tools)
         return catalog.select([tool.name], context, policy=self.policy)
 
@@ -54,7 +55,12 @@ class PluginToolTest(unittest.TestCase):
         tools = self.select()
         args = {"text": "中文 & echo", "command": "other", "scope": "host", "timeout_seconds": 1}
         control = TurnControl()
-        result = tools.execute(ToolCall("id", self.name, args), turn_control=control)
+        with patch.object(CommandTool, "execute", autospec=True, side_effect=CommandTool.execute) as execute:
+            result = tools.execute(ToolCall("id", self.name, args), turn_control=control)
+        invocation = execute.call_args.args[-1]
+        self.assertIsInstance(invocation, ToolInvocation)
+        self.assertIs(invocation.execution.executor, self.workspace)
+        self.assertIs(invocation.cancellation, control)
         self.assertIsNone(result.error)
         self.assertEqual(result.output["stdout"], "ok")
         self.workspace.execute.assert_called_once_with(

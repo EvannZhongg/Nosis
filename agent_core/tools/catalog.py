@@ -6,6 +6,7 @@ from ..turn_control import AgentCancelled, TurnControl
 from ..cancellation import CancellationIncompleteError
 
 from .base import (
+    InvocationTool,
     Tool,
     ToolCall,
     ToolDefinition,
@@ -30,8 +31,8 @@ class ToolCatalog:
     owning their own Tool objects.
     """
 
-    def __init__(self, tools: Iterable[Tool] = ()) -> None:
-        self._tools: dict[str, Tool] = {}
+    def __init__(self, tools: Iterable[Tool | InvocationTool] = ()) -> None:
+        self._tools: dict[str, Tool | InvocationTool] = {}
         for tool in tools:
             if tool.name in self._tools:
                 raise ValueError(f"tool '{tool.name}' is already registered")
@@ -41,7 +42,7 @@ class ToolCatalog:
     def names(self) -> tuple[str, ...]:
         return tuple(self._tools)
 
-    def extend(self, tools: Iterable[Tool]) -> "ToolCatalog":
+    def extend(self, tools: Iterable[Tool | InvocationTool]) -> "ToolCatalog":
         """Return a catalog holding this one's tools plus ``tools``."""
         return ToolCatalog((*self._tools.values(), *tools))
 
@@ -58,10 +59,11 @@ class ToolCatalog:
         dependencies are absent, are left out: a role asks for a
         capability, and the Runtime decides whether it can offer it.
         """
+        facts = context.facts
         selected = []
         for name in names:
             tool = self._tools.get(name)
-            if tool is not None and tool.available(context):
+            if tool is not None and tool.available(facts):
                 selected.append(tool)
         return ToolSet(selected, context, policy=policy)
 
@@ -76,7 +78,7 @@ class ToolSet:
 
     def __init__(
         self,
-        tools: Iterable[Tool],
+        tools: Iterable[Tool | InvocationTool],
         context: ToolExecutionContext,
         *,
         policy: ToolPolicy | None = None,
@@ -86,21 +88,26 @@ class ToolSet:
         self._policy = policy
 
     @property
+    def context(self) -> ToolExecutionContext:
+        return self._context
+
+    @property
     def definitions(self) -> tuple[ToolDefinition, ...]:
         return self.definitions_for()
 
     def _context_for(self, turn_control: TurnControl | None) -> ToolExecutionContext:
-        return replace(
-            self._context,
-            cancellation=turn_control or self._context.cancellation,
-            origin_turn_id=self._context.origin_turn_id or self._context.session.current_turn_id,
-        )
+        invocation = self.context.invocation
+        return ToolExecutionContext(self.context.services, replace(
+            invocation,
+            cancellation=turn_control or invocation.cancellation,
+            origin_turn_id=invocation.origin_turn_id or self.context.services.session.current_turn_id,
+        ))
 
     def definitions_for(self, turn_control: TurnControl | None = None) -> tuple[ToolDefinition, ...]:
-        context = self._context_for(turn_control)
+        facts = self._context_for(turn_control).facts
         return tuple(
-            tool.definition(context) for tool in self._tools.values()
-            if tool.available(context)
+            tool.definition(facts) for tool in self._tools.values()
+            if tool.available(facts)
         )
 
     def is_concurrent(self, name: str) -> bool:
@@ -114,16 +121,16 @@ class ToolSet:
         from ..hooks import HookResult
 
         context = self._context_for(turn_control)
-        if not context.hooks:
+        if context.invocation.hook_invocation is not None or not context.services.hooks:
             return HookResult()
-        return context.hooks.run(event, payload, context, self._policy)
+        return context.services.hooks.run(event, payload, context, self._policy)
 
     def execute(
         self, call: ToolCall, *, turn_control: TurnControl | None = None,
     ) -> ToolResult:
-        if self._context.jobs is not None:
-            self._context.jobs.ensure_available()
-        cancellation = turn_control or self._context.cancellation
+        if self.context.services.jobs is not None:
+            self.context.services.jobs.ensure_available()
+        cancellation = turn_control or self.context.invocation.cancellation
         if cancellation is not None and cancellation.cancelled:
             raise AgentCancelled
         if call.argument_error is not None:
@@ -153,17 +160,18 @@ class ToolSet:
         executed = False
         try:
             context = self._context_for(turn_control)
-            if context.execution_router is not None:
-                context = replace(
-                    context,
-                    execution=context.execution_router.resolve(call, tool.declared_command),
-                )
+            if context.services.execution_router is not None:
+                route = context.services.execution_router.resolve(call, tool.declared_command)
+                context = ToolExecutionContext(context.services, replace(context.invocation, execution=route))
             if self._policy is not None:
                 self._policy.authorize(call, context)
             if cancellation is not None and cancellation.cancelled:
                 raise AgentCancelled
             executed = True
-            output = tool.execute(call.arguments, context)
+            if isinstance(tool, InvocationTool):
+                output = tool.execute(call.arguments, context.invocation)
+            else:
+                output = tool.execute(call.arguments, context)
         except (HookExecutionError, CancellationIncompleteError):
             raise
         except Exception as error:

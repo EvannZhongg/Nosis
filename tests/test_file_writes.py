@@ -21,6 +21,8 @@ from agent_core import (
     ToolCall,
     ToolCatalog,
     ToolExecutionContext,
+    ToolInvocation,
+    ToolRuntimeServices,
     Workspace,
     WriteFileTool,
 )
@@ -51,7 +53,7 @@ class FileToolBoundaryTest(unittest.TestCase):
                 link.symlink_to(outside, target_is_directory=True)
 
             try:
-                context = ToolExecutionContext(Workspace(workspace), Session())
+                context = ToolExecutionContext(ToolRuntimeServices(Workspace(workspace), Session()))
                 for tool in (ReadFileTool(), WriteFileTool(), EditFileTool(), ApplyPatchTool()):
                     with self.subTest(tool=tool.name):
                         call = (
@@ -96,7 +98,9 @@ class FileWritePermissionTest(unittest.TestCase):
                             request = Mock(return_value=approved)
                             controller = PermissionController(session, FileWriteApprovalPolicy(request))
                             router = ExecutionRouter(Mock(), Mock(), authority=lambda: controller.authority)
-                            context = ToolExecutionContext(Workspace(root), session, execution_router=router)
+                            context = ToolExecutionContext(ToolRuntimeServices(
+                                Workspace(root), session, execution_router=router,
+                            ))
                             tools = ToolCatalog([ApplyPatchTool(), EditFileTool(), WriteFileTool()]).select(
                                 [name], context, policy=controller,
                             )
@@ -108,8 +112,9 @@ class FileWritePermissionTest(unittest.TestCase):
                             if preset is PermissionPreset.ASK_FOR_APPROVAL:
                                 request.assert_called_once()
                                 self.assertEqual(request.call_args.kwargs, {"kind": "file", "tool_name": name, "context": ANY})
-                                self.assertIs(request.call_args.kwargs["context"].session, session)
-                                self.assertEqual(request.call_args.kwargs["context"].origin_turn_id, "turn")
+                                approval = request.call_args.kwargs["context"]
+                                self.assertIs(approval.services.session, session)
+                                self.assertEqual(approval.invocation.origin_turn_id, "turn")
                                 self.assertIn(name, request.call_args.args[0])
                                 self.assertIn("file.txt", request.call_args.args[0])
                                 self.assertEqual(session.user_anchors[-1].source, "approval_response")
@@ -137,10 +142,10 @@ class FileWritePermissionTest(unittest.TestCase):
                 session = Session()
                 session.set_permission_preset(PermissionPreset.ASK_FOR_APPROVAL)
                 controller = PermissionController(session, FileWriteApprovalPolicy(lambda *args, **kwargs: False))
-                context = ToolExecutionContext(
+                context = ToolExecutionContext(ToolRuntimeServices(
                     Workspace(root), session,
                     execution_router=ExecutionRouter(Mock(), Mock(), authority=controller.authority),
-                )
+                ))
                 tools = ToolCatalog([ApplyPatchTool()]).select(["apply_patch"], context, policy=controller)
 
                 result = tools.execute(ToolCall("patch", "apply_patch", {"patch": patch_text(body)}))
@@ -180,10 +185,10 @@ class FileWritePermissionTest(unittest.TestCase):
                     session.add_item("assistant", None, tool_calls=(call,))
                     request = Mock(return_value=approved)
                     controller = PermissionController(session, FileWriteApprovalPolicy(request))
-                    context = ToolExecutionContext(
+                    context = ToolExecutionContext(ToolRuntimeServices(
                         Workspace(root), session,
                         execution_router=ExecutionRouter(Mock(), Mock(), authority=controller.authority),
-                    )
+                    ))
                     tools = ToolCatalog([ApplyPatchTool(), EditFileTool(), WriteFileTool()]).select(
                         [name], context, policy=controller,
                     )
@@ -223,7 +228,7 @@ class FileWritePermissionTest(unittest.TestCase):
         body = "\n".join(f"*** Add File: path/{index}.txt\n+new" for index in range(20))
         call = ToolCall("patch", "apply_patch", {"patch": patch_text(body)})
 
-        context = ToolExecutionContext(Workspace(Path.cwd()), Session())
+        context = ToolExecutionContext(ToolRuntimeServices(Workspace(Path.cwd()), Session()))
         FileWriteApprovalPolicy(request).authorize(call, context)
 
         description = request.call_args.args[0]
@@ -242,7 +247,7 @@ class FileWritePermissionTest(unittest.TestCase):
             "new_text": "新" * 10000,
         })
 
-        context = ToolExecutionContext(Workspace(Path.cwd()), Session())
+        context = ToolExecutionContext(ToolRuntimeServices(Workspace(Path.cwd()), Session()))
         FileWriteApprovalPolicy(request).authorize(call, context)
 
         description = request.call_args.args[0]
@@ -257,7 +262,7 @@ class FileWritePermissionTest(unittest.TestCase):
 class ApplyPatchRegressionTest(unittest.TestCase):
     def setUp(self) -> None:
         self.root = Path(self.enterContext(tempfile.TemporaryDirectory()))
-        self.context = ToolExecutionContext(Workspace(self.root), Session())
+        self.context = ToolExecutionContext(ToolRuntimeServices(Workspace(self.root), Session()))
         self.tools = ToolCatalog([ApplyPatchTool()]).select(["apply_patch"], self.context)
 
     def apply(self, body: str):
@@ -387,7 +392,9 @@ class ApplyPatchRegressionTest(unittest.TestCase):
 
     def test_cancellation_after_preparation_prevents_writes(self) -> None:
         control = TurnControl()
-        self.context = ToolExecutionContext(Workspace(self.root), Session(), cancellation=control)
+        self.context = ToolExecutionContext(
+            ToolRuntimeServices(Workspace(self.root), Session()), ToolInvocation(cancellation=control),
+        )
         tools = ToolCatalog([ApplyPatchTool()]).select(["apply_patch"], self.context)
 
         def cancel_after_validation(*args):

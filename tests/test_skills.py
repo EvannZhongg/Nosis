@@ -11,6 +11,7 @@ from agent_core import (
     SkillLocation,
     SkillRegistry,
     ToolExecutionContext,
+    ToolRuntimeServices,
     Workspace,
     builtin_catalog,
 )
@@ -193,11 +194,11 @@ class SkillRegistryTest(unittest.TestCase):
 
 class ReadSkillToolTest(unittest.TestCase):
     def context(self, root: Path, registry: SkillRegistry):
-        return ToolExecutionContext(
+        return ToolExecutionContext(ToolRuntimeServices(
             workspace=Workspace(root),
             session=Session(),
             skills=registry,
-        )
+        ))
 
     def test_reads_skill_and_referenced_text_file(self) -> None:
         with tempfile.TemporaryDirectory() as directory:

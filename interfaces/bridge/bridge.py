@@ -239,20 +239,20 @@ class Bridge:
         on_cancel: Callable[[], None] | None = None,
         on_skip: Callable[[], None] | None = None,
     ) -> _Interaction:
-        cancellation = context.cancellation
+        cancellation = context.invocation.cancellation
         with self._event_lock:
             if self._input_closed or (cancellation is not None and cancellation.cancelled):
                 raise Cancelled()
-            turn_id = context.origin_turn_id or context.session.current_turn_id
-            request_id = f"{context.job_id or turn_id}:{next(self._interaction_ids)}"
+            turn_id = context.invocation.origin_turn_id or context.services.session.current_turn_id
+            request_id = f"{context.invocation.job_id or turn_id}:{next(self._interaction_ids)}"
             interaction = _Interaction(
                 {
                     **message,
                     "request_id": request_id,
                     "turn_id": turn_id,
-                    "job_id": context.job_id,
-                    "session_id": context.parent_session_id
-                    or context.session.session_id,
+                    "job_id": context.invocation.job_id,
+                    "session_id": context.services.parent_session_id
+                    or context.services.session.session_id,
                 },
                 context,
                 on_answer,
@@ -330,7 +330,7 @@ class Bridge:
 
     def _interaction_phase(self, context: ToolExecutionContext, waiting: str | None = None) -> None:
         if self.host.sessions.session is not None:
-            if context.job_id is not None:
+            if context.invocation.job_id is not None:
                 phase = self._phase
             else:
                 phase = waiting or ("running" if self.host.turns.turn_id is not None else "idle")

@@ -2,7 +2,7 @@ from ...content import TextPart
 from ...session import Message
 from ...llm import LLMRequest, with_generation_limit
 from ..base import JSONValue, Tool, ToolDefinition
-from ..context import ToolExecutionContext
+from ..context import ToolCapabilityFacts, ToolExecutionContext
 from ..paths import resolve_image
 
 
@@ -16,10 +16,10 @@ class AnalyzeImageTool(Tool):
 
     name = "analyze_image"
 
-    def available(self, context: ToolExecutionContext) -> bool:
-        return context.vision_provider is not None and not context.vision_input
+    def available(self, facts: ToolCapabilityFacts) -> bool:
+        return facts.vision == "auxiliary"
 
-    def definition(self, context: ToolExecutionContext) -> ToolDefinition:
+    def definition(self, facts: ToolCapabilityFacts) -> ToolDefinition:
         return ToolDefinition(
             name=self.name,
             description="Analyze an image attachment and answer a question about it.",
@@ -44,7 +44,7 @@ class AnalyzeImageTool(Tool):
             raise ValueError("path must be a non-empty string")
         if not isinstance(question, str) or not question:
             raise ValueError("question must be a non-empty string")
-        provider = context.vision_provider
+        provider = context.services.vision_provider
         if provider is None:
             raise ValueError("this runtime has no vision provider")
         if "image" not in provider.capabilities.input_modalities:
@@ -63,12 +63,12 @@ class AnalyzeImageTool(Tool):
                     ),
                 ),
             ),
-            media_root=context.workspace.path,
+            media_root=context.services.workspace.path,
         )
         request = with_generation_limit(
             request,
             provider,
-            context.max_generation_tokens,
+            context.services.max_generation_tokens,
         )
         response = provider.stream(
             request,

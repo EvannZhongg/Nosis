@@ -5,7 +5,6 @@ import tempfile
 import threading
 import time
 import unittest
-from dataclasses import replace
 from pathlib import Path
 from datetime import datetime, timezone
 from types import SimpleNamespace
@@ -29,6 +28,8 @@ from agent_core import (
     ToolCatalog,
     ToolConfig,
     ToolExecutionContext,
+    ToolInvocation,
+    ToolRuntimeServices,
     TurnControl,
     Workspace,
     PlanManager,
@@ -126,12 +127,12 @@ class BackgroundJobTest(unittest.TestCase):
         session = Session("reaping-failure")
         jobs = JobManager(session)
         executor = Executor()
-        context = ToolExecutionContext(
+        context = ToolExecutionContext(ToolRuntimeServices(
             workspace=Workspace(Path(__file__).parent), session=session, jobs=jobs,
             execution_router=ExecutionRouter(executor, executor),
-        )
-        agent = Agent(provider, session, "system", CONSOLIDATOR_PROMPT, CONFIG,
-                      ToolCatalog((ShellTool(),)).select(("shell",), context), context)
+        ))
+        agent = Agent(provider, "system", CONSOLIDATOR_PROMPT, CONFIG,
+                      ToolCatalog((ShellTool(),)).select(("shell",), context))
         try:
             with self.assertRaises(CancellationIncompleteError):
                 agent.run("run", turn_id="first")
@@ -182,12 +183,12 @@ class BackgroundJobTest(unittest.TestCase):
             session = Session("cancellation")
             jobs = JobManager(session)
             executor = HostCommandExecutor(root)
-            context = ToolExecutionContext(
+            context = ToolExecutionContext(ToolRuntimeServices(
                 workspace=Workspace(root), session=session, jobs=jobs,
                 execution_router=ExecutionRouter(executor, executor),
-            )
-            agent = Agent(provider, session, "system", CONSOLIDATOR_PROMPT, CONFIG,
-                          ToolCatalog((ShellTool(),)).select(("shell",), context), context)
+            ))
+            agent = Agent(provider, "system", CONSOLIDATOR_PROMPT, CONFIG,
+                          ToolCatalog((ShellTool(),)).select(("shell",), context))
             plane = SimpleNamespace(agent=agent, memory=None, summary_task=None, computer=None, runtime_warnings=())
 
             def on_event(event, turn_id):
@@ -235,12 +236,12 @@ class BackgroundJobTest(unittest.TestCase):
         session = Session("timeout")
         jobs = JobManager(session)
         executor = Executor()
-        context = ToolExecutionContext(
+        context = ToolExecutionContext(ToolRuntimeServices(
             workspace=Workspace(Path(__file__).parent), session=session, jobs=jobs,
             execution_router=ExecutionRouter(executor, executor),
-        )
-        agent = Agent(provider, session, "system", CONSOLIDATOR_PROMPT, CONFIG,
-                      ToolCatalog((ShellTool(),)).select(("shell",), context), context)
+        ))
+        agent = Agent(provider, "system", CONSOLIDATOR_PROMPT, CONFIG,
+                      ToolCatalog((ShellTool(),)).select(("shell",), context))
         plane = SimpleNamespace(agent=agent, memory=None, summary_task=None, computer=None, runtime_warnings=())
 
         def on_event(event, turn_id):
@@ -280,9 +281,9 @@ class BackgroundJobTest(unittest.TestCase):
         manager = ContextManager(
             provider, session, "system", CONSOLIDATOR_PROMPT, CONFIG, jobs=jobs,
         )
-        context = ToolExecutionContext(
+        context = ToolExecutionContext(ToolRuntimeServices(
             workspace=Workspace(Path(__file__).parent), session=session, jobs=jobs,
-        )
+        ))
         first_entered = threading.Event()
         first_release = threading.Event()
         second_entered = threading.Event()
@@ -383,12 +384,12 @@ class BackgroundJobTest(unittest.TestCase):
                 ])
                 session = Session("foreground")
                 executor = Executor()
-                context = ToolExecutionContext(
+                context = ToolExecutionContext(ToolRuntimeServices(
                     workspace=Workspace(Path(__file__).parent), session=session,
                     execution_router=ExecutionRouter(executor, executor),
-                )
-                agent = Agent(provider, session, "system", CONSOLIDATOR_PROMPT, CONFIG,
-                              ToolCatalog((ConcurrentShell(),)).select(("shell",), context), context)
+                ))
+                agent = Agent(provider, "system", CONSOLIDATOR_PROMPT, CONFIG,
+                              ToolCatalog((ConcurrentShell(),)).select(("shell",), context))
                 control = TurnControl()
                 errors = []
 
@@ -411,7 +412,7 @@ class BackgroundJobTest(unittest.TestCase):
                                      ["cancelled"] * count)
                     self.assertEqual(session.turns["first"].status, "cancelled")
                     self.assertIsNone(session.turns["first"].error)
-                    self.assertIsNone(context.cancellation)
+                    self.assertIsNone(context.invocation.cancellation)
                 finally:
                     release.set()
                     thread.join(3)
@@ -437,14 +438,14 @@ class BackgroundJobTest(unittest.TestCase):
         session = Session("session-1")
         jobs = JobManager(session, max_workers=1)
         executor = BlockingExecutor()
-        context = ToolExecutionContext(
+        context = ToolExecutionContext(ToolRuntimeServices(
             workspace=Workspace(Path(__file__).parent),
             session=session,
             execution_router=ExecutionRouter(executor, executor),
             jobs=jobs,
-        )
+        ))
         tools = ToolCatalog((ShellTool(),)).select(("shell",), context)
-        agent = Agent(provider, session, "system", CONSOLIDATOR_PROMPT, CONFIG, tools, context)
+        agent = Agent(provider, "system", CONSOLIDATOR_PROMPT, CONFIG, tools)
         errors = []
 
         def run() -> None:
@@ -509,14 +510,14 @@ class BackgroundJobTest(unittest.TestCase):
         session = Session("session-1")
         session.begin_turn("turn-1")
         jobs = JobManager(session, max_workers=1)
-        context = ToolExecutionContext(
+        context = ToolExecutionContext(ToolRuntimeServices(
             workspace=Workspace(Path(__file__).parent),
             session=session,
             execution_router=ExecutionRouter(
                 ImmediateExecutor(), ImmediateExecutor()
             ),
             jobs=jobs,
-        )
+        ))
         tool = ShellTool()
         arguments = {
             "command": "true",
@@ -526,11 +527,13 @@ class BackgroundJobTest(unittest.TestCase):
         call = ToolCall("call-1", "shell", arguments)
         result = tool.execute(
             arguments,
-            replace(context, execution=context.execution_router.resolve(call)),
+            ToolExecutionContext(
+                context.services, ToolInvocation(execution=context.services.execution_router.resolve(call)),
+            ),
         )
         jobs.wait_for_idle()
 
-        self.assertIn("background", tool.definition(context).parameters["properties"])
+        self.assertIn("background", tool.definition(context.facts).parameters["properties"])
         self.assertEqual(result["kind"], "shell")
         self.assertEqual(result["status"], "submitted")
         self.assertTrue(str(result["job_id"]).startswith("job_"))
@@ -577,11 +580,11 @@ class BackgroundJobTest(unittest.TestCase):
         jobs = JobManager(session, max_workers=1)
         jobs.submit("test", "turn-1", lambda cancellation: {"a": 1}, details={})
         jobs.wait_for_idle()
-        context = ToolExecutionContext(
+        context = ToolExecutionContext(ToolRuntimeServices(
             workspace=Workspace(Path(__file__).parent),
             session=session,
             jobs=jobs,
-        )
+        ))
 
         applied = jobs.drain_terminal_state(datetime.now(timezone.utc))
 

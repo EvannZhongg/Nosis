@@ -1,27 +1,20 @@
 """Perform a controlled computer action and return the new screen."""
 
-from ...execution.authority import WORKSPACE_ACCESS_AUTHORITY, ExecutionScope
+from ...execution.authority import ExecutionScope
 from ..base import JSONValue, Tool, ToolDefinition, ToolOutput
-from ..context import ToolExecutionContext
+from ..context import ToolCapabilityFacts, ToolExecutionContext
 from ._desktop import WINDOW_PARAMETER, desktop_output
 
 
 class ComputerActionTool(Tool):
     name = "computer_action"
 
-    def available(self, context: ToolExecutionContext) -> bool:
-        authority = (
-            context.execution_router.authority
-            if context.execution_router is not None
-            else WORKSPACE_ACCESS_AUTHORITY
-        )
+    def available(self, facts: ToolCapabilityFacts) -> bool:
         return (
-            context.computer is not None
-            and context.vision_input
-            and authority.allows(ExecutionScope.HOST)
+            facts.computer and facts.vision == "native" and facts.authority.allows(ExecutionScope.HOST)
         )
 
-    def definition(self, context: ToolExecutionContext) -> ToolDefinition:
+    def definition(self, facts: ToolCapabilityFacts) -> ToolDefinition:
         return ToolDefinition(
             name=self.name,
             description=(
@@ -41,13 +34,13 @@ class ComputerActionTool(Tool):
                     "finds a different window. Window checks are sampled, and the "
                     "result reports window_at_point, foreground_before, and foreground_after "
                     "where applicable. Window-scoped scrolling requires the target to be in the foreground."
-                    if context.computer_windows else ""
+                    if facts.computer_windows else ""
                 )
             ),
             parameters={
                 "type": "object",
                 "properties": {
-                    **({"window": WINDOW_PARAMETER} if context.computer_windows else {}),
+                    **({"window": WINDOW_PARAMETER} if facts.computer_windows else {}),
                     "observation": {
                         "type": "string",
                         "minLength": 1,
@@ -148,7 +141,7 @@ class ComputerActionTool(Tool):
         )
 
     def execute(self, arguments: dict[str, JSONValue], context: ToolExecutionContext) -> ToolOutput:
-        computer = context.computer
+        computer = context.services.computer
         if computer is None:
             raise ValueError("computer control is unavailable")
         action = arguments.get("action")

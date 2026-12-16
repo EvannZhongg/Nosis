@@ -8,6 +8,7 @@ from agent_core import (
     ImagePart,
     Session,
     ToolExecutionContext,
+    ToolRuntimeServices,
     Workspace,
 )
 from agent_core.tools.context import DesktopResult, DesktopWindow
@@ -17,14 +18,14 @@ from tests.image_fixtures import png_bytes
 class ComputerActionToolTest(unittest.TestCase):
     def test_definition_declares_coordinate_mapping_and_complete_actions(self) -> None:
         tool = ComputerActionTool()
-        context = ToolExecutionContext(
+        context = ToolExecutionContext(ToolRuntimeServices(
             workspace=Workspace(Path.cwd()),
             session=Session(),
-            vision_input=True,
+            input_modalities=frozenset({"text", "image"}),
             computer=lambda _arguments: DesktopResult(),
-        )
+        ))
 
-        definition = tool.definition(context)
+        definition = tool.definition(context.facts)
         actions = definition.parameters["properties"]["action"]["enum"]
 
         self.assertIn("zero-based original-image pixels", definition.description)
@@ -32,7 +33,7 @@ class ComputerActionToolTest(unittest.TestCase):
         # whose image is what the model maps back to computer_action pixels.
         self.assertIn(
             "negative coordinate",
-            ComputerScreenshotTool().definition(context).description,
+            ComputerScreenshotTool().definition(context.facts).description,
         )
         self.assertEqual(
             set(actions),
@@ -65,12 +66,12 @@ class ComputerActionToolTest(unittest.TestCase):
                 calls.append(arguments)
                 return DesktopResult(screenshot=shot)
 
-            context = ToolExecutionContext(
+            context = ToolExecutionContext(ToolRuntimeServices(
                 workspace=workspace,
                 session=Session(),
-                vision_input=True,
+                input_modalities=frozenset({"text", "image"}),
                 computer=control,
-            )
+            ))
             result = ComputerActionTool().execute(
                 {"action": "click", "x": 10, "y": 20}, context
             )
@@ -83,14 +84,14 @@ class ComputerActionToolTest(unittest.TestCase):
         tool = ComputerActionTool()
         window = DesktopWindow(1, 2, "Editor", "editor.exe")
         for supports_windows in (False, True):
-            context = ToolExecutionContext(
+            context = ToolExecutionContext(ToolRuntimeServices(
                 workspace=Workspace(Path.cwd()),
                 session=Session(),
-                vision_input=True,
+                input_modalities=frozenset({"text", "image"}),
                 computer_windows=supports_windows,
                 computer=lambda args: DesktopResult(window_at_point=window),
-            )
-            self.assertEqual("window" in tool.definition(context).parameters["properties"], supports_windows)
+            ))
+            self.assertEqual("window" in tool.definition(context.facts).parameters["properties"], supports_windows)
             result = tool.execute({"action": "click", "x": 2, "y": 3, "screenshot": False}, context)
             self.assertEqual(result.attachments, ())
             self.assertIsNone(result.output["screen_changed"])
@@ -100,12 +101,12 @@ class ComputerActionToolTest(unittest.TestCase):
 
     def test_action_requires_vision_capability(self) -> None:
         tool = ComputerActionTool()
-        context = ToolExecutionContext(
+        context = ToolExecutionContext(ToolRuntimeServices(
             workspace=Workspace(Path.cwd()),
             session=Session(),
             computer=lambda _arguments: DesktopResult(),
-        )
-        self.assertFalse(tool.available(context))
+        ))
+        self.assertFalse(tool.available(context.facts))
 
 
 if __name__ == "__main__":

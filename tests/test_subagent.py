@@ -30,6 +30,8 @@ from agent_core import (
     ToolConfig,
     ToolDefinition,
     ToolExecutionContext,
+    ToolInvocation,
+    ToolRuntimeServices,
     TurnControl,
     Workspace,
     WorkspaceInstruction,
@@ -37,7 +39,6 @@ from agent_core import (
     builtin_catalog,
 )
 from agent_core.llm import LLMRequest
-from agent_core.cancellation import CancellationSignal
 from agent_core.session_paths import session_directory, workspace_key
 from agent_core.tools.config import ToolSettings, WebFetchConfig, WebSearchConfig
 from tests.agent_fixtures import MockProvider
@@ -107,7 +108,7 @@ class ToolCallingProvider(StaticProvider):
 class LargeOutputTool(Tool):
     name = "large_output"
 
-    def definition(self, context) -> ToolDefinition:
+    def definition(self, facts) -> ToolDefinition:
         return ToolDefinition(
             name=self.name,
             description="Return output larger than the inline tool budget.",
@@ -164,12 +165,12 @@ def runtime(
 
 def context(root: Path, roles, *, session: Session | None = None):
     catalog = builtin_catalog()
-    return ToolExecutionContext(
+    return ToolExecutionContext(ToolRuntimeServices(
         workspace=Workspace(root),
         session=session or Session(),
         sessions_directory=root / "sessions",
         subagents=runtime(catalog, roles),
-    )
+    ))
 
 
 class SubagentRoleRegistryTest(unittest.TestCase):
@@ -221,7 +222,7 @@ class SubagentToolTest(unittest.TestCase):
             try:
                 handle = SubagentTool().execute(
                     {"role": "worker", "task": "inspect", "background": True},
-                    replace(base, jobs=jobs),
+                    ToolExecutionContext(replace(base.services, jobs=jobs), base.invocation),
                 )
                 self.assertTrue(final_entered.wait(3))
                 snapshot = jobs.get(handle["job_id"])
@@ -266,7 +267,7 @@ class SubagentToolTest(unittest.TestCase):
             try:
                 handle = SubagentTool().execute(
                     {"role": "worker", "task": "wait", "background": True},
-                    replace(base, jobs=jobs),
+                    ToolExecutionContext(replace(base.services, jobs=jobs), base.invocation),
                 )
                 self.assertTrue(entered.wait(2))
                 jobs.cancel(handle["job_id"])
@@ -318,20 +319,20 @@ class SubagentToolTest(unittest.TestCase):
                 thread.join(3)
 
             store = JsonlSessionStore(
-                session_directory(tool_context.sessions_directory, root,
-                                  tool_context.session.session_id) / "subagents",
+                session_directory(tool_context.services.sessions_directory, root,
+                                  tool_context.services.session.session_id) / "subagents",
                 group_by_workspace=False,
             )
             transcript = next(store.directory.rglob("*.jsonl"))
             child = store.load(transcript.parent.name)
             self.assertEqual([turn.status for turn in child.turns.values()], ["cancelled"])
             self.assertEqual([item.role for item in child.items], ["user"])
-            self.assertIsNone(tool_context.cancellation)
+            self.assertIsNone(tool_context.invocation.cancellation)
 
     def test_exposes_every_role_in_its_schema(self) -> None:
         with tempfile.TemporaryDirectory() as directory:
             definition = SubagentTool().definition(
-                context(Path(directory), (RESEARCHER, CODER))
+                context(Path(directory), (RESEARCHER, CODER)).facts
             )
 
         self.assertEqual(
@@ -351,22 +352,22 @@ class SubagentToolTest(unittest.TestCase):
 
             self.assertFalse(
                 SubagentTool().available(
-                    ToolExecutionContext(
+                    ToolExecutionContext(ToolRuntimeServices(
                         workspace=Workspace(root), session=Session()
-                    )
+                    )).facts
                 )
             )
             self.assertFalse(
                 SubagentTool().available(
-                    ToolExecutionContext(
+                    ToolExecutionContext(ToolRuntimeServices(
                         workspace=Workspace(root),
                         session=Session(),
                         subagents=empty_runtime,
-                    )
+                    )).facts
                 )
             )
             self.assertTrue(
-                SubagentTool().available(context(root, (RESEARCHER,)))
+                SubagentTool().available(context(root, (RESEARCHER,)).facts)
             )
 
     def test_rejects_an_unknown_role(self) -> None:
@@ -400,7 +401,7 @@ class SubagentToolTest(unittest.TestCase):
             session = Session("parent")
             base = context(root, (RESEARCHER,), session=session)
             jobs = JobManager(session, max_workers=1)
-            tool_context = replace(base, jobs=jobs)
+            tool_context = ToolExecutionContext(replace(base.services, jobs=jobs), base.invocation)
             session.begin_turn("turn-1")
 
             result = SubagentTool().execute(
@@ -420,7 +421,7 @@ class SubagentToolTest(unittest.TestCase):
                              {"role": "researcher", "task": "look around"})
             self.assertIn(
                 "background",
-                SubagentTool().definition(tool_context).parameters["properties"],
+                SubagentTool().definition(tool_context.facts).parameters["properties"],
             )
             jobs.close()
 
@@ -432,11 +433,11 @@ class SubagentRuntimeTest(unittest.TestCase):
         class InspectMode(Tool):
             name = "inspect_mode"
 
-            def definition(self, context):
+            def definition(self, facts):
                 return ToolDefinition(self.name, "Inspect interaction mode", {"type": "object"})
 
             def execute(self, arguments, context):
-                modes.append(context.interactive)
+                modes.append(context.invocation.interactive)
                 return {}
 
         with tempfile.TemporaryDirectory() as directory:
@@ -446,15 +447,15 @@ class SubagentRuntimeTest(unittest.TestCase):
                 LLMResponse(None, tool_calls=(ToolCall("mode", "inspect_mode", {}),)), "done",
             ])
             worker = role("researcher", "Inspect", ("inspect_mode",), provider=provider)
-            base = ToolExecutionContext(
+            base = ToolExecutionContext(ToolRuntimeServices(
                 Workspace(Path(directory)), parent, sessions_directory=Path(directory) / "sessions",
                 subagents=runtime(ToolCatalog((InspectMode(),)), (worker,)),
-                cancellation=TurnControl(interactive=False),
-            )
+            ), ToolInvocation(cancellation=TurnControl(interactive=False)))
             jobs = JobManager(parent)
             try:
                 handle = SubagentTool().execute(
-                    {"role": worker.name, "task": "inspect", "background": True}, replace(base, jobs=jobs),
+                    {"role": worker.name, "task": "inspect", "background": True},
+                    ToolExecutionContext(replace(base.services, jobs=jobs), base.invocation),
                 )
                 jobs.wait_for_idle(timeout=3)
                 self.assertEqual(jobs.get(handle["job_id"]).status, "completed")
@@ -515,7 +516,8 @@ class SubagentRuntimeTest(unittest.TestCase):
             try:
                 jobs.submit("test", "first", lambda job: release.wait(5), details={})
                 handle = SubagentTool().execute(
-                    {"role": "researcher", "task": "inspect", "background": True}, replace(base, jobs=jobs),
+                    {"role": "researcher", "task": "inspect", "background": True},
+                    ToolExecutionContext(replace(base.services, jobs=jobs), base.invocation),
                 )
                 parent.finish_turn("completed")
                 parent.begin_turn("second")
@@ -536,13 +538,10 @@ class SubagentRuntimeTest(unittest.TestCase):
                 web_search=WebSearchConfig(provider="exa", api_key="key"),
                 web_fetch=WebFetchConfig(provider="deepseek", api_key="key"),
             )
-            parent = replace(
-                context(Path(directory), (
-                    role("researcher", "Search", ("web_search", "web_fetch"), provider=provider),
-                )),
-                tool_settings=settings,
-            )
-            parent.subagents.run("researcher", "search", parent, attachments=())
+            worker = role("researcher", "Search", ("web_search", "web_fetch"), provider=provider)
+            base = context(Path(directory), (worker,))
+            parent = ToolExecutionContext(replace(base.services, tool_settings=settings))
+            parent.services.subagents.run("researcher", "search", parent, attachments=())
             definition, fetch = provider.requests[0].tools
             self.assertEqual(definition.name, "web_search")
             self.assertIn("include_domains", definition.parameters["properties"])
@@ -567,7 +566,7 @@ class SubagentRuntimeTest(unittest.TestCase):
                 ),
                 "instructions",
             )
-            tool_context = ToolExecutionContext(
+            tool_context = ToolExecutionContext(ToolRuntimeServices(
                 workspace=Workspace(root),
                 session=Session(),
                 sessions_directory=root / "sessions",
@@ -576,7 +575,7 @@ class SubagentRuntimeTest(unittest.TestCase):
                     (configured_role,),
                     instructions,
                 ),
-            )
+            ))
 
             SubagentTool().execute(
                 {"role": "researcher", "task": "inspect"},
@@ -604,8 +603,8 @@ class SubagentRuntimeTest(unittest.TestCase):
 
             subagents = (
                 session_directory(
-                    tool_context.sessions_directory,
-                    tool_context.workspace.path,
+                    tool_context.services.sessions_directory,
+                    tool_context.services.workspace.path,
                     parent.session_id,
                 )
                 / "subagents"
@@ -614,13 +613,13 @@ class SubagentRuntimeTest(unittest.TestCase):
             child_id = transcripts[0].parent.name
             metadata = json.loads((transcripts[0].parent / "session.json").read_text(encoding="utf-8"))
             self.assertEqual(metadata["session_id"], child_id)
-            self.assertEqual(metadata["workspace_id"], workspace_key(tool_context.workspace.path))
+            self.assertEqual(metadata["workspace_id"], workspace_key(tool_context.services.workspace.path))
             self.assertLessEqual(metadata["created"], metadata["updated"])
             child = JsonlSessionStore(
                 subagents, group_by_workspace=False
             ).load(child_id)
             visible_sessions = JsonlSessionStore(
-                tool_context.sessions_directory
+                tool_context.services.sessions_directory
             ).list_sessions()
 
         self.assertEqual(result, "child answer")
@@ -657,8 +656,8 @@ class SubagentRuntimeTest(unittest.TestCase):
 
             subagents = (
                 session_directory(
-                    tool_context.sessions_directory,
-                    tool_context.workspace.path,
+                    tool_context.services.sessions_directory,
+                    tool_context.services.workspace.path,
                     parent.session_id,
                 )
                 / "subagents"
@@ -691,12 +690,12 @@ class SubagentRuntimeTest(unittest.TestCase):
                 provider=provider,
             )
             catalog = builtin_catalog().extend((LargeOutputTool(),))
-            tool_context = ToolExecutionContext(
+            tool_context = ToolExecutionContext(ToolRuntimeServices(
                 workspace=Workspace(root),
                 session=parent,
                 sessions_directory=root / "sessions",
                 subagents=runtime(catalog, (child_role,)),
-            )
+            ))
 
             result = SubagentTool().execute(
                 {"role": "researcher", "task": "produce the output"},
@@ -705,8 +704,8 @@ class SubagentRuntimeTest(unittest.TestCase):
 
             subagents = (
                 session_directory(
-                    tool_context.sessions_directory,
-                    tool_context.workspace.path,
+                    tool_context.services.sessions_directory,
+                    tool_context.services.workspace.path,
                     parent.session_id,
                 )
                 / "subagents"
@@ -725,7 +724,7 @@ class SubagentRuntimeTest(unittest.TestCase):
                 f"{child_id}/call-child.txt"
             )
             misplaced_artifact = (
-                tool_context.sessions_directory
+                tool_context.services.sessions_directory
                 / workspace_key(root)
                 / child_id
                 / "call-child.txt"
@@ -784,12 +783,12 @@ class SubagentRuntimeTest(unittest.TestCase):
                 ("subagent", "read_file"),
             )
             subagents = runtime(catalog, (recursive,))
-            tool_context = ToolExecutionContext(
+            tool_context = ToolExecutionContext(ToolRuntimeServices(
                 workspace=Workspace(root),
                 session=Session(),
                 sessions_directory=root / "sessions",
                 subagents=subagents,
-            )
+            ))
             original_select = catalog.select
 
             def record_select(names, child_context, **kwargs):
@@ -797,7 +796,7 @@ class SubagentRuntimeTest(unittest.TestCase):
                 captured.append(
                     (
                         [item.name for item in tools.definitions],
-                        child_context.subagents,
+                        child_context.services.subagents,
                     )
                 )
                 return tools
@@ -843,7 +842,7 @@ class SubagentRuntimeTest(unittest.TestCase):
                 root, (RESEARCHER, CODER), session=parent
             )
             tool = SubagentTool()
-            subagents = tool_context.subagents
+            subagents = tool_context.services.subagents
             assert subagents is not None
             original_run = subagents.run
             barrier = threading.Barrier(8, timeout=5)
@@ -852,11 +851,10 @@ class SubagentRuntimeTest(unittest.TestCase):
                 role_name: str,
                 task: str,
                 parent: ToolExecutionContext,
-                cancellation: CancellationSignal | None = None,
                 **kwargs,
             ) -> str:
                 barrier.wait()
-                return original_run(role_name, task, parent, cancellation, **kwargs)
+                return original_run(role_name, task, parent, **kwargs)
 
             subagents.run = synchronized_run
 
@@ -876,8 +874,8 @@ class SubagentRuntimeTest(unittest.TestCase):
 
             transcript_directory = (
                 session_directory(
-                    tool_context.sessions_directory,
-                    tool_context.workspace.path,
+                    tool_context.services.sessions_directory,
+                    tool_context.services.workspace.path,
                     parent.session_id,
                 )
                 / "subagents"

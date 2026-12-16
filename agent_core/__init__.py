@@ -143,7 +143,7 @@ from .subagent import (
     SubagentRoleRegistry,
     SubagentRuntime,
 )
-from .tools.selection import ToolSelectionContext, compose_tool_names
+from .tools.selection import compose_tool_names
 from .tool_result import (
     DEFAULT_TOOL_RESULT_PREVIEW_CHARS,
     ToolResultNormalizer,
@@ -180,7 +180,10 @@ from .tools import (
     ToolConfig,
     ToolDefinition,
     ToolError,
+    ToolCapabilityFacts,
     ToolExecutionContext,
+    ToolInvocation,
+    ToolRuntimeServices,
     ToolOutput,
     ToolPolicy,
     ToolResult,
@@ -354,14 +357,16 @@ __all__ = [
     "ToolConfig",
     "ToolDefinition",
     "ToolError",
+    "ToolCapabilityFacts",
     "ToolExecutionContext",
+    "ToolInvocation",
+    "ToolRuntimeServices",
     "ToolMediaEvent",
     "ToolOutput",
     "ToolPolicy",
     "ToolResult",
     "ToolResultEvent",
     "ToolResultNormalizer",
-    "ToolSelectionContext",
     "TurnControl",
     "ToolSet",
     "UnsupportedImageError",

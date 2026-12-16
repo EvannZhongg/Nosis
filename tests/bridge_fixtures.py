@@ -9,7 +9,7 @@ from pathlib import Path
 from typing import TextIO
 from unittest.mock import patch
 
-from agent_core import SchedulerService, Session, Workspace, ToolExecutionContext
+from agent_core import SchedulerService, Session, Workspace, ToolExecutionContext, ToolRuntimeServices, ToolInvocation
 from agent_core.tools.config import TOOL_NAMES
 from threading import Lock, Thread
 from interfaces.bridge.bridge import Bridge as SessionBridge
@@ -106,12 +106,10 @@ class BridgeTestCase(unittest.TestCase):
 
 
 def interaction_context(bridge):
-    return ToolExecutionContext(
+    return ToolExecutionContext(ToolRuntimeServices(
         workspace=bridge.host.sessions.workspace or Workspace(Path.cwd()),
         session=bridge.host.sessions.session or Session("interaction"),
-        cancellation=bridge.host.turns.control,
-        origin_turn_id=bridge.host.turns.turn_id,
-    )
+    ), ToolInvocation(cancellation=bridge.host.turns.control, origin_turn_id=bridge.host.turns.turn_id))
 
 
 def emitted(stdout: io.StringIO) -> list[dict]:

@@ -141,7 +141,13 @@ Runtime 通过 `JsonlSessionStore.open_journal()` 持有当前 Session 的写入
 
 ## Tool 系统
 
-所有 Tool 使用统一的 `Tool`、`ToolDefinition`、`ToolCall`、`ToolResult` 和 `ToolExecutionContext` 接口。`ToolCatalog` 保存完整能力集合，`ToolSet` 按 Agent 角色选择实际可见 Tool，`ToolPolicy` 在执行前处理授权。参数不是合法的 JSON object 时，`ToolCall` 保留 Provider 的原文并直接得到 `invalid_tool_arguments` 错误结果，模型可据此重新调用，Turn 不中断。
+`ToolCatalog` 保存跨 Agent、跨线程共享的无状态工具。`ToolSet` 绑定一个 Agent 的工具、上下文和授权策略，`Agent` 从中取得同一份 Session 和运行时服务。
+
+- `ToolRuntimeServices` 保存 Agent 身份、Workspace、Session 和服务句柄。装配时根据模型输入类型、可用服务、技能名和角色描述生成不可变的 `ToolCapabilityFacts`。
+- `compose_tool_names(facts, configured, dynamic_tools=...)` 按固定顺序组合候选名称并保留首次出现的位置。`available(facts)` 和 `definition(facts)` 只读取能力事实。每次生成定义时按当前权限和交互模式更新快照，服务句柄与密钥留在执行层。
+- `ToolInvocation` 保存单次调用的取消信号、Turn 和 Job 标识、交互限制、已解析的执行路由及 Hook 数据。`ToolExecutionContext` 组合 `services` 和 `invocation`，通过 `facts` 提供当前能力快照。`for_job()` 复用服务，`for_child()` 为子 Session 重新绑定角色、视觉能力和记忆，只传递明确共享的服务。
+
+`ToolSet.execute` 统一处理 Hook、执行路由、`ToolPolicy` 授权和取消。普通 `Tool` 接收 `ToolExecutionContext`，插件命令和内部 Hook 命令作为 `InvocationTool` 只接收 `ToolInvocation`。参数不是合法的 JSON object 时，`ToolCall` 保留 Provider 的原文并直接得到 `invalid_tool_arguments` 错误结果，模型可据此重新调用，Turn 不中断。
 
 内置 Tool 覆盖：
 
@@ -159,7 +165,7 @@ Runtime 通过 `JsonlSessionStore.open_journal()` 持有当前 Session 的写入
 
 桌面 Tool 默认在动作后返回截图，可用 `screenshot: false` 跳过；Windows 支持裁剪可见窗口与窗口相对坐标，窗口动作将最近一次截图路径作为 `observation`，并使用 `hwnd:<十进制>` 指定窗口。
 
-`web_search` 从 `ToolExecutionContext.tool_settings` 获取 Runtime 注入的 provider 与密钥，Core 不读取配置文件或环境变量。Runtime 在 `~/.nosis/tool_config.json` 中选择 `duckduckgo`（`ddgs` 库，无需密钥）、`exa`、`deepseek` 或 `keenable`，详见 [Runtime 配置](../agent_runtime/README.md#配置与默认资源)。
+`web_search` 从 `ToolRuntimeServices.tool_settings` 获取 Runtime 注入的 provider 与密钥，Core 不读取配置文件或环境变量。Runtime 在 `~/.nosis/tool_config.json` 中选择 `duckduckgo`（`ddgs` 库，无需密钥）、`exa`、`deepseek` 或 `keenable`，详见 [Runtime 配置](../agent_runtime/README.md#配置与默认资源)。
 
 `web_fetch` 同样使用该上下文中的设置，可选择 `direct` 或 `deepseek`。`direct` 提取网页文本并逐次检查重定向；DeepSeek [Fetch API](https://api-docs.deepseek.com/zh-cn/api/fetch/) 返回标题与 Markdown 正文，保留 Markdown 格式并按工具预算截断，请求 URL 最长 8192 个字符。该 API 不返回目标网页的 HTTP 状态码或重定向后的地址，因此结果中的 `url` 是请求地址，不生成状态码与最终地址。两条路径都校验公开 URL 并限制响应字节数。DeepSeek 密钥缺失或返回 401 时降级到直接抓取，结果附带结构化的 `fallback` 原因与实际 `provider`；403 是安全策略拒绝，和其他错误一样直接返回，不重试，也不切换 provider。
 
@@ -175,7 +181,7 @@ Runtime 通过 `JsonlSessionStore.open_journal()` 持有当前 Session 的写入
 | `catalog.py` | Catalog 与按名称选取的 ToolSet |
 | `command.py` | 固定命令工具的参数校验，以及与 Hook 共享的 JSON 标准输入和执行结果处理 |
 | `config.py` | Tool 开关配置与 Runtime 注入的参数结构 |
-| `context.py` | 每次调用所需的 Workspace、Session、执行器等依赖 |
+| `context.py` | 能力事实、Agent 服务、单次调用状态及子 Agent 和 Job 的上下文派生 |
 | `paths.py` | 读取路径解析与 Workspace 包含校验 |
 | `globs.py` | 文件路径 glob 匹配 |
 | `policy.py` | Shell、文件写入、桌面自动化与 MCP 的授权策略组合 |

@@ -1,24 +1,19 @@
-from dataclasses import replace
 from threading import Lock
 from typing import Callable
 
 from ...user_questions import validate_questions
 
 from ..base import JSONValue, Tool, ToolDefinition
-from ..context import ToolExecutionContext
+from ..context import ToolCapabilityFacts, ToolExecutionContext
 
 
 class AskUserTool(Tool):
     name = "ask_user"
 
-    def available(self, context: ToolExecutionContext) -> bool:
-        return (
-            context.interactive
-            and context.ask_user is not None
-            and context.jobs is not None
-        )
+    def available(self, facts: ToolCapabilityFacts) -> bool:
+        return facts.interactive and facts.ask_user
 
-    def definition(self, context: ToolExecutionContext) -> ToolDefinition:
+    def definition(self, facts: ToolCapabilityFacts) -> ToolDefinition:
         return ToolDefinition(
             name=self.name,
             description=(
@@ -88,10 +83,10 @@ class AskUserTool(Tool):
                 f"unknown argument(s): {', '.join(sorted(unknown_arguments))}"
             )
         questions = validate_questions(arguments.get("questions"))
-        if not self.available(context):
+        if not self.available(context.facts):
             raise RuntimeError("user interaction is unavailable")
-        jobs = context.jobs
-        turn_id = context.session.current_turn_id
+        jobs = context.services.jobs
+        turn_id = context.services.session.current_turn_id
         if turn_id is None:
             raise ValueError("ask_user requires an active JobManager turn")
 
@@ -114,15 +109,9 @@ class AskUserTool(Tool):
                     if summary["answered"] + summary["cancelled"] == summary["total"]:
                         complete(JobResult(output=None, result_summary=summary))
 
-            context.ask_user(
+            context.services.ask_user(
                 questions,
-                context=replace(
-                    context,
-                    job_id=job.job_id,
-                    origin_turn_id=job.origin_turn_id,
-                    cancellation=job.cancellation,
-                    allow_interaction=context.interactive,
-                ),
+                context=context.for_job(job),
                 on_answer=record,
                 on_cancel=lambda question_id: record(
                     {"question_id": question_id, "cancelled": True}

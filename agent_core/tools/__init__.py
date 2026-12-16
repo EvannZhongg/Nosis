@@ -35,7 +35,7 @@ from .builtin import (
 )
 from .catalog import ToolCatalog, ToolSet
 from .config import ROLE_TOOL_NAMES, TOOL_NAMES, ToolConfig, load_tool_config
-from .context import ToolExecutionContext
+from .context import ToolCapabilityFacts, ToolExecutionContext, ToolInvocation, ToolRuntimeServices
 from .paths import resolve_image, resolve_readable_path
 from .policy import (
     CompositeToolPolicy,
@@ -76,7 +76,10 @@ __all__ = [
     "ToolConfig",
     "ToolDefinition",
     "ToolError",
+    "ToolCapabilityFacts",
     "ToolExecutionContext",
+    "ToolInvocation",
+    "ToolRuntimeServices",
     "ToolOutput",
     "ToolPolicy",
     "ToolResult",

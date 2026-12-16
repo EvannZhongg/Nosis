@@ -25,7 +25,7 @@ from agent_core import (
     builtin_catalog,
     load_agent_config,
     merge_mcp_servers,
-    ToolSelectionContext,
+    ToolRuntimeServices,
     compose_tool_names,
     platform_workspace_sandbox_backend,
     SchedulerService,
@@ -392,15 +392,13 @@ class ExecutionPlaneManager:
                 plane.role_tools,
                 create_memory if store is not None else None,
             )
-            context = ToolExecutionContext(
+            services = ToolRuntimeServices(
                 workspace=workspace,
                 session=session.session,
                 sessions_directory=session.sessions_directory,
                 execution_router=execution_router,
                 max_generation_tokens=agent_config.max_generation_tokens,
-                vision_input=(
-                    "image" in main_provider.capabilities.input_modalities
-                ),
+                input_modalities=main_provider.capabilities.input_modalities,
                 vision_provider=vision_provider,
                 image_generator=image_generator,
                 mcp=mcp,
@@ -408,15 +406,13 @@ class ExecutionPlaneManager:
                 jobs=jobs,
                 skills=skills,
                 plan=session.plan,
-                ask_user=(
-                    self.callbacks.ask_user
-                ),
+                ask_user=self.callbacks.ask_user,
                 scheduler=self.scheduler,
                 session_permissions=self.session_permissions,
                 memory=memory,
                 hooks=plane.hooks,
                 on_hook_event=lambda event, context: self.callbacks.on_event(
-                    event, context.origin_turn_id or context.session.current_turn_id,
+                    event, context.invocation.origin_turn_id or context.services.session.current_turn_id,
                 ),
                 tool_settings=plane.tool_settings,
                 screenshot=(
@@ -432,21 +428,16 @@ class ExecutionPlaneManager:
                     else None
                 ),
             )
+            context = ToolExecutionContext(services)
             tools = catalog.select(
-                compose_tool_names(ToolSelectionContext(
-                    configured=agent_config.tools.enabled,
-                    provider=main_provider,
-                    vision_provider=vision_provider,
-                    skills=skills,
-                    memory=memory,
-                    dynamic_tools=plane.dynamic_tool_names,
-                )),
+                compose_tool_names(
+                    context.facts, agent_config.tools.enabled, dynamic_tools=plane.dynamic_tool_names,
+                ),
                 context,
                 policy=session.permissions,
             )
             agent = Agent(
                 provider=main_provider,
-                session=session.session,
                 system_prompt=render_system_prompt(
                     prompts.system,
                     workspace,
@@ -460,7 +451,6 @@ class ExecutionPlaneManager:
                 memory_context=memory_context,
                 config=agent_config,
                 tools=tools,
-                context=context,
             )
             plane.memory = memory
             if agent_config.generate_session_title:

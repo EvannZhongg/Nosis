@@ -1,16 +1,16 @@
 """Inspect and cancel background work belonging to the Session."""
 
 from ..base import JSONValue, Tool, ToolDefinition
-from ..context import ToolExecutionContext
+from ..context import ToolCapabilityFacts, ToolExecutionContext
 
 
 class JobControlTool(Tool):
     name = "job_control"
 
-    def available(self, context: ToolExecutionContext) -> bool:
-        return context.jobs is not None
+    def available(self, facts: ToolCapabilityFacts) -> bool:
+        return facts.jobs
 
-    def definition(self, context: ToolExecutionContext) -> ToolDefinition:
+    def definition(self, facts: ToolCapabilityFacts) -> ToolDefinition:
         from ...jobs import MAX_GET_TIMEOUT_MS
 
         return ToolDefinition(
@@ -49,7 +49,7 @@ class JobControlTool(Tool):
     def execute(
         self, arguments: dict[str, JSONValue], context: ToolExecutionContext,
     ) -> JSONValue:
-        jobs = context.jobs
+        jobs = context.services.jobs
         if jobs is None:
             raise RuntimeError("job manager is unavailable")
         if not set(arguments) <= {"action", "job_id", "timeout_ms"}:
@@ -62,7 +62,7 @@ class JobControlTool(Tool):
             raise ValueError("job_control requires a non-empty 'job_id'")
         if action == "get":
             snapshot = jobs.get(
-                job_id, timeout_ms=arguments.get("timeout_ms", 0), cancellation=context.cancellation,
+                job_id, timeout_ms=arguments.get("timeout_ms", 0), cancellation=context.invocation.cancellation,
             )
         else:
             if "timeout_ms" in arguments:

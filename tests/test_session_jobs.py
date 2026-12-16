@@ -9,7 +9,7 @@ from unittest.mock import patch
 
 from agent_core import (
     Agent, AgentCancelled, AskUserTool, JobControlTool, JobManager, JsonlSessionStore,
-    LLMResponse, Session, ToolCall, ToolCatalog, ToolExecutionContext, TurnControl, Workspace,
+    LLMResponse, Session, ToolCall, ToolCatalog, ToolExecutionContext, ToolRuntimeServices, TurnControl, Workspace,
 )
 from tests.test_jobs import CONFIG, CONSOLIDATOR_PROMPT, JobGetWaiter, SequencedProvider
 from tests.bridge_fixtures import BridgeTestCase, emitted, open_session_message
@@ -22,9 +22,9 @@ class SessionJobsTest(unittest.TestCase):
         self.jobs = JobManager(self.session, max_workers=1)
         self.release = threading.Event()
         self.entered = threading.Event()
-        self.context = ToolExecutionContext(
+        self.context = ToolExecutionContext(ToolRuntimeServices(
             workspace=Workspace(Path(__file__).parent), session=self.session, jobs=self.jobs,
-        )
+        ))
         self.addCleanup(self.jobs.close)
         self.addCleanup(self.release.set)
 
@@ -141,8 +141,8 @@ class SessionJobsTest(unittest.TestCase):
         control = TurnControl()
         provider = SequencedProvider((LLMResponse("cancelled reply"), LLMResponse("collected")))
         agent = Agent(
-            provider, self.session, "system", CONSOLIDATOR_PROMPT, CONFIG,
-            ToolCatalog(()).select((), self.context), self.context,
+            provider, "system", CONSOLIDATOR_PROMPT, CONFIG,
+            ToolCatalog(()).select((), self.context),
         )
         with self.assertRaises(AgentCancelled):
             agent.run("another request", turn_id="second", turn_control=control,
@@ -164,8 +164,8 @@ class SessionJobsTest(unittest.TestCase):
         self.session.finish_turn("completed")
         provider = SequencedProvider(())
         agent = Agent(
-            provider, self.session, "system", CONSOLIDATOR_PROMPT, CONFIG,
-            ToolCatalog(()).select((), self.context), self.context,
+            provider, "system", CONSOLIDATOR_PROMPT, CONFIG,
+            ToolCatalog(()).select((), self.context),
         )
         with patch.object(provider, "stream", side_effect=RuntimeError("provider failed")):
             with self.assertRaises(Exception):
@@ -322,8 +322,8 @@ class SessionJobsTest(unittest.TestCase):
         call = ToolCall("get", "job_control", {"action": "get", "job_id": handle.job_id, "timeout_ms": 900_000})
         provider = SequencedProvider((LLMResponse(None, tool_calls=(call,)), LLMResponse("updated")))
         agent = Agent(
-            provider, self.session, "system", CONSOLIDATOR_PROMPT, CONFIG,
-            ToolCatalog((JobControlTool(),)).select(("job_control",), self.context), self.context,
+            provider, "system", CONSOLIDATOR_PROMPT, CONFIG,
+            ToolCatalog((JobControlTool(),)).select(("job_control",), self.context),
         )
         waiter = JobGetWaiter()
         with patch("agent_core.jobs.Event", return_value=waiter), ThreadPoolExecutor(1) as pool:
@@ -358,7 +358,7 @@ class SessionJobsTest(unittest.TestCase):
             result = pool.submit(
                 JobControlTool().execute,
                 {"action": "get", "job_id": handle.job_id, "timeout_ms": 5000},
-                replace(self.context, cancellation=control),
+                replace(self.context, invocation=replace(self.context.invocation, cancellation=control)),
             )
             self.assertTrue(waiter.entered.wait(2))
             control.cancel()
@@ -386,7 +386,7 @@ class SessionJobRuntimeTest(BridgeTestCase):
         self.plane = self.bridge.host.planes.ensure(self.bridge.host.sessions)
         self.session = self.bridge.host.sessions.session
         self.jobs = self.bridge.host.sessions.jobs
-        self.context = self.plane.agent._execution_context
+        self.context = self.plane.agent._tools.context
         self.requested = threading.Event()
         send = self.bridge._send
 
@@ -401,8 +401,7 @@ class SessionJobRuntimeTest(BridgeTestCase):
         turn_id = self.session.begin_turn("first")
 
         def run(job):
-            context = replace(self.context, job_id=job.job_id,
-                              origin_turn_id=job.origin_turn_id, cancellation=job.cancellation)
+            context = self.context.for_job(job)
             return self.bridge.request_permission("background command", context=context)
 
         if kind == "question":
@@ -475,8 +474,7 @@ class SessionJobRuntimeTest(BridgeTestCase):
 
         def run(job):
             return self.bridge.request_permission(
-                "queued command", context=replace(self.context, job_id=job.job_id,
-                origin_turn_id=job.origin_turn_id, cancellation=job.cancellation),
+                "queued command", context=self.context.for_job(job),
             )
 
         queued = self.jobs.submit("subagent", "first", run, details={})

@@ -1,8 +1,8 @@
 """Capture the current computer display and show it to the model."""
 
-from ...execution.authority import WORKSPACE_ACCESS_AUTHORITY, ExecutionScope
+from ...execution.authority import ExecutionScope
 from ..base import JSONValue, Tool, ToolDefinition, ToolOutput
-from ..context import ToolExecutionContext
+from ..context import ToolCapabilityFacts, ToolExecutionContext
 from ._desktop import WINDOW_PARAMETER, desktop_output
 
 
@@ -11,19 +11,12 @@ class ComputerScreenshotTool(Tool):
 
     name = "computer_screenshot"
 
-    def available(self, context: ToolExecutionContext) -> bool:
-        authority = (
-            context.execution_router.authority
-            if context.execution_router is not None
-            else WORKSPACE_ACCESS_AUTHORITY
-        )
+    def available(self, facts: ToolCapabilityFacts) -> bool:
         return (
-            context.screenshot is not None
-            and context.vision_input
-            and authority.allows(ExecutionScope.HOST)
+            facts.screenshot and facts.vision == "native" and facts.authority.allows(ExecutionScope.HOST)
         )
 
-    def definition(self, context: ToolExecutionContext) -> ToolDefinition:
+    def definition(self, facts: ToolCapabilityFacts) -> ToolDefinition:
         return ToolDefinition(
             name=self.name,
             description=(
@@ -37,7 +30,7 @@ class ComputerScreenshotTool(Tool):
                     "can include overlapping windows. Use its path as the observation "
                     "and its hwnd as the target in a window-scoped action. The window "
                     "must fit completely within one display."
-                    if context.computer_windows else ""
+                    if facts.computer_windows else ""
                 )
             ),
             parameters={
@@ -47,7 +40,7 @@ class ComputerScreenshotTool(Tool):
                         "type": "string",
                         "description": "Short label for this screenshot.",
                     },
-                    **({"window": WINDOW_PARAMETER} if context.computer_windows else {}),
+                    **({"window": WINDOW_PARAMETER} if facts.computer_windows else {}),
                 },
                 "additionalProperties": False,
             },
@@ -58,7 +51,7 @@ class ComputerScreenshotTool(Tool):
         arguments: dict[str, JSONValue],
         context: ToolExecutionContext,
     ) -> ToolOutput:
-        capture = context.screenshot
+        capture = context.services.screenshot
         if capture is None:
             raise ValueError("computer screenshot capture is unavailable")
         return desktop_output(capture(arguments), context)

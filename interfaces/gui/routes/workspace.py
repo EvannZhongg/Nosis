@@ -11,6 +11,7 @@ from agent_core import (
     ListDirectoryTool,
     Session,
     ToolExecutionContext,
+    ToolRuntimeServices,
     Workspace,
 )
 from agent_runtime.config import load_scratch_workspace_root
@@ -95,10 +96,7 @@ def create_workspace_router(
                 arguments["cursor"] = cursor
             listing = ListDirectoryTool().execute(
                 arguments,
-                ToolExecutionContext(
-                    workspace=current_workspace,
-                    session=Session(),
-                ),
+                ToolExecutionContext(ToolRuntimeServices(current_workspace, Session())),
             )
         except (OSError, ValueError) as error:
             raise HTTPException(status_code=400, detail=str(error)) from error
