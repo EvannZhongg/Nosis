@@ -11,7 +11,6 @@ export function QuestionForm({ request, onSubmit, onCancel }: {
   const [selected, setSelected] = useState<string[]>([]);
   const [text, setText] = useState("");
   const ready = selected.length > 0 || Boolean(text.trim());
-  const focusId = question.options.find((option) => option.recommended)?.id ?? question.options[0]?.id;
   return <form className="question-card" aria-label="需要你的选择" onSubmit={(event) => {
     event.preventDefault();
     if (ready) onSubmit({ question_id: question.id, option_ids: selected, ...(text.trim() ? { text: text.trim() } : {}) });
@@ -20,7 +19,7 @@ export function QuestionForm({ request, onSubmit, onCancel }: {
       <legend className="question-title"><MessageCircleQuestion size={18} /><span className="question-progress" aria-label="问题进度">第 {request.progress.current}/{request.progress.total} 题</span>{question.question}{question.multiple && <small>（可多选）</small>}</legend>
       <div className="question-options">{question.options.map((option) => <label className="question-option" key={option.id}>
         <input type={question.multiple ? "checkbox" : "radio"} name={question.id}
-          autoFocus={option.id === focusId} checked={selected.includes(option.id)}
+          checked={selected.includes(option.id)}
           onChange={() => setSelected((current) => question.multiple
             ? current.includes(option.id) ? current.filter((id) => id !== option.id) : [...current, option.id]
             : [option.id])}
@@ -36,7 +35,9 @@ export function QuestionForm({ request, onSubmit, onCancel }: {
         onChange={(event) => setText(event.target.value)}
       /></div>}
     </fieldset>
-    <button type="submit" disabled={!ready}>提交本题</button>
-    <button type="button" onClick={onCancel}>取消本题</button>
+    <div className="question-actions">
+      <button type="button" onClick={onCancel}>取消本题</button>
+      <button type="submit" disabled={!ready}>提交本题</button>
+    </div>
   </form>;
 }
