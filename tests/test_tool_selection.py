@@ -133,7 +133,7 @@ class ToolSelectionTest(unittest.TestCase):
         )
         self.assertEqual(names, (
             "search_files", "read_file", "read_skill", "read_image",
-            "ask_user", "present_file", "update_plan",
+            "ask_user", "present_file", "update_plan", "search_history",
             "plugin__z", "remember", "plugin__a",
         ))
 
@@ -177,7 +177,7 @@ class RuntimeToolSelectionTest(BridgeTestCase):
         plane = bridge.host.planes.ensure(bridge.host.sessions)
         self.assertEqual(tuple(tool.name for tool in plane.agent._tools.definitions), (
             "read_file", "subagent", "read_image", "read_skill",
-            "ask_user", "present_file", "update_plan", "echo", "remember",
+            "ask_user", "present_file", "update_plan", "search_history", "echo", "remember",
         ))
         context = plane.agent._tools.context
         context.services.subagents.run("reader", "Inspect", context, attachments=())

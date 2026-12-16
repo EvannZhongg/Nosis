@@ -2,19 +2,18 @@
 
 import json
 import os
-import re
 import shutil
 import sqlite3
 from contextlib import contextmanager
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import BinaryIO, Callable, Iterable, Iterator, TextIO
+from typing import BinaryIO, Callable, Iterable, Iterator
 
 from .atomic import atomic_write_text
-from .content import text_content
 from .directory import MetadataDirectory, parent_session_id, upsert_session
 from .file_lock import acquire_file_lock
-from .jsonl import prepare_append
+from .history import history_document, insert_documents, search_documents
+from .jsonl import prepare_append, read_journal_records
 from .permissions import PermissionPreset
 from .session import JournalEvent, JournalSink, Session, message_from_dict
 from .session_title import initial_session_title
@@ -216,65 +215,15 @@ class JsonlSessionStore:
         self, query: str, *, limit: int, per_session_limit: int,
         should_cancel: Callable[[], bool] | None = None,
     ) -> list[dict[str, object]]:
-        """Stream conversation text from Journals, discarding cancelled searches."""
-        query = query.strip()
-        if not query or limit <= 0 or per_session_limit <= 0:
+        """Search the messages that can be navigated to in a transcript."""
+        if not self._group_by_workspace or not self.directory.is_dir():
             return []
-        pattern = re.compile(re.escape(query), re.IGNORECASE)
-        matches: list[dict[str, object]] = []
-        for group in self.list_sessions(should_cancel=should_cancel):
-            for summary in group["sessions"]:
-                if should_cancel is not None and should_cancel():
-                    return []
-                session_id = summary["session_id"]
-                path = session_log_path(self._directory, group["workspace"], session_id)
-                session_matches: list[dict[str, object]] = []
-                with self._locked_session(session_id):
-                    if not path.is_file():
-                        continue
-                    with path.open(encoding="utf-8") as file:
-                        item_index = -1
-                        for record in _read_journal_records(file, should_cancel=should_cancel):
-                            if record["event_type"] != "message_appended":
-                                continue
-                            data = record["payload"].get("message")
-                            if not isinstance(data, dict):
-                                continue
-                            item_index += 1
-                            if data["role"] not in {"user", "assistant"}:
-                                continue
-                            message = message_from_dict(data)
-                            if message.origin != "conversation":
-                                continue
-                            text = text_content(message.content)
-                            match = pattern.search(text) if text else None
-                            if match is None:
-                                continue
-                            if len(session_matches) == per_session_limit:
-                                for result in session_matches:
-                                    result["has_more_in_session"] = True
-                                break
-                            session_matches.append({
-                                "session_id": session_id,
-                                "title": summary["title"],
-                                "workspace": group["workspace"],
-                                "item_index": item_index,
-                                "role": message.role,
-                                "has_more_in_session": False,
-                                "text": text,
-                                "match_start": match.start(),
-                                "match_end": match.end(),
-                                "timestamp_utc": (
-                                    _format_utc(message.timestamp_utc)
-                                    if message.timestamp_utc is not None else None
-                                ),
-                            })
-                if should_cancel is not None and should_cancel():
-                    return []
-                matches.extend(session_matches)
-                if len(matches) >= limit:
-                    return matches[:limit]
-        return matches
+        with self._index.connect() as db:
+            return search_documents(
+                db, query, limit=limit, per_session_limit=per_session_limit,
+                workspace_id=None, session_id=None, include_subagents=False,
+                conversation_only=True, should_cancel=should_cancel,
+            )
 
     def load(
         self,
@@ -311,7 +260,7 @@ class JsonlSessionStore:
         with path.open(encoding="utf-8") as file:
             _replay_events(
                 session,
-                (_event_from_dict(record) for record in _read_journal_records(file)),
+                (_event_from_dict(record) for record in read_journal_records(file)),
             )
         if recover:
             # Read projections expose stale running work as unknown.  A
@@ -533,13 +482,13 @@ class JsonlSessionStore:
         self._save_metadata(directory, _new_session_metadata(directory.name, workspace_id))
 
     def _save_metadata(
-        self, directory: Path, metadata: dict[str, object], *, journal_mtime_ns: int | None = None,
+        self, directory: Path, metadata: dict[str, object],
     ) -> None:
         if self._index is None:
             _write_session_metadata(directory, metadata)
             return
         with self._index.connect() as db:
-            upsert_session(db, directory, metadata, journal_mtime_ns=journal_mtime_ns)
+            upsert_session(db, directory, metadata)
             _write_session_metadata(directory, metadata)
 
     def _update_session_metadata(
@@ -548,7 +497,14 @@ class JsonlSessionStore:
         metadata = _session_metadata(directory)
         changed = False
         refresh_order = False
+        documents = []
         for event in events:
+            if self._index is not None and event.event_type in ("message_appended", "context_archived"):
+                document = history_document(
+                    event.event_type, event.payload, event.seq, _format_utc(event.timestamp_utc), event.item_index,
+                )
+                if document is not None:
+                    documents.append(document)
             if event.event_type.startswith("turn_"):
                 refresh_order = True
                 if "item_cursor" in event.payload:
@@ -578,15 +534,24 @@ class JsonlSessionStore:
         mtime = None
         if refresh_order and self._index is not None:
             mtime = (directory / f"{session_id}.jsonl").stat().st_mtime_ns
-        if changed:
-            self._save_metadata(directory, metadata, journal_mtime_ns=mtime)
-        elif mtime is not None:
-            # A subsequent turn can start without changing any JSON fields.
-            with self._index.connect() as db:
+        if self._index is None:
+            if changed:
+                _write_session_metadata(directory, metadata)
+            return
+        if not changed and mtime is None and not documents:
+            return
+        with self._index.connect() as db:
+            if changed:
+                upsert_session(db, directory, metadata, journal_mtime_ns=mtime)
+                _write_session_metadata(directory, metadata)
+            elif mtime is not None:
+                # A subsequent turn can start without changing any JSON fields.
                 db.execute(
                     "UPDATE sessions SET journal_mtime_ns = ? WHERE session_id = ?",
                     (mtime, session_id),
                 )
+            if documents:
+                insert_documents(db, session_id, documents)
 
     def _ensure_workspace(self, directory: Path) -> None:
         if self._group_by_workspace:
@@ -711,24 +676,6 @@ def _replay_events(session: Session, events: Iterable[JournalEvent]) -> None:
         session.journal.append(event)
 
 
-def _read_journal_records(
-    file: TextIO, *, should_cancel: Callable[[], bool] | None = None,
-) -> Iterator[dict[str, object]]:
-    for line in file:
-        if should_cancel is not None and should_cancel():
-            return
-        if not line.strip():
-            continue
-        try:
-            record = json.loads(line)
-        except json.JSONDecodeError:
-            # An interrupted append can leave an incomplete final record.
-            if not line.endswith("\n"):
-                return
-            raise
-        yield record
-
-
 def _event_from_dict(data: dict[str, object]) -> JournalEvent:
     return JournalEvent(
         seq=int(data["seq"]),
@@ -746,6 +693,7 @@ def _event_from_dict(data: dict[str, object]) -> JournalEvent:
             else None
         ),
         payload=dict(data.get("payload") or {}),
+        item_index=data.get("item_index"),
     )
 
 

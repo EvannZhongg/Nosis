@@ -7,6 +7,7 @@ from .builtin import (
     ReadImageTool,
     ReadSkillTool,
     RememberTool,
+    SearchHistoryTool,
     UpdatePlanTool,
 )
 from .capabilities import ToolCapabilityFacts
@@ -27,7 +28,7 @@ def compose_tool_names(
     if facts.skill_names:
         names.append(ReadSkillTool.name)
     if facts.is_main:
-        names.extend((AskUserTool.name, PresentFileTool.name, UpdatePlanTool.name))
+        names.extend((AskUserTool.name, PresentFileTool.name, UpdatePlanTool.name, SearchHistoryTool.name))
     names.extend(dynamic_tools)
     if facts.memory:
         names.append(RememberTool.name)

@@ -103,13 +103,13 @@ class MetadataDirectoryTest(unittest.TestCase):
                              [{"session_id": "main", "title": "hello"}])
             self.assertEqual(self.store.list_workspace_sessions(self.root / "empty"), [])
 
-    def test_runtime_writes_project_all_metadata_to_two_tables(self):
+    def test_runtime_writes_project_metadata_and_history(self):
         self.assertEqual(self.store.list_sessions(), [])
         self.assertFalse(self.path.exists())
         self.store.bind_workspace("main", self.workspace)
         self.assertTrue(self.path.is_file())
         self.assertEqual(self.rows("SELECT name FROM sqlite_master WHERE type='table' ORDER BY name"),
-                         [{"name": "sessions"}, {"name": "workspaces"}])
+                         [{"name": "documents"}, {"name": "sessions"}, {"name": "workspaces"}])
         self.assertEqual(self.store.list_sessions(), [])
         session = Session("main")
         with self.store.open_journal("main") as sink:
@@ -233,6 +233,8 @@ class MetadataDirectoryTest(unittest.TestCase):
         metadata = self.session / "session.json"
         before = metadata.stat().st_mtime_ns
         session.add_item("assistant", "reply")
+        self.store.append_events("main", session.journal[-1:], self.workspace)
+        session.add_item("tool", "omitted", tool_call_id="tool-1")
         with patch("agent_core.directory.sqlite3.connect", side_effect=AssertionError):
             self.store.append_events("main", session.journal[-1:], self.workspace)
         self.assertEqual(metadata.stat().st_mtime_ns, before)
@@ -260,9 +262,11 @@ class MetadataDirectoryTest(unittest.TestCase):
         before = self.rows(query)
         self.assertEqual(before[0]["item_cursor"], 2)
         self.assertEqual(before[0]["compression_count"], 3)
-        with patch("agent_core.session_store._read_journal_records", side_effect=AssertionError):
-            MetadataDirectory(self.store.directory).rebuild()
+        documents = self.rows("SELECT * FROM documents ORDER BY seq")
+        self.assertEqual([d["text"] for d in documents], ["question", "answer", "summary 1", "summary 2", "summary 3"])
+        MetadataDirectory(self.store.directory).rebuild()
         self.assertEqual(self.rows(query), before)
+        self.assertEqual(self.rows("SELECT * FROM documents ORDER BY seq"), documents)
 
     def test_live_journal_order_tracks_turn_boundaries_only(self):
         session = Session("main")
@@ -279,8 +283,9 @@ class MetadataDirectoryTest(unittest.TestCase):
                 self.assertEqual(indexed_mtime(), start)
                 session.add_item("user", "question")
                 session.set_permission_preset(PermissionPreset.FULL_ACCESS)
+                session.add_item("assistant", "answer")
                 with patch("agent_core.directory.sqlite3.connect", side_effect=AssertionError):
-                    session.add_item("assistant", "answer")
+                    session.add_item("assistant", None, reasoning="private")
                 self.store.record_activity("main", self.workspace)
                 self.assertEqual(indexed_mtime(), start)
                 if status == "recovered":

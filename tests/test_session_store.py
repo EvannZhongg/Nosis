@@ -23,6 +23,7 @@ from agent_core import (
     ToolCall,
     TextPart,
 )
+from agent_core.directory import MetadataDirectory
 from agent_core.session_paths import session_log_path, workspace_directory
 from agent_core import session_store as session_store_module
 
@@ -55,7 +56,7 @@ class JsonlSessionStoreTest(unittest.TestCase):
                     self.assertFalse(finished.wait(0.1))
                 self.assertEqual(result.result(timeout=5), str(root.resolve()))
 
-    def test_search_streams_only_until_the_extra_session_match(self) -> None:
+    def test_search_uses_sqlite_without_opening_journals(self) -> None:
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
             store = JsonlSessionStore(root / "sessions")
@@ -64,50 +65,26 @@ class JsonlSessionStoreTest(unittest.TestCase):
             for index in range(80):
                 session.add_item("assistant", f"needle {index}")
             persist(store, root, session)
-            read_records = []
-            read_journal = session_store_module._read_journal_records
-
-            def track_records(file, **kwargs):
-                for record in read_journal(file, **kwargs):
-                    read_records.append(record)
-                    yield record
-
-            with (
-                patch.object(store, "load", side_effect=AssertionError("search must not load a Session")),
-                patch.object(Session, "apply_event", side_effect=AssertionError("search must not replay events")),
-                patch.object(session_store_module, "_read_journal_records", track_records),
-            ):
+            with patch.object(Path, "open", side_effect=AssertionError("search must not open a Journal")):
                 matches = store.search_messages("needle", limit=50, per_session_limit=2)
-            self.assertEqual(len(read_records), 4)  # Turn start and three messages.
             self.assertEqual([match["item_index"] for match in matches], [0, 1])
             self.assertTrue(all(match["has_more_in_session"] for match in matches))
 
-    def test_search_cancellation_stops_inside_a_journal_and_discards_matches(self) -> None:
+    def test_search_cancellation_interrupts_sqlite_and_discards_matches(self) -> None:
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
             store = JsonlSessionStore(root / "sessions")
             session = Session("cancelled")
-            for index in range(80):
-                session.add_item("user", f"needle {index}")
+            session.add_item("user", "needle")
+            for index in range(1000):
+                session.add_item("assistant", f"other {index}")
             persist(store, root, session)
-            stopped = Event()
-            decode = session_store_module.message_from_dict
-
-            def cancel_after_message(data):
-                message = decode(data)
-                stopped.set()
-                return message
-
-            with patch.object(session_store_module, "message_from_dict", side_effect=cancel_after_message) as read:
-                matches = store.search_messages(
-                    "needle", limit=50, per_session_limit=3, should_cancel=stopped.is_set,
-                )
-            self.assertEqual(matches, [])
-            self.assertEqual(read.call_count, 1)
-            with patch.object(Path, "iterdir", side_effect=AssertionError("cancelled search must not enumerate")):
-                self.assertEqual(store.search_messages(
-                    "needle", limit=50, per_session_limit=3, should_cancel=stopped.is_set,
-                ), [])
+            cancel = Mock(side_effect=[False, False, True, True])
+            self.assertEqual(store.search_messages(
+                "needle", limit=50, per_session_limit=3, should_cancel=cancel,
+            ), [])
+            self.assertEqual(cancel.call_count, 4)
+            self.assertEqual(len(store.search_messages("needle", limit=50, per_session_limit=3)), 1)
 
     def test_search_cancellation_stops_session_enumeration(self) -> None:
         with tempfile.TemporaryDirectory() as directory:
@@ -118,13 +95,13 @@ class JsonlSessionStoreTest(unittest.TestCase):
                 session.add_item("user", "needle")
                 persist(store, root, session)
             cancel = Mock(side_effect=[False, False, True])
-            with patch.object(session_store_module, "_read_journal_records", side_effect=AssertionError):
+            with patch.object(session_store_module, "read_journal_records", side_effect=AssertionError):
                 self.assertEqual(store.search_messages(
                     "needle", limit=50, per_session_limit=3, should_cancel=cancel,
                 ), [])
             self.assertEqual(cancel.call_count, 3)
 
-    def test_search_and_load_share_incomplete_journal_record_handling(self) -> None:
+    def test_index_rebuild_and_load_share_incomplete_journal_record_handling(self) -> None:
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
             store = JsonlSessionStore(root / "sessions")
@@ -135,13 +112,15 @@ class JsonlSessionStoreTest(unittest.TestCase):
             with path.open("a", encoding="utf-8") as file:
                 file.write('\n{"event_type":')
             self.assertEqual(len(store.load(session.session_id).items), 1)
+            MetadataDirectory(store.directory).rebuild()
             self.assertEqual(len(store.search_messages("needle", limit=50, per_session_limit=3)), 1)
             with path.open("a", encoding="utf-8") as file:
                 file.write("\n")
             with self.assertRaises(json.JSONDecodeError):
                 store.load(session.session_id)
             with self.assertRaises(json.JSONDecodeError):
-                store.search_messages("needle", limit=50, per_session_limit=3)
+                MetadataDirectory(store.directory).rebuild()
+            self.assertEqual(len(store.search_messages("needle", limit=50, per_session_limit=3)), 1)
 
     def test_search_caps_each_session_without_hiding_other_sessions(self) -> None:
         with tempfile.TemporaryDirectory() as directory:
@@ -412,8 +391,8 @@ class JsonlSessionStoreTest(unittest.TestCase):
             ):
                 store.fork_session("source", "old-fork", first_anchor)
             with patch.object(
-                session_store_module, "_read_journal_records",
-                wraps=session_store_module._read_journal_records,
+                session_store_module, "read_journal_records",
+                wraps=session_store_module.read_journal_records,
             ) as read_records:
                 forked = store.fork_session(
                     "source",
@@ -706,7 +685,7 @@ class JsonlSessionStoreTest(unittest.TestCase):
         with tempfile.TemporaryDirectory() as directory:
             workspace = Path(directory)
             store = JsonlSessionStore(workspace / "sessions")
-            with patch.object(session_store_module, "_read_journal_records", side_effect=AssertionError("must not read journal")):
+            with patch.object(session_store_module, "read_journal_records", side_effect=AssertionError("must not read journal")):
                 self.assertEqual(store.permission_preset_for("missing"), PermissionPreset.ASK_FOR_APPROVAL)
                 store.bind_workspace("session-1", workspace)
                 self.assertEqual(store.permission_preset_for("session-1"), PermissionPreset.ASK_FOR_APPROVAL)
@@ -730,7 +709,7 @@ class JsonlSessionStoreTest(unittest.TestCase):
                     try:
                         for preset in (PermissionPreset.FULL_ACCESS, PermissionPreset.ASK_FOR_APPROVAL):
                             session.set_permission_preset(preset)
-                            with patch.object(session_store_module, "_read_journal_records", side_effect=AssertionError("must not read journal")):
+                            with patch.object(session_store_module, "read_journal_records", side_effect=AssertionError("must not read journal")):
                                 self.assertEqual(reader.permission_preset_for(session.session_id), preset)
                             self.assertEqual(reader.load(session.session_id).permission_preset, preset)
                     finally:

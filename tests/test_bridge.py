@@ -2681,7 +2681,7 @@ class BridgeSessionOpenTest(BridgeTestCase):
                 "main_agent": {"model": "first/default"},
                 "fast_model": {"model": "second/default"},
                 "providers": {
-                    "first": {"models": {"default": {"model": "openai/first", "max_context_tokens": 1200}}},
+                    "first": {"models": {"default": {"model": "openai/first", "max_context_tokens": 2100}}},
                     "second": {"models": {"default": {"model": "openai/second", "max_context_tokens": 200}}},
                 },
             },
@@ -2689,7 +2689,7 @@ class BridgeSessionOpenTest(BridgeTestCase):
         plane = bridge.host.planes.ensure(bridge.host.sessions)
         self.assertIs(plane.agent._provider, plane.provider)
         self.assertIs(plane.agent._context._provider, plane.provider)
-        self.assertEqual(plane.agent._context.limits.compression_threshold, 825)
+        self.assertEqual(plane.agent._context.limits.compression_threshold, 1500)
         self.assertIs(plane.memory.reconciler._provider, plane.fast_provider)
         self.assertIsNot(plane.provider, plane.fast_provider)
 
@@ -3715,7 +3715,7 @@ class SubagentRoleStartTest(BridgeTestCase):
 
         self.assertEqual(
             [definition.name for definition in plane.agent._tools.definitions],
-            ["ask_user", "present_file", "update_plan", "remember"],
+            ["ask_user", "present_file", "update_plan", "search_history", "remember"],
         )
 
     def test_runtime_tools_are_registered_only_for_the_main_agent(self) -> None:

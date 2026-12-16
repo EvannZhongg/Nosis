@@ -112,6 +112,8 @@ class JournalEvent:
     timestamp_utc: datetime
     tool_call_id: str | None = None
     payload: dict[str, object] = field(default_factory=dict)
+    # Derived from message order, never serialized into the Journal.
+    item_index: int | None = None
 
 
 @dataclass
@@ -803,6 +805,7 @@ class Session:
                 timestamp_utc=datetime.now(timezone.utc),
                 tool_call_id=tool_call_id,
                 payload=payload,
+                item_index=len(self.items) if event_type == "message_appended" else None,
             )
             self._commit((event,))
         return event

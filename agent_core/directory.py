@@ -1,4 +1,4 @@
-"""SQLite projection of the Workspace and Session metadata files."""
+"""SQLite projection of the Workspace and Session metadata and searchable Journal text."""
 
 import json
 import shutil
@@ -10,14 +10,16 @@ from typing import Callable, Iterator
 from uuid import uuid4
 
 from .file_lock import acquire_file_lock
+from .history import insert_documents, journal_documents
 
 
 _CORRUPTION = {sqlite3.SQLITE_CORRUPT, sqlite3.SQLITE_NOTADB}
-SCHEMA_VERSION = 3
+SCHEMA_VERSION = 4
 _VISIBLE = "parent_session_id IS NULL AND has_activity = 1 AND journal_mtime_ns IS NOT NULL"
 _SESSION_ORDER = "journal_mtime_ns DESC, session_id DESC"
 _SCHEMA = f"""
 BEGIN IMMEDIATE;
+DROP TABLE IF EXISTS documents;
 DROP TABLE IF EXISTS sessions;
 DROP TABLE IF EXISTS workspaces;
 CREATE TABLE workspaces (
@@ -47,6 +49,17 @@ CREATE TABLE sessions (
     routing_summary_item_cursor INTEGER NOT NULL,
     journal_mtime_ns INTEGER
 );
+CREATE TABLE documents (
+    session_id TEXT NOT NULL REFERENCES sessions(session_id) ON DELETE CASCADE,
+    seq INTEGER NOT NULL,
+    item_index INTEGER,
+    role TEXT,
+    origin TEXT,
+    source TEXT NOT NULL,
+    timestamp_utc TEXT NOT NULL,
+    text TEXT NOT NULL,
+    PRIMARY KEY (session_id, seq)
+) WITHOUT ROWID;
 CREATE INDEX session_children ON sessions(parent_session_id);
 CREATE INDEX visible_sessions
     ON sessions(workspace_id, {_SESSION_ORDER}) WHERE {_VISIBLE};
@@ -72,10 +85,10 @@ def _recover_corruption(operation):
 def _schema_is_current(db: sqlite3.Connection) -> bool:
     version, tables = db.execute(
         """SELECT user_version, (SELECT count(*) FROM sqlite_master
-              WHERE type = 'table' AND name IN ('workspaces', 'sessions'))
+              WHERE type = 'table' AND name IN ('workspaces', 'sessions', 'documents'))
            FROM pragma_user_version"""
     ).fetchone()
-    return version == SCHEMA_VERSION and tables == 2
+    return version == SCHEMA_VERSION and tables == 3
 
 
 class MetadataDirectory:
@@ -205,6 +218,8 @@ def _restore_session(db: sqlite3.Connection, path: Path) -> None:
         db, path.parent, json.loads(path.read_text(encoding="utf-8")),
         journal_mtime_ns=journal.stat().st_mtime_ns if journal.is_file() else None,
     )
+    if journal.is_file():
+        insert_documents(db, path.parent.name, journal_documents(journal))
     for child in (path.parent / "subagents").glob("*/session.json"):
         _restore_session(db, child)
 

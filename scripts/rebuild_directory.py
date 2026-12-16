@@ -1,4 +1,4 @@
-"""Rebuild directory.sqlite from current Workspace and Session metadata with Nosis stopped."""
+"""Rebuild directory.sqlite from Workspace and Session metadata and Journals with Nosis stopped."""
 
 import argparse
 import sys

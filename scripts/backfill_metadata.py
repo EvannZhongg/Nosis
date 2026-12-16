@@ -10,9 +10,10 @@ from typing import Iterator
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 from agent_core.directory import MetadataDirectory
+from agent_core.jsonl import read_journal_records
 from agent_core.session_paths import default_sessions_directory
 from agent_core.session_store import (
-    _new_session_metadata, _read_journal_records, _session_identity_metadata, _write_session_metadata,
+    _new_session_metadata, _session_identity_metadata, _write_session_metadata,
 )
 from agent_core.time_utils import parse_utc
 from agent_core.workspace_metadata import (
@@ -71,7 +72,7 @@ def backfill_workspace(directory: Path) -> bool:
 def journal_progress(journal: Path) -> dict[str, int]:
     items = cursor = archived = count = 0
     with journal.open(encoding="utf-8") as file:
-        for event in _read_journal_records(file):
+        for event in read_journal_records(file):
             kind = event.get("event_type")
             if kind == "message_appended":
                 items += 1
