@@ -77,6 +77,31 @@ class SearchHistoryTest(unittest.TestCase):
         self.assertEqual(self.output("search", query="title")["matches"], [])
         self.assertEqual(self.output("search", query="renamed")["matches"][0]["source"], "title")
 
+    def test_session_scope_pins_both_actions_to_current_session_and_workspace(self):
+        scope = self.tools.definitions[0].parameters["properties"]["scope"]
+        self.assertIn("session", scope["enum"])
+        self.assertEqual(scope["default"], "workspace")
+        for name in ("main", "sibling"):
+            session = Session(name)
+            session.add_item("assistant", f"shared {name}")
+            self.store.append_events(name, session.journal, self.workspace)
+        parent = session_directory(self.store.directory, self.workspace, "main")
+        child = Session("child")
+        child.add_item("assistant", "shared child")
+        JsonlSessionStore(parent / "subagents", group_by_workspace=False).append_events("child", child.journal)
+
+        self.assertEqual(len(self.output("search", query="shared")["matches"]), 2)
+        for options in ({}, {"session_id": "sibling"}, {"session_id": "child", "include_subagents": True}):
+            with self.subTest(options=options):
+                match, = self.output("search", scope="session", query="shared", **options)["matches"]
+                self.assertEqual(match["session_id"], "main")
+                view = self.output("read", scope="session", seq=match["seq"], **options)
+                self.assertEqual(view["entries"][0]["text"], "shared main")
+
+        self.store.bind_workspace("main", self.root)
+        self.assertEqual(self.output("search", scope="session", query="shared")["matches"], [])
+        self.assertIsNotNone(self.call("read", scope="session").error)
+
     def test_session_filter_does_not_override_scope_or_child_visibility(self):
         for name, workspace in (("local", self.workspace), ("other", self.root)):
             session = Session(name)
