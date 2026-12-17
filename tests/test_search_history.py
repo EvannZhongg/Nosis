@@ -50,7 +50,7 @@ class SearchHistoryTest(unittest.TestCase):
             self.store.set_title("main", "原文 title", "manual")
             self.store.set_routing_summary("main", "private routing", 9)
             with patch.object(Path, "open", side_effect=AssertionError):
-                matches = self.output("search", query="原文")["matches"]
+                matches = self.output("search", query="原文", scope="session")["matches"]
                 self.assertEqual([m["source"] for m in matches], [
                     "context_archived", "assistant", "approval_response", "question_response",
                     "steering", "user_input", "title",
@@ -76,6 +76,73 @@ class SearchHistoryTest(unittest.TestCase):
         self.store.set_title("main", "renamed", "manual")
         self.assertEqual(self.output("search", query="title")["matches"], [])
         self.assertEqual(self.output("search", query="renamed")["matches"][0]["source"], "title")
+
+    def test_search_shares_slots_and_reports_omitted_hits(self):
+        for name, count in (("older", 2), ("main", 13)):
+            session = Session(name)
+            for i in range(count):
+                session.add_item("assistant", f"match {i}")
+            self.store.append_events(name, session.journal, self.workspace)
+
+        for scope in ("workspace", "global"):
+            result = self.output("search", scope=scope, query="match")
+            self.assertTrue(result["has_more"])
+            hits = result["matches"]
+            self.assertEqual([h["session_id"] for h in hits], ["main", "older", "main", "older", "main"])
+            self.assertEqual([h["has_more_in_session"] for h in hits], [True, False, True, False, True])
+            self.assertEqual([h["seq"] for h in hits], [13, 2, 12, 1, 11])
+
+        small = self.output("search", query="match", limit=2)
+        self.assertEqual([h["session_id"] for h in small["matches"]], ["main", "older"])
+        self.assertTrue(all(h["has_more_in_session"] for h in small["matches"]))
+        one = self.output("search", query="match 0", limit=1)
+        self.assertTrue(one["has_more"])
+        self.assertFalse(one["matches"][0]["has_more_in_session"])
+        capped = self.output("search", query="match 1")
+        self.assertTrue(capped["has_more"])
+        self.assertTrue(capped["matches"][0]["has_more_in_session"])
+        for filters in ({"scope": "session"}, {"session_id": "main"}):
+            result = self.output("search", query="match", limit=10, **filters)
+            self.assertEqual(len(result["matches"]), 10)
+            self.assertTrue(result["has_more"])
+            self.assertTrue(all(h["has_more_in_session"] for h in result["matches"]))
+        complete = self.output("search", query="match", session_id="older", limit=2)
+        self.assertFalse(complete["has_more"])
+        self.assertFalse(any(h["has_more_in_session"] for h in complete["matches"]))
+
+    def test_read_clips_text_and_arguments_without_changing_searchable_content(self):
+        session = Session("main")
+        boundary = "文" * 4000
+        long_text = boundary + "tail"
+        calls = (
+            ToolCall("a", "write_file", {"path": "a.txt", "content": long_text}),
+            ToolCall("b", "apply_patch", long_text),
+            ToolCall("c", "read_file", {"path": "a.txt"}),
+        )
+        session.add_item("user", boundary)
+        session.add_item("assistant", long_text, tool_calls=calls)
+        session.set_archived_summary(long_text, 2)
+        self.store.append_events("main", session.journal, self.workspace)
+        for include in (False, True):
+            view = self.output("read", scope="session", seq=2, context=1, include_tool_calls=include)
+            user, reply, summary = view["entries"]
+            self.assertEqual(user["text"], boundary)
+            self.assertNotIn("text_truncated", user)
+            for entry in (reply, summary):
+                self.assertEqual(entry["text"], boundary)
+                self.assertTrue(entry["text_truncated"])
+                self.assertEqual(entry["text_original_chars"], len(long_text))
+            if include:
+                for raw, preview in zip(calls[:2], reply["tool_calls"][:2]):
+                    self.assertEqual(preview["arguments"], raw.arguments_json[:4000])
+                    self.assertTrue(preview["arguments_truncated"])
+                    self.assertEqual(preview["arguments_original_chars"], len(raw.arguments_json))
+                self.assertEqual(reply["tool_calls"][2], calls[2].to_dict())
+            else:
+                self.assertNotIn("tool_calls", reply)
+        matches = self.output("search", query="tail", scope="session")["matches"]
+        self.assertEqual([hit["seq"] for hit in matches], [3, 2])
+        self.assertEqual(self.store.load("main").items[1].tool_calls, calls)
 
     def test_session_scope_pins_both_actions_to_current_session_and_workspace(self):
         scope = self.tools.definitions[0].parameters["properties"]["scope"]

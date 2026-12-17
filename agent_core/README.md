@@ -88,7 +88,11 @@ search_history(action="read", session_id="...", seq=42, context=3, include_tool_
 
 搜索按字面匹配，忽略大小写。标题直接取自 `sessions.title`。每次追加只把新增的可检索文本按 `(session_id, seq)` 写入 `documents`，同批元数据和正文共用一次事务。正文包括 `is_user_authored` 的四类输入、`conversation` 来源的助手文本和每次 `context_archived` 的摘要。路由摘要、推理、Provider 数据、工具调用参数与工具结果均不参与搜索。
 
+跨会话搜索按会话轮流返回命中，每个会话最多 3 条，会话内优先返回较新的记录。`has_more` 表示还有未展示的命中，结果中的 `has_more_in_session` 指明该会话是否还有命中。指定 `session_id` 或使用 `scope="session"` 时只受总数 `limit` 限制。
+
 读取时用命中的 `session_id` 和 Journal 序号 `seq` 定位，默认返回该条及前后各三条记录。标题命中没有 `seq`，省略时读取最近三条。显式请求 `include_tool_calls=True` 时才读取该会话的 Journal，将邻近的工具调用加入上下文。GUI 搜索沿用跨 Workspace 的主会话范围，只返回可以跳转到原消息的对话文本。
+
+`read` 对每条正文和每次工具调用的参数分别保留前 4000 个字符。超长正文附带 `text_truncated` 和 `text_original_chars`。超长参数返回字符串预览并附带 `arguments_truncated` 和 `arguments_original_chars`，对象参数按 JSON 序列化后的长度计算，未截断时保留原类型。索引和 Journal 保留全文。
 
 每个 Session 的 `session.json` 在原有标题、活动标记、模型引用 `model_ref`、权限与分叉字段之外，保存 `session_id`、`workspace_id`、`created` 和 `updated`。主 Session 的使用时间与 Workspace 在相同生命周期节点刷新；旧字段的更新语义不变。分叉 Session 使用新的 ID 与创建时间，不继承源 Session 的创建时间；移动 Workspace 时更新自身与嵌套子 Agent 的 Workspace ID。子 Agent 会话继承父会话的 Workspace ID，在创建与执行结束时记录时间；未绑定 Workspace 的独立库调用记录 `workspace_id: null`。旧记录缺少字段时，使用同一补全脚本迁移，运行时不补字段。
 

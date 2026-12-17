@@ -219,11 +219,12 @@ class JsonlSessionStore:
         if not self._group_by_workspace or not self.directory.is_dir():
             return []
         with self._index.connect() as db:
-            return search_documents(
+            matches, _ = search_documents(
                 db, query, limit=limit, per_session_limit=per_session_limit,
                 workspace_id=None, session_id=None, include_subagents=False,
                 conversation_only=True, should_cancel=should_cancel,
             )
+            return matches
 
     def load(
         self,

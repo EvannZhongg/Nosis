@@ -1,5 +1,6 @@
 """Searchable Session text and bounded context from the append-only Journal."""
 
+import json
 import re
 import sqlite3
 from collections import deque
@@ -10,6 +11,9 @@ from .content import text_content
 from .jsonl import read_journal_records
 from .session import message_from_dict
 from .session_paths import _validate_session_id, workspace_directory
+
+
+MAX_HISTORY_FIELD_CHARS = 4000
 
 
 def history_document(
@@ -102,10 +106,10 @@ def search_documents(
     db: sqlite3.Connection, query: str, *, limit: int, per_session_limit: int,
     workspace_id: str | None, session_id: str | None, include_subagents: bool,
     conversation_only: bool = False, should_cancel: Callable[[], bool] | None = None,
-) -> list[dict]:
+) -> tuple[list[dict], bool]:
     query = query.strip()
     if not query or limit <= 0 or per_session_limit <= 0 or (should_cancel and should_cancel()):
-        return []
+        return [], False
     # Preserve literal, Unicode case-insensitive matching and original string
     # offsets. SQLite LIKE only folds ASCII by default.
     pattern = re.compile(re.escape(query), re.IGNORECASE)
@@ -117,11 +121,17 @@ def search_documents(
     sql = f"""SELECT seq, item_index, role, origin, source, timestamp_utc, text
               FROM documents WHERE session_id = ? {visible} AND matches(text)
               ORDER BY seq {order} LIMIT ?"""
-    results = []
+    # Transcript search keeps its grouped order. For the Agent, collect the
+    # first match from each session before spending slots on second matches.
+    interleave = not conversation_only and session_id is None
+    rounds = [[] for _ in range(per_session_limit if interleave else 1)]
+    # The transcript caller already requests an extra row for its own pagination.
+    stop_after = limit if conversation_only else limit + 1
+    more_in_session = set()
     try:
         for session in _sessions(db, workspace_id, session_id, include_subagents):
             if should_cancel and should_cancel():
-                return []
+                return [], False
             rows = list(db.execute(sql, (session["session_id"], per_session_limit + 1)))
             title = session["title"]
             if (
@@ -129,20 +139,32 @@ def search_documents(
                 and not any(title == row["text"] for row in rows)
             ):
                 rows.append({"source": "title", "text": title})
-            for row in rows[:per_session_limit]:
+            if len(rows) > per_session_limit:
+                more_in_session.add(session["session_id"])
+            for rank, row in enumerate(rows[:per_session_limit]):
                 match = pattern.search(row["text"])
-                results.append({
-                    **session, **row, "title": title or session["session_id"],
-                    "match_start": match.start(), "match_end": match.end(),
-                    "has_more_in_session": len(rows) > per_session_limit,
-                })
-            if len(results) >= limit:
+                hit = {**session, **row, "title": title or session["session_id"]}
+                if conversation_only:
+                    hit.update(match_start=match.start(), match_end=match.end())
+                else:
+                    start = max(0, match.start() - 80)
+                    hit["snippet"] = hit.pop("text")[start:max(start + 240, match.end())]
+                rounds[rank if interleave else 0].append(hit)
+            if len(rounds[0]) >= stop_after:
                 break
     except sqlite3.OperationalError as error:
         if error.sqlite_errorcode == sqlite3.SQLITE_INTERRUPT and should_cancel and should_cancel():
-            return []
+            return [], False
         raise
-    return [] if should_cancel and should_cancel() else results[:limit]
+    if should_cancel and should_cancel():
+        return [], False
+    results = [hit for group in rounds for hit in group]
+    if not conversation_only:
+        more_in_session.update(hit["session_id"] for hit in results[limit:])
+    results = results[:limit]
+    for hit in results:
+        hit["has_more_in_session"] = hit["session_id"] in more_in_session
+    return results, bool(more_in_session)
 
 
 def read_history(
@@ -181,7 +203,22 @@ def read_history(
         return {}
     if seq is not None and (not after or after[0]["seq"] != seq):
         raise ValueError("History entry not found")
-    return {**session, "entries": [*before, *after]}
+    entries = [*before, *after]
+    for entry in entries:
+        if entry["text"]:
+            _clip_field(entry, "text")
+        for call in entry.get("tool_calls", ()):
+            _clip_field(call, "arguments")
+    return {**session, "entries": entries}
+
+
+def _clip_field(record: dict, key: str) -> None:
+    value = record[key]
+    text = value if isinstance(value, str) else json.dumps(value, ensure_ascii=False)
+    if len(text) > MAX_HISTORY_FIELD_CHARS:
+        record[key] = text[:MAX_HISTORY_FIELD_CHARS]
+        record[f"{key}_truncated"] = True
+        record[f"{key}_original_chars"] = len(text)
 
 
 def _journal_path(db: sqlite3.Connection, root: Path, session: sqlite3.Row) -> Path:
