@@ -4,7 +4,7 @@
 
 | 脚本 | 用途 |
 | --- | --- |
-| `install.py` | 按锁文件创建项目环境并注册全局命令 |
+| `install.py` | 构建前端与沙箱、按锁文件创建项目环境并注册全局命令 |
 | `migrate_sessions.py` | 迁移 Turn 来源与交互模式、历史缓存用量、ask_user 问答结构及 Session 元数据 |
 | `backfill_metadata.py` | 统一补全 Workspace 与 Session 元数据 |
 | `rebuild_directory.py` | 从元数据与 Journal 重建 SQLite 目录和历史搜索索引 |
@@ -12,16 +12,23 @@
 
 ## install.py
 
-从源码安装的构建步骤见根目录 README。构建完成后运行：
+准备 Python >= 3.11、Node.js >= 22（含 npm）、uv 和 Rust stable，并确保命令可在 PATH 中找到。从源码安装只需运行：
 
 ```bash
 python scripts/install.py --server
 python scripts/install.py --server --dev
 ```
 
-默认仅同步运行依赖，`--server` 添加 HTTP / WebSocket 支持，`--dev` 添加测试与打包依赖。脚本在仓库根目录执行 `uv sync --locked`，将环境固定在项目 `.venv`，再把其中由包元数据生成的启动器复制到 `uv tool dir --bin` 指定的命令目录，并执行 `uv tool update-shell` 设置 PATH。三个平台均复用生成启动器中指向项目 Python 的路径，不创建独立工具环境，也不在启动时重新同步依赖。
+默认安装运行依赖，`--server` 添加 HTTP / WebSocket 支持，`--dev` 添加测试与打包依赖。脚本先检查 uv、Node.js、npm 和 Cargo 是否可用，并校验 Node.js >= 22；Windows 使用 `npm.cmd`。检查通过后，在仓库根目录依次执行：
 
-首次设置后按提示重开终端，即可在任意目录运行 `nosis`、`nosis-server` 和 `nosis-bridge`。重新运行安装脚本会同步依赖并更新入口；前端或原生 helper 修改后需重新构建，移动源码目录后需重新安装。使用过 `uv tool install` 的环境应先执行 `uv tool uninstall nosis-agent`。
+1. `npm ci`，按 `package-lock.json` 安装前端依赖。
+2. `npm run build`，构建 TUI、GUI、飞书及共享协议与客户端。
+3. `cargo build --release --locked --manifest-path nosis-sandbox/Cargo.toml`，构建原生沙箱程序。
+4. `uv sync --locked`，按所选参数同步 Python 依赖，将环境固定在项目 `.venv`。
+
+任一步失败都会停止，不继续后续构建或注册命令。全部成功后，脚本将 `.venv` 中由包元数据生成的启动器复制到 `uv tool dir --bin` 指定的命令目录，并执行 `uv tool update-shell` 设置 PATH。三个平台均复用生成启动器中指向项目 Python 的路径，不创建独立工具环境，也不在启动时重新同步依赖。
+
+首次设置后按提示重开终端，即可在任意目录运行 `nosis`、`nosis-server` 和 `nosis-bridge`。依赖、前端或原生 helper 修改后，重新运行安装脚本即可完成安装、构建与入口更新；移动源码目录后也需重新安装。使用过 `uv tool install` 的环境应先执行 `uv tool uninstall nosis-agent`。
 
 ## rebuild_directory.py
 

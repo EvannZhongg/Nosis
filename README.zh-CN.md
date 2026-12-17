@@ -38,19 +38,16 @@ GUI ── HTTP / WebSocket ──────┼── Bridge ── agent_runt
 ```bash
 git clone https://github.com/EvannZhongg/Nosis.git
 cd Nosis
-npm ci
-npm run build
-cargo build --release --locked --manifest-path nosis-sandbox/Cargo.toml
 python scripts/install.py --server
 ```
 
-以上命令包含 HTTP / WebSocket 支持。仅使用 TUI 或不带 HTTP 的 IM 时，只安装运行依赖：
+以上命令安装 HTTP / WebSocket 支持。仅使用 TUI 或不带 HTTP 的 IM 时，只安装运行依赖：
 
 ```bash
 python scripts/install.py
 ```
 
-安装脚本按 `uv.lock` 创建项目 `.venv`、安装所选依赖、注册全局 `nosis`、`nosis-server` 和 `nosis-bridge` 命令，并把命令目录加入 PATH；按提示重开终端。拉取后的 Python 源码修改直接生效；依赖变化后重新执行安装脚本，前端或原生 helper 修改后重新构建。脚本行为、移动源码目录以及替换旧 `uv tool install` 的说明见 [`scripts/README.md`](scripts/README.md#installpy)。
+安装脚本先检查所需工具和 Node.js 版本，按 `package-lock.json` 安装前端依赖，构建前端产物与 Rust 沙箱程序，再按 `uv.lock` 创建项目 `.venv` 并安装所选依赖。随后注册全局 `nosis`、`nosis-server` 和 `nosis-bridge` 命令，并把命令目录加入 PATH；按提示重开终端。拉取后的 Python 源码修改直接生效；依赖、前端或原生 helper 变化后重新执行安装脚本。脚本行为、移动源码目录以及替换旧 `uv tool install` 的说明见 [`scripts/README.md`](scripts/README.md#installpy)。
 
 先在当前目录启动一次 TUI：
 
@@ -109,9 +106,6 @@ GUI 默认监听 <http://127.0.0.1:8737>。
 Python 测试使用 Mock Provider，不需要真实 API Key：
 
 ```bash
-npm ci
-npm run build
-cargo build --release --locked --manifest-path nosis-sandbox/Cargo.toml
 python scripts/install.py --server --dev
 uv run --no-sync python -m pytest --durations=20
 ```

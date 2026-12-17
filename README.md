@@ -38,19 +38,10 @@ Requirements: Python >= 3.11, Node.js >= 22, [uv](https://docs.astral.sh/uv/), a
 ```bash
 git clone https://github.com/EvannZhongg/Nosis.git
 cd Nosis
-npm ci
-npm run build
-cargo build --release --locked --manifest-path nosis-sandbox/Cargo.toml
 python scripts/install.py --server
 ```
 
-The commands above install HTTP / WebSocket support. For the TUI or IM without HTTP, install only the runtime dependencies:
-
-```bash
-python scripts/install.py
-```
-
-The installer creates the project `.venv` from `uv.lock`, installs the requested extras, registers global `nosis`, `nosis-server`, and `nosis-bridge` commands, and adds the command directory to PATH. Reopen your terminal if prompted. Python source changes take effect after pulling; rerun the installer when dependencies change, and rebuild the frontend or native helper when their sources change. See [scripts/README.md](scripts/README.md#installpy) for installer behavior, moving checkouts, and replacing an older `uv tool install`.
+The installer checks the required tools and Node.js version, installs frontend dependencies from `package-lock.json`, builds the frontend bundles and Rust sandbox helper, then creates the project `.venv` from `uv.lock` and installs the requested extras. It registers global `nosis`, `nosis-server`, and `nosis-bridge` commands and adds the command directory to PATH. Reopen your terminal if prompted. Python source changes take effect after pulling; rerun the installer when dependencies, frontend sources, or the native helper change. See [scripts/README.md](scripts/README.md#installpy) for installer behavior, moving checkouts, and replacing an older `uv tool install`.
 
 Start the TUI once in the current directory:
 
@@ -110,9 +101,6 @@ The full configuration-directory table, prompt list, and default resources are i
 Python tests use a mock provider and need no real API key:
 
 ```bash
-npm ci
-npm run build
-cargo build --release --locked --manifest-path nosis-sandbox/Cargo.toml
 python scripts/install.py --server --dev
 uv run --no-sync python -m pytest --durations=20
 ```
