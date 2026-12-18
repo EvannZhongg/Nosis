@@ -21,7 +21,9 @@ class UpdatePlanTool(Tool):
                 "the complete plan whenever progress changes, including after "
                 "finishing a step. Keep at most one step in_progress. After "
                 "each step finishes, update the plan before continuing or "
-                "replying, and mark that step completed."
+                "replying, and mark that step completed. Mark a step blocked "
+                "only when it cannot proceed; a plan whose steps are all "
+                "completed or blocked is finished."
             ),
             parameters={
                 "type": "object",

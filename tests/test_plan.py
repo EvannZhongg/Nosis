@@ -265,6 +265,25 @@ class PlanPersistenceTest(unittest.TestCase):
         self.assertEqual(prompt, "System")
         self.assertEqual(session.plan.steps[0].outcome, "Passed.")
 
+    def test_blocked_plan_is_not_injected_into_the_model_request(self) -> None:
+        session = Session("session-1")
+        PlanManager(session).update(
+            "Blocked plan",
+            (
+                PlanStep("inspect", "Inspect", "completed", "Done."),
+                PlanStep("sync", "Sync", "blocked", "Service unavailable."),
+            ),
+        )
+        manager = ContextManager(_Provider(), session, "System", "Consolidate.", _config())
+
+        request = manager.build_request()
+
+        self.assertEqual(request.system_prompt, "System")
+        self.assertFalse(
+            any("<current_plan>" in message.content for message in request.messages)
+        )
+        self.assertEqual(session.plan.steps[1].status, "blocked")
+
 
 if __name__ == "__main__":
     unittest.main()

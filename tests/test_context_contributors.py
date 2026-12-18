@@ -102,6 +102,11 @@ class ContextContributorTest(unittest.TestCase):
         ))
         done = replace(plan, steps=(replace(step, status="completed"),))
         self.assertIsNone(current_plan(replace(context, plan=done)))
+        blocked = replace(plan, steps=(
+            replace(step, status="completed"),
+            replace(step, id="2", status="blocked", outcome="Service unavailable."),
+        ))
+        self.assertIsNone(current_plan(replace(context, plan=blocked)))
         self.assertIsNone(active_jobs(replace(context, jobs=())))
 
     def test_composition_preserves_placement_and_journal_boundary(self):

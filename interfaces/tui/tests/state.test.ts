@@ -97,6 +97,26 @@ describe('plan', () => {
     expect(state.entries).toEqual([]);
   });
 
+  it('hides a plan whose steps are all completed or blocked', () => {
+    const state = reducer(initialState, {
+      type: 'message',
+      message: {
+        ...RUNTIME_READY,
+        plan: {
+          plan_id: 'plan-1',
+          goal: 'Ship plans',
+          revision: 1,
+          steps: [
+            { id: 'done', title: 'Done', status: 'completed' },
+            { id: 'stuck', title: 'Stuck', status: 'blocked' },
+          ],
+        },
+      },
+    });
+
+    expect(state.plan).toBeNull();
+  });
+
   it('shows update_plan as a normal live tool call', () => {
     const state = reducer(ready(), {
       type: 'message',

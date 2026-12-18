@@ -855,7 +855,8 @@ function applyMessage(state: State, message: TerminalEvent): State {
 }
 
 function visiblePlan(plan: PlanSnapshot | null): PlanSnapshot | null {
-  return plan !== null && plan.steps.some((step) => step.status !== 'completed')
+  return plan !== null
+    && plan.steps.some((step) => step.status === 'pending' || step.status === 'in_progress')
     ? plan
     : null;
 }

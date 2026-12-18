@@ -62,7 +62,9 @@ class PlanSnapshot:
 
     @property
     def is_active(self) -> bool:
-        return any(step.status != "completed" for step in self.steps)
+        return any(
+            step.status in {"pending", "in_progress"} for step in self.steps
+        )
 
 
 PlanUpdateCallback = Callable[[PlanSnapshot], None]
