@@ -121,6 +121,16 @@ class SettingsStoreTest(unittest.TestCase):
             self.store.save_agent({"max_same_tool_calls": 0})
         self.assertEqual((self.root / "agent_config.json").read_text(), before)
 
+    def test_search_history_is_exposed_as_a_main_agent_tool_setting(self) -> None:
+        tools = self.store.snapshot()["agent"]["tools"]
+        self.assertFalse(tools["search_history"])
+        for enabled in (True, False):
+            with self.subTest(enabled=enabled):
+                tools["search_history"] = enabled
+                snapshot = self.store.save_agent({"tools": tools})
+                self.assertEqual(snapshot["agent"]["tools"]["search_history"], enabled)
+                self.assertEqual(self.store.snapshot()["agent"]["tools"]["search_history"], enabled)
+
     def test_saves_and_reads_default_permissions(self) -> None:
         for preset in ("workspace_access", "full_access", "ask_for_approval"):
             with self.subTest(preset=preset):

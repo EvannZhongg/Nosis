@@ -76,7 +76,7 @@ Schema 版本为 4。版本不匹配时从 JSON 和 Journal 重建派生数据�
 
 SQLite 事务和文件替换不能跨存储原子提交。若已有记录与文件内容不符，可停止 Nosis 并运行 [`scripts/rebuild_directory.py`](../scripts/README.md#rebuild_directorypy)。重建不改写 JSON 或 Journal，也不补齐旧格式字段。
 
-`search_history` 只向主 Agent 提供。搜索和读取默认使用 `scope="workspace"`，限定当前 Workspace 的主会话。跨 Workspace 需要显式指定 `scope="global"`。这两种范围可用 `include_subagents=True` 包含子会话，搜索时可用 `session_id` 进一步筛选，读取时必须指定 `session_id`。
+`search_history` 只向主 Agent 提供，由 `agent_config.json` 中的 `main_agent.tools.search_history` 控制，默认开启。搜索和读取默认使用 `scope="workspace"`，限定当前 Workspace 的主会话。跨 Workspace 需要显式指定 `scope="global"`。这两种范围可用 `include_subagents=True` 包含子会话，搜索时可用 `session_id` 进一步筛选，读取时必须指定 `session_id`。
 
 `scope="session"` 将搜索和读取固定到当前 Workspace 的当前会话，忽略传入的 `session_id`，也不会扩展到子会话。
 

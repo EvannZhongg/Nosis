@@ -40,6 +40,7 @@ TOOL_NAMES = (
     "write_file",
     "generate_image",
     "search_files",
+    "search_history",
     "list_directory",
     "shell",
     "web_search",
@@ -65,6 +66,7 @@ ROLE_TOOL_NAMES = tuple(
         "subagent",
         "job_control",
         "generate_image",
+        "search_history",
         "computer_screenshot",
         "computer_action",
     }

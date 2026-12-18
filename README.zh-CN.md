@@ -41,12 +41,6 @@ cd Nosis
 python scripts/install.py --server
 ```
 
-以上命令安装 HTTP / WebSocket 支持。仅使用 TUI 或不带 HTTP 的 IM 时，只安装运行依赖：
-
-```bash
-python scripts/install.py
-```
-
 安装脚本先检查所需工具和 Node.js 版本，按 `package-lock.json` 安装前端依赖，构建前端产物与 Rust 沙箱程序，再按 `uv.lock` 创建项目 `.venv` 并安装所选依赖。随后注册全局 `nosis`、`nosis-server` 和 `nosis-bridge` 命令，并把命令目录加入 PATH；按提示重开终端。拉取后的 Python 源码修改直接生效；依赖、前端或原生 helper 变化后重新执行安装脚本。脚本行为、移动源码目录以及替换旧 `uv tool install` 的说明见 [`scripts/README.md`](scripts/README.md#installpy)。
 
 先在当前目录启动一次 TUI：

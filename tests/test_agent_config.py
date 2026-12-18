@@ -445,6 +445,14 @@ class AgentConfigTest(unittest.TestCase):
         self.assertNotIn("computer_screenshot", ROLE_TOOL_NAMES)
         self.assertNotIn("computer_action", ROLE_TOOL_NAMES)
 
+    def test_main_agent_can_configure_search_history(self) -> None:
+        self.assertIn("search_history", TOOL_NAMES)
+        self.assertNotIn("search_history", ROLE_TOOL_NAMES)
+        for settings, enabled in (({}, False), ({"search_history": False}, False), ({"search_history": True}, True)):
+            with self.subTest(settings=settings):
+                config = self.load({"main_agent": {"tools": settings}})
+                self.assertEqual(config.tools.is_enabled("search_history"), enabled)
+
     def test_main_agent_can_configure_computer_tools(self) -> None:
         config = self.load(
             {
@@ -581,6 +589,10 @@ class SubagentRoleConfigTest(unittest.TestCase):
                     }
                 }
             )
+
+    def test_rejects_search_history_for_a_role(self) -> None:
+        with self.assertRaisesRegex(ValueError, "search_history"):
+            self.load({"researcher": {"description": "Reads.", "tools": {"search_history": True}}})
 
 
 if __name__ == "__main__":
