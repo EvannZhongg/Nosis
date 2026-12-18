@@ -28,10 +28,11 @@ dependencies = [
     "pyautogui>=0.9.54",
     "pyobjc-framework-cocoa; sys_platform == 'darwin'",
     "pyperclip>=1.11.0",
+    "pywin32>=306; sys_platform == 'win32'",
 ]
 
 [project.optional-dependencies]
-server = ["fastapi>=0.115", "uvicorn>=0.30", "websockets>=13", "python-multipart>=0.0.9", "pywin32>=306; sys_platform == 'win32'"]
+server = ["fastapi>=0.115", "uvicorn>=0.30", "websockets>=13", "python-multipart>=0.0.9"]
 
 [dependency-groups]
 dev = ["pytest>=8", "pytest-xdist>=3", "pip>=24", "setuptools>=70.1", "wheel>=0.43", "build>=1.2"]

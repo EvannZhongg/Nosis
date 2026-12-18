@@ -22,7 +22,7 @@ GUI ── HTTP / WebSocket ──────┼── Bridge ── agent_runt
 ## 主要能力
 
 - **受控本地执行**：Session 支持 `Ask for approval`、`Workspace Access` 和 `Full Access` 三种权限 preset；Shell 根据 scope 进入 Workspace 沙箱或宿主环境，文件 Tool 始终限制在当前 Workspace。
-- **桌面自动化**：主 Agent 可通过 `computer_screenshot` 与 `computer_action` 观察并操作可见桌面，覆盖截图、点击、拖拽、滚动、按键与文本输入；Windows 还支持按可见窗口限定操作范围。两项 Tool 默认开启且只对主 Agent 可见，调用时按当前权限 preset 确认。
+- **桌面自动化**：主 Agent 可通过 `computer_screenshot` 与 `computer_action` 截图、打开应用或网页、操作鼠标和键盘。动作后可用 `settle_ms` 调整截图前的等待时间，结果包含画面变化比例，鼠标动作的截图会用红色准星标出目标。Windows 支持将截图与输入限定到可见窗口。两项 Tool 默认开启且只对主 Agent 可见，调用时按当前权限 preset 确认。
 - **Web 检索**：`web_fetch` 直接或通过 DeepSeek 读取公开网页；启用 `web_search` 后默认使用 DuckDuckGo 检索，也可切换为 Exa、DeepSeek 或 Keenable。
 - **完整 Agent Loop**：支持流式响应、Tool 批次、上下文压缩、steer、取消、计划和后台 Job。
 - **可恢复 Session**：对话和执行事件写入 append-only JSONL Journal，TUI 与 GUI 可读取同一类 Session。

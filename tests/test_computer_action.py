@@ -38,6 +38,8 @@ class ComputerActionToolTest(unittest.TestCase):
         self.assertEqual(
             set(actions),
             {
+                "open_app",
+                "open_url",
                 "click",
                 "move",
                 "drag",
@@ -52,6 +54,9 @@ class ComputerActionToolTest(unittest.TestCase):
         )
         self.assertIn("to_x", definition.parameters["properties"])
         self.assertIn("seconds", definition.parameters["properties"])
+        self.assertIn("app", definition.parameters["properties"])
+        self.assertIn("url", definition.parameters["properties"])
+        self.assertEqual(definition.parameters["properties"]["settle_ms"]["maximum"], 3000)
 
     def test_action_is_followed_by_a_screenshot_attachment_by_default(self) -> None:
         with tempfile.TemporaryDirectory() as directory:
@@ -64,7 +69,10 @@ class ComputerActionToolTest(unittest.TestCase):
 
             def control(arguments):
                 calls.append(arguments)
-                return DesktopResult(screenshot=shot)
+                return DesktopResult(
+                    screenshot=shot, observation_diff=0.0, screen_diff=0.125,
+                    crosshair=(10, 5), settle_ms=250,
+                )
 
             context = ToolExecutionContext(ToolRuntimeServices(
                 workspace=workspace,
@@ -73,10 +81,14 @@ class ComputerActionToolTest(unittest.TestCase):
                 computer=control,
             ))
             result = ComputerActionTool().execute(
-                {"action": "click", "x": 10, "y": 20}, context
+                {"action": "click", "x": 10, "y": 5}, context
             )
 
-            self.assertEqual(calls, [{"action": "click", "x": 10, "y": 20}])
+            self.assertEqual(calls, [{"action": "click", "x": 10, "y": 5}])
+            self.assertEqual(result.output["observation_diff"], 0.0)
+            self.assertEqual(result.output["screen_diff"], 0.125)
+            self.assertEqual(result.output["crosshair"], {"x": 10, "y": 5})
+            self.assertEqual(result.output["settle_ms"], 250)
             self.assertEqual(result.attachments[0].path, ".nosis/attachments/after.png")
             self.assertIsInstance(result.attachments[0], ImagePart)
 
@@ -94,7 +106,8 @@ class ComputerActionToolTest(unittest.TestCase):
             self.assertEqual("window" in tool.definition(context.facts).parameters["properties"], supports_windows)
             result = tool.execute({"action": "click", "x": 2, "y": 3, "screenshot": False}, context)
             self.assertEqual(result.attachments, ())
-            self.assertIsNone(result.output["screen_changed"])
+            self.assertIsNone(result.output["screen_diff"])
+            self.assertNotIn("crosshair", result.output)
             self.assertEqual("window_at_point" in result.output, supports_windows)
             if supports_windows:
                 self.assertEqual(result.output["window_at_point"]["hwnd"], 1)

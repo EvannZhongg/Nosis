@@ -83,7 +83,7 @@ class McpApprovalPolicy:
 
 
 class ComputerApprovalPolicy:
-    """Ask for approval before sending input-device events."""
+    """Ask for approval before desktop capture, input or application launch."""
 
     def __init__(self, request_permission: Callable[..., bool]) -> None:
         self._request_permission = request_permission

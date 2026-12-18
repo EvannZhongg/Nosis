@@ -22,8 +22,9 @@ def desktop_output(
     output: dict[str, JSONValue] = {}
     if action is not None:
         output["action"] = action
-        output["observation_changed"] = result.observation_changed
-        output["screen_changed"] = result.screen_changed
+        output["observation_diff"] = result.observation_diff
+        output["screen_diff"] = result.screen_diff
+        output["settle_ms"] = result.settle_ms
         if context.services.computer_windows:
             for key in (
                 "window_at_point",
@@ -58,6 +59,9 @@ def desktop_output(
     })
     if action is None:
         output.update(mime_type=info.mime_type, size_bytes=info.size_bytes)
+    if result.crosshair is not None:
+        x, y = result.crosshair
+        output["crosshair"] = {"x": x, "y": y}
     if result.origin is not None:
         left, top = result.origin
         output["origin"] = {"x": left, "y": top}

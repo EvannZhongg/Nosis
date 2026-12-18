@@ -12,12 +12,13 @@ from pathlib import Path
 from typing import Any, Callable
 
 from mss import mss
-from PIL import Image, ImageChops
+from PIL import Image, ImageChops, ImageDraw
 
 from agent_core import JSONValue, Workspace
 from agent_core.media import fit_image_size
 from agent_core.tools.context import DesktopResult, DesktopWindow
 
+from .launch import open_app, open_url
 from .pyautogui_input import PyAutoGUIInput
 from .windows import WindowsDesktop
 
@@ -100,6 +101,7 @@ class _Observation:
 
 _POINTER_ACTIONS = {"click", "move", "drag", "mouse_down", "mouse_up", "scroll"}
 _KEY_ACTIONS = {"type", "key", "hotkey"}
+_LAUNCH_ACTIONS = {"open_app", "open_url"}
 _HOTKEY_ALIASES = {"control": "ctrl", "ctl": "ctrl"}
 _InputBackend = WindowsDesktop | PyAutoGUIInput
 
@@ -165,6 +167,14 @@ class DesktopComputer:
             screenshot = arguments.get("screenshot", True)
             if not isinstance(screenshot, bool):
                 raise ValueError("screenshot must be a boolean")
+            action = arguments.get("action")
+            if not isinstance(action, str):
+                raise ValueError("unsupported computer action")
+            if action in _LAUNCH_ACTIONS and "window" in arguments:
+                raise ValueError(f"{action} is desktop-wide and cannot target a window")
+            settle_ms = arguments.get("settle_ms", 400 if action in _LAUNCH_ACTIONS else 250)
+            if not isinstance(settle_ms, int) or isinstance(settle_ms, bool) or not 0 <= settle_ms <= 3000:
+                raise ValueError("settle_ms must be an integer between 0 and 3000")
             window = self._resolve_window(arguments)
             observation = self._referenced_observation(arguments.get("observation"), window)
             before, _, _, rect = self._capture_image(window)
@@ -177,11 +187,11 @@ class DesktopComputer:
             if observation is not None:
                 assert before_preview is not None
                 result = replace(
-                    result, observation_changed=_visually_changed(observation.preview, before_preview)
+                    result, observation_diff=_visual_diff(observation.preview, before_preview)
                 )
 
-            action = arguments.get("action")
-            if action in _POINTER_ACTIONS or action in _KEY_ACTIONS:
+            pointer = None
+            if action in _POINTER_ACTIONS or action in _KEY_ACTIONS or action in _LAUNCH_ACTIONS:
                 backend.release_pending_input()
                 self._recover_owned_failsafe(backend)
             if action in _POINTER_ACTIONS:
@@ -199,6 +209,15 @@ class DesktopComputer:
                     duration = 0.0
                     result = self._pointer_target(result, rect, point, None, foreground_required)
                 self._perform_pointer_action(backend, action, arguments, point, destination, duration)
+                pointer = destination or point
+            elif action in _LAUNCH_ACTIONS:
+                backend.check_failsafe()
+                if self._windows:
+                    result = replace(result, foreground_before=self._windows.foreground())
+                if action == "open_app":
+                    open_app(arguments.get("app"))
+                else:
+                    open_url(arguments.get("url"))
             elif action in _KEY_ACTIONS:
                 if window is not None:
                     self._require_current_rect(window, rect)
@@ -230,20 +249,37 @@ class DesktopComputer:
             else:
                 raise ValueError("unsupported computer action")
 
-            if self._windows is not None and action != "wait":
-                result = replace(result, foreground_after=self._windows.foreground())
-            if not screenshot:
-                return result
             try:
-                after, _, _, after_rect = self._capture_image(window)
-                self._check_input_geometry()
-                after_preview = _preview(after)
+                if screenshot and action != "wait" and settle_ms:
+                    time.sleep(settle_ms / 1000)
+                    result = replace(result, settle_ms=settle_ms)
+                if self._windows is not None and action != "wait":
+                    result = replace(result, foreground_after=self._windows.foreground())
+                if not screenshot:
+                    return result
                 assert before_preview is not None
-                if rect == after_rect:
-                    result = replace(result, screen_changed=_visually_changed(before_preview, after_preview))
-                return self._save_observation(after, "after-action", after_rect, after_preview, result)
+                return self._capture_after_action(result, rect, before_preview, pointer)
             except (OSError, ValueError, RuntimeError) as error:
-                return replace(result, observation_error=f"Action ran, but the screenshot failed: {error}")
+                return replace(result, observation_error=f"Action ran, but observation failed: {error}")
+
+    def _capture_after_action(
+        self,
+        result: DesktopResult,
+        before_rect: _Screen,
+        before_preview: Image.Image,
+        pointer: tuple[int, int] | None,
+    ) -> DesktopResult:
+        image, _, _, rect = self._capture_image(result.window)
+        self._check_input_geometry()
+        preview = _preview(image)
+        if rect == before_rect:
+            result = replace(result, screen_diff=_visual_diff(before_preview, preview))
+        # The action may have moved the window. Map the desktop target into the new crop.
+        if pointer is not None and rect.contains(*pointer):
+            x, y = pointer[0] - rect.left, pointer[1] - rect.top
+            _draw_crosshair(image, x, y)
+            result = replace(result, crosshair=(x, y))
+        return self._save_observation(image, "after-action", rect, preview, result)
 
     def _perform_pointer_action(
         self,
@@ -631,11 +667,23 @@ def _require_window(expected: DesktopWindow, actual: DesktopWindow | None, locat
 
 def _preview(image: Image.Image) -> Image.Image:
     size = fit_image_size(*image.size, 256)
-    return image if image.size == size else image.resize(size, Image.Resampling.BOX)
+    # Keep the reference independent of annotations, even for a small window crop.
+    return image.resize(size, Image.Resampling.BOX)
 
 
-def _visually_changed(before: Image.Image, after: Image.Image) -> bool:
-    # Count preview pixels whose largest channel difference exceeds 10.
+def _visual_diff(before: Image.Image, after: Image.Image) -> float:
+    # Fraction of preview pixels whose largest channel difference exceeds 10.
     red, green, blue = ImageChops.difference(before, after).split()
     delta = ImageChops.lighter(ImageChops.lighter(red, green), blue)
-    return sum(delta.histogram()[11:]) > delta.width * delta.height * 0.0005
+    return sum(delta.histogram()[11:]) / (delta.width * delta.height)
+
+
+def _draw_crosshair(image: Image.Image, x: int, y: int) -> None:
+    draw = ImageDraw.Draw(image)
+    radius = max(8, min(32, max(image.size) // 96))
+    stroke = max(2, radius // 10)
+    for color, width in (("white", stroke + 2), ("red", stroke)):
+        for sign in (-1, 1):
+            draw.line((x + sign * 3, y, x + sign * radius, y), fill=color, width=width)
+            draw.line((x, y + sign * 3, x, y + sign * radius), fill=color, width=width)
+    draw.point((x, y), fill="red")

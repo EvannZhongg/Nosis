@@ -11,7 +11,7 @@ from agent_core import AgentCancelled, ComputerActionTool, ComputerScreenshotToo
 from agent_core.tools.context import DesktopResult, DesktopWindow, ToolExecutionContext, ToolRuntimeServices
 from agent_runtime.callbacks import RuntimeCallbacks
 from agent_runtime.desktop import DesktopCapability
-from agent_runtime.desktop.computer import DesktopComputer
+from agent_runtime.desktop.computer import DesktopComputer, _visual_diff
 from agent_runtime.desktop.pyautogui_input import PyAutoGUIInput
 from agent_runtime.turn_runner import TurnRunner
 from agent_runtime.desktop.windows import WindowsDesktop
@@ -140,6 +140,7 @@ class DesktopComputerTest(unittest.TestCase):
         platform = patch("agent_runtime.desktop.computer.sys.platform", "win32")
         platform.start()
         self.addCleanup(platform.stop)
+        self.sleep = self.enterContext(patch("agent_runtime.desktop.computer.time.sleep"))
 
     def computer(self) -> DesktopComputer:
         return DesktopComputer(
@@ -147,6 +148,14 @@ class DesktopComputerTest(unittest.TestCase):
             _screenshot_factory=self.screenshots,
             _pyautogui=self.pyautogui,
         )
+
+    def test_diff_counts_changed_pixels_once_and_ignores_small_channel_changes(self) -> None:
+        before = Image.new("RGB", (2, 2), (50, 50, 50))
+        after = before.copy()
+        after.putpixel((0, 0), (40, 60, 40))
+        after.putpixel((0, 1), (39, 50, 50))
+        after.putpixel((1, 0), (100, 100, 100))
+        self.assertEqual(_visual_diff(before, after), 0.5)
 
     def test_normalizes_each_display_into_virtual_desktop_coordinates(self) -> None:
         computer = self.computer()
@@ -161,7 +170,14 @@ class DesktopComputerTest(unittest.TestCase):
     def test_maps_non_negative_screenshot_coordinates_to_negative_os_coordinates(self) -> None:
         computer = self.computer()
 
-        computer.control({"action": "click", "x": 10, "y": 10})
+        result = computer.control({"action": "click", "x": 10, "y": 10})
+
+        self.assertEqual(result.crosshair, (10, 10))
+        self.assertEqual(result.screen_diff, 0.0)
+        with Image.open(result.screenshot) as image:
+            self.assertEqual(image.getpixel((10, 10)), (255, 0, 0))
+            self.assertEqual(image.getpixel((15, 10)), (255, 0, 0))
+            self.assertEqual(image.getpixel((10, 5)), (255, 0, 0))
 
         self.pyautogui.click.assert_called_once_with(
             x=-90,
@@ -182,7 +198,7 @@ class DesktopComputerTest(unittest.TestCase):
     def test_drag_scroll_wait_and_held_mouse_actions_are_complete(self) -> None:
         computer = self.computer()
         with patch("agent_runtime.desktop.computer.time.sleep") as sleep:
-            computer.control(
+            drag = computer.control(
                 {
                     "action": "drag",
                     "x": 10,
@@ -193,8 +209,8 @@ class DesktopComputerTest(unittest.TestCase):
                     "duration": 0.75,
                 }
             )
-            computer.control({"action": "scroll", "x": 150, "y": 50, "amount": -3})
-            computer.control({"action": "wait", "seconds": 1.25})
+            scroll = computer.control({"action": "scroll", "x": 150, "y": 50, "amount": -3, "settle_ms": 100})
+            wait = computer.control({"action": "wait", "seconds": 1.25, "settle_ms": 500})
             computer.control(
                 {"action": "mouse_down", "x": 150, "y": 50, "button": "left"}
             )
@@ -208,7 +224,11 @@ class DesktopComputerTest(unittest.TestCase):
             mouseDownUp=False,
         )
         self.pyautogui.platformModule._scroll.assert_called_once_with(-3, 50, 0)
-        sleep.assert_called_once_with(1.25)
+        self.assertEqual(drag.crosshair, (150, 50))
+        self.assertEqual(scroll.crosshair, (150, 50))
+        self.assertIsNone(wait.crosshair)
+        self.assertEqual(wait.settle_ms, 0)
+        self.assertEqual(sleep.call_args_list, [call(0.25), call(0.1), call(1.25), call(0.25)])
         self.assertEqual(self.pyautogui.mouseDown.call_args_list, [
             call(x=-90, y=-40, button="right", duration=0.0),
             call(x=50, y=0, button="left", duration=0.0),
@@ -345,6 +365,7 @@ class DesktopComputerTest(unittest.TestCase):
         with patch.object(computer, "_save", side_effect=OSError("PNG unavailable")):
             result = computer.control({"action": "mouse_down", "x": 150, "y": 50})
         self.assertIsNone(result.screenshot)
+        self.assertIsNone(result.crosshair)
         self.assertIn("Action ran", result.observation_error)
         computer.release_input()
         self.pyautogui.platformModule._mouseUp.assert_called_once_with(50, 0, "left")
@@ -360,13 +381,14 @@ class DesktopComputerTest(unittest.TestCase):
             })
         capture.assert_called_once()
         self.assertIsNone(result.screenshot)
-        self.assertIsNone(result.screen_changed)
-        self.assertTrue(result.observation_changed)
+        self.assertIsNone(result.screen_diff)
+        self.assertGreater(result.observation_diff, 0.5)
+        self.sleep.assert_not_called()
 
         self.screenshots.tint = 0
         result = computer.control({"action": "key", "key": "enter", "observation": source})
-        self.assertFalse(result.observation_changed)
-        self.assertFalse(result.screen_changed)
+        self.assertEqual(result.observation_diff, 0.0)
+        self.assertEqual(result.screen_diff, 0.0)
 
     def test_pre_observation_and_post_action_changes_are_independent(self) -> None:
         computer = self.computer()
@@ -374,10 +396,57 @@ class DesktopComputerTest(unittest.TestCase):
         source = shot.screenshot.relative_to(self.workspace.path).as_posix()
         self.pyautogui.press.side_effect = lambda _: setattr(self.screenshots, "tint", 90)
         result = computer.control({"action": "key", "key": "enter", "observation": source})
-        self.assertFalse(result.observation_changed)
-        self.assertTrue(result.screen_changed)
+        self.assertEqual(result.observation_diff, 0.0)
+        self.assertGreater(result.screen_diff, 0.5)
+        self.assertLess(result.screen_diff, 1.0)
+        self.assertIsNone(result.crosshair)
         with self.assertRaisesRegex(ValueError, "no longer current"):
             computer.control({"action": "key", "key": "enter", "observation": source})
+
+    def test_launch_settles_before_observing_the_new_foreground_and_screen(self) -> None:
+        computer, native, window, other = self.window_computer()
+        context = ToolExecutionContext(ToolRuntimeServices(
+            workspace=self.workspace, session=Session(), input_modalities=frozenset({"text", "image"}),
+            computer=computer.control, computer_windows=True,
+        ))
+        with patch("os.startfile", create=True) as start:
+            def settled(seconds):
+                start.assert_called_once_with("https://example.com")
+                self.assertEqual(seconds, 0.4)
+                native.foreground.return_value = window
+                self.screenshots.tint = 80
+
+            self.sleep.side_effect = settled
+            result = ComputerActionTool().execute({"action": "open_url", "url": "example.com"}, context)
+            self.assertEqual(result.output["foreground_before"]["hwnd"], other.hwnd)
+            self.assertEqual(result.output["foreground_after"]["hwnd"], window.hwnd)
+            self.assertEqual(result.output["settle_ms"], 400)
+            self.assertGreater(result.output["screen_diff"], 0.5)
+            self.assertNotIn("crosshair", result.output)
+            self.assertEqual(len(result.attachments), 1)
+
+            self.sleep.reset_mock()
+            with patch("agent_runtime.desktop.computer.open_app") as launch:
+                result = ComputerActionTool().execute({
+                    "action": "open_app", "app": "My Editor", "settle_ms": 0,
+                }, context)
+            launch.assert_called_once_with("My Editor")
+            self.sleep.assert_not_called()
+            self.assertEqual(result.output["settle_ms"], 0)
+            self.assertEqual(result.output["screen_diff"], 0.0)
+
+    def test_invalid_settle_and_window_scoped_launch_fail_before_dispatch(self) -> None:
+        computer = self.computer()
+        for bad in (-1, 3001, 0.5, True, "250", None):
+            with self.subTest(bad=bad), self.assertRaisesRegex(ValueError, "settle_ms"):
+                computer.control({"action": "key", "key": "enter", "settle_ms": bad})
+        self.pyautogui.press.assert_not_called()
+        with patch("os.startfile", create=True) as start:
+            for action in ("open_app", "open_url"):
+                with self.assertRaisesRegex(ValueError, "desktop-wide"):
+                    computer.control({"action": action, "window": "Editor"})
+            start.assert_not_called()
+        self.sleep.assert_not_called()
 
     def window_computer(self):
         self.screenshots.scale = 1
@@ -412,6 +481,15 @@ class DesktopComputerTest(unittest.TestCase):
         native.click.assert_called_once_with(-70, -28, "left", 1, 0.0)
         self.assertEqual(result.window_at_point, window)
         self.assertEqual(result.foreground_after, other)
+        self.assertEqual(result.crosshair, (10, 12))
+        self.assertEqual(result.screen_diff, 0.0)
+        with Image.open(result.screenshot) as image:
+            self.assertEqual(image.getpixel((10, 12)), (255, 0, 0))
+        source = result.screenshot.relative_to(self.workspace.path).as_posix()
+        wait = computer.control({"action": "wait", "window": "hwnd:100", "observation": source})
+        self.assertEqual(wait.observation_diff, 0.0)
+        with Image.open(wait.screenshot) as image:
+            self.assertEqual(image.getpixel((10, 12)), (176, 216, 100))
 
     def test_window_parameter_is_rejected_by_runtime_for_both_tools(self) -> None:
         windows_computer, _, _, _ = self.window_computer()
@@ -458,6 +536,17 @@ class DesktopComputerTest(unittest.TestCase):
         native.window_rect.return_value = (-20, 0, 50, 35)
         with self.assertRaisesRegex(ValueError, "single display"):
             computer.capture({"label": "cross-screen", "window": "editor"})
+
+    def test_moving_window_rebases_marker_and_disables_incomparable_diff(self) -> None:
+        computer, native, _, _ = self.window_computer()
+        shot = computer.capture({"window": "editor"})
+        source = shot.screenshot.relative_to(self.workspace.path).as_posix()
+        native.click.side_effect = lambda *_: setattr(native.window_rect, "return_value", (-75, -38, 50, 35))
+        result = computer.control({
+            "action": "click", "window": "editor", "observation": source, "x": 10, "y": 12,
+        })
+        self.assertIsNone(result.screen_diff)
+        self.assertEqual(result.crosshair, (5, 10))
 
     def test_virtual_input_bounds_are_checked_before_injection(self) -> None:
         computer, native, _, _ = self.window_computer()

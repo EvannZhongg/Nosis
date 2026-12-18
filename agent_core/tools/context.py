@@ -58,8 +58,10 @@ class DesktopResult:
     window_at_destination: DesktopWindow | None = None
     foreground_before: DesktopWindow | None = None
     foreground_after: DesktopWindow | None = None
-    observation_changed: bool | None = None
-    screen_changed: bool | None = None
+    observation_diff: float | None = None
+    screen_diff: float | None = None
+    crosshair: tuple[int, int] | None = None
+    settle_ms: int = 0
     observation_error: str | None = None
 
 

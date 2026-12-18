@@ -298,5 +298,5 @@ Scheduler 使用任务的 `schedule_session_id` 提交 Turn，Runtime 使用该 
 | `plugins.py` | Plugin manifest、命令工具、Skill、MCP、Agent 与 Hook component 发现 |
 | `instructions.py` | Workspace Instructions 来源读取与 fingerprint |
 | `attachments.py` | 入站附件解析 |
-| `desktop/` | 桌面截图、输入与 Windows 窗口定位的平台能力 |
+| `desktop/` | 桌面截图、输入、应用与网址启动、动作后画面比较和 Windows 窗口定位 |
 | `callbacks.py` | Runtime 对宿主的回调接口 |
