@@ -1,11 +1,12 @@
 import os
-import re
 import stat
 import time
 from collections.abc import Callable, Generator, Iterator
 from contextlib import AbstractContextManager, closing
 from dataclasses import dataclass
 from pathlib import Path
+
+import regex
 
 from ...cancellation import CancellationSignal
 from ...files import BoundDirectory, bind_directory
@@ -57,13 +58,18 @@ class _SearchState:
     cancellation: CancellationSignal | None
     skipped_files: int = 0
 
-    def check(self) -> None:
+    def check(self) -> float:
         if self.cancellation is not None and self.cancellation.cancelled:
             raise AgentCancelled
-        if time.monotonic() >= self.deadline:
-            raise TimeoutError(
-                f"search_files timed out after {self.timeout_seconds} seconds"
-            )
+        remaining = self.deadline - time.monotonic()
+        if remaining <= 0:
+            raise self.timeout_error()
+        return remaining
+
+    def timeout_error(self) -> TimeoutError:
+        return TimeoutError(
+            f"search_files timed out after {self.timeout_seconds} seconds"
+        )
 
 
 class SearchFilesTool(Tool):
@@ -95,7 +101,7 @@ class SearchFilesTool(Tool):
                     "pattern": {
                         "type": "string",
                         "description": (
-                            "Text or Python regular expression matched against "
+                        "Text or Python-style regular expression matched against "
                             "lines in content mode or relative paths in files "
                             "mode."
                         ),
@@ -196,6 +202,7 @@ class SearchFilesTool(Tool):
             options["pattern"],
             options["case_insensitive"],
             options["fixed_strings"],
+            state,
         )
         workspace_prefix = path_for_comparison(directory_path).relative_to(
             path_for_comparison(workspace.path)
@@ -371,7 +378,8 @@ def _create_matcher(
     pattern: object,
     case_insensitive: object,
     fixed_strings: object,
-) -> Callable[[str], object]:
+    state: _SearchState,
+) -> Callable[[str], bool]:
     assert isinstance(pattern, str)
     assert isinstance(case_insensitive, bool)
     assert isinstance(fixed_strings, bool)
@@ -383,8 +391,17 @@ def _create_matcher(
             return expected in candidate
 
         return matches
-    flags = re.IGNORECASE if case_insensitive else 0
-    return re.compile(pattern, flags).search
+    flags = regex.VERSION0 | (regex.IGNORECASE if case_insensitive else 0)
+    compiled = regex.compile(pattern, flags)
+
+    def matches_regex(value: str) -> bool:
+        remaining = state.check()
+        try:
+            return compiled.search(value, timeout=remaining) is not None
+        except TimeoutError as error:
+            raise state.timeout_error() from error
+
+    return matches_regex
 
 
 def _iter_files(
@@ -441,7 +458,7 @@ def _iter_files(
 def _content_matches(
     path: str,
     lines: list[str],
-    matcher: Callable[[str], object],
+    matcher: Callable[[str], bool],
     context_before: object,
     context_after: object,
     state: _SearchState,

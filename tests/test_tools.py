@@ -2497,6 +2497,58 @@ class ApplyPatchToolTest(unittest.TestCase):
 
 
 class ListDirectoryToolTest(unittest.TestCase):
+    def test_skips_unclassifiable_entry_and_lists_remaining_entries(self) -> None:
+        before = Mock(**{
+            "is_symlink.return_value": False,
+            "is_dir.return_value": False,
+            "is_file.return_value": True,
+        })
+        before.name = "before.txt"
+        broken = Mock(**{"is_symlink.side_effect": PermissionError("access denied")})
+        broken.name = "broken.txt"
+        after = Mock(**{
+            "is_symlink.return_value": False,
+            "is_dir.return_value": False,
+            "is_file.return_value": True,
+        })
+        after.name = "after.txt"
+        tool = _Bound(ListDirectoryTool(), _TMP_WORKSPACE)
+
+        with patch("agent_core.tools.builtin.list_directory.scandir_directory") as scan:
+            scan.return_value.__enter__.return_value = iter((before, broken, after))
+            result = tool.execute({"path": "."})
+
+        self.assertEqual(result["entries"], [
+            {"name": "after.txt", "type": "file"},
+            {"name": "before.txt", "type": "file"},
+        ])
+
+    @unittest.skipUnless(os.name == "nt", "directory junctions are a Windows feature")
+    def test_lists_directory_when_its_reparse_tag_cannot_be_read(self) -> None:
+        directory = Mock(**{
+            "is_symlink.return_value": False,
+            "is_dir.return_value": True,
+            "stat.side_effect": PermissionError("access denied"),
+        })
+        directory.name = "directory"
+        sibling = Mock(**{
+            "is_symlink.return_value": False,
+            "is_dir.return_value": False,
+            "is_file.return_value": True,
+        })
+        sibling.name = "sibling.txt"
+        tool = _Bound(ListDirectoryTool(), _TMP_WORKSPACE)
+
+        with patch("agent_core.tools.builtin.list_directory.scandir_directory") as scan:
+            scan.return_value.__enter__.return_value = iter((directory, sibling))
+            result = tool.execute({"path": ".", "recursive": True})
+
+        scan.assert_called_once()
+        self.assertEqual(result["entries"], [
+            {"name": "directory", "type": "directory"},
+            {"name": "sibling.txt", "type": "file"},
+        ])
+
     def test_rejects_cancelled_call_before_accessing_workspace(self) -> None:
         control = TurnControl()
         control.cancel()
@@ -3070,6 +3122,43 @@ class SearchFilesToolTest(unittest.TestCase):
                 scandir.return_value.__enter__.return_value = slow_entries()
                 with self.assertRaisesRegex(TimeoutError, "after 1 seconds"):
                     tool.execute({"path": ".", "pattern": "x", "timeout_seconds": 1})
+
+    def test_regex_matches_share_the_search_deadline_in_both_modes(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            workspace = Workspace(Path(directory))
+            (workspace.path / "a.txt").write_text("one\ntwo", encoding="utf-8")
+            (workspace.path / "b.txt").touch()
+            tool = _Bound(SearchFilesTool(), workspace)
+
+            for mode in ("content", "files"):
+                with self.subTest(mode=mode):
+                    clock = SimpleNamespace(now=0.0)
+                    timeouts = []
+
+                    def search(_value, *, timeout):
+                        timeouts.append(timeout)
+                        if len(timeouts) == 1:
+                            clock.now = 1.5
+                            return None
+                        raise TimeoutError("regex timed out")
+
+                    with (
+                        patch(
+                            "agent_core.tools.builtin.search_files.regex.compile",
+                            return_value=SimpleNamespace(search=search),
+                        ),
+                        patch(
+                            "agent_core.tools.builtin.search_files.time.monotonic",
+                            side_effect=lambda: clock.now,
+                        ),
+                    ):
+                        with self.assertRaisesRegex(TimeoutError, "timed out after 2 seconds"):
+                            tool.execute({
+                                "path": ".", "pattern": "x", "mode": mode,
+                                "timeout_seconds": 2,
+                            })
+
+                    self.assertEqual(timeouts, [2.0, 0.5])
 
     def test_times_out_while_scanning_lines_without_matches(self) -> None:
         with tempfile.TemporaryDirectory() as directory:

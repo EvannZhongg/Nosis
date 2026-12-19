@@ -135,6 +135,18 @@ class ReadImageToolTest(unittest.TestCase):
         self.assertEqual(len(result.attachments), 1)
         self.assertEqual(result.output["failed"][0]["path"], "missing.png")
 
+    def test_directory_does_not_discard_a_readable_image(self) -> None:
+        self.write_image("good.png")
+        (self.root / "folder").mkdir()
+
+        result = ReadImageTool().execute(
+            {"paths": ["good.png", "folder"]}, self.context()
+        )
+
+        self.assertEqual([part.path for part in result.attachments], ["good.png"])
+        self.assertEqual([image["path"] for image in result.output["images"]], ["good.png"])
+        self.assertEqual([item["path"] for item in result.output["failed"]], ["folder"])
+
     def test_rejects_too_many_images(self) -> None:
         with self.assertRaisesRegex(ValueError, "at most"):
             ReadImageTool().execute(

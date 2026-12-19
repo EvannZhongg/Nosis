@@ -1,6 +1,5 @@
 """Put an image from the workspace into the model's own context."""
 
-from ...media import UnsupportedImageError
 from ..base import JSONValue, Tool, ToolDefinition, ToolOutput
 from ..context import ToolCapabilityFacts, ToolExecutionContext
 from ..paths import resolve_image
@@ -70,7 +69,7 @@ class ReadImageTool(Tool):
         for path in paths:
             try:
                 part, info = resolve_image(path, context)
-            except (UnsupportedImageError, ValueError) as error:
+            except (OSError, ValueError) as error:
                 # One unreadable path must not discard the images that
                 # resolved alongside it; the model is told which failed.
                 failed.append({"path": path, "error": str(error)})
