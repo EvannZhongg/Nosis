@@ -65,7 +65,7 @@ export type State = {
   sessionId: string | null;
   workspace: string;
   model: string;
-  provider: string;
+  model_ref: string;
   permissionPreset: PermissionPreset;
   entries: Entry[];
   /** Latest MCP startup status; cleared once Runtime initialization finishes. */
@@ -118,7 +118,7 @@ export const initialState: State = {
   sessionId: null,
   workspace: initialRuntime.workspace ?? '',
   model: '',
-  provider: initialRuntime.provider ?? '',
+  model_ref: initialRuntime.model_ref ?? '',
   permissionPreset: initialRuntime.permission_preset,
   entries: [],
   mcpStatus: null,
@@ -558,7 +558,7 @@ function applyMessage(state: State, message: TerminalEvent): State {
         sessionId: message.session_id,
         usage: null,
         workspace: message.workspace,
-        provider: message.provider,
+        model_ref: message.model_ref,
         model: message.model,
         permissionPreset: message.permission_preset,
         entries: [
@@ -738,12 +738,12 @@ function applyMessage(state: State, message: TerminalEvent): State {
         ],
       };
 
-    case 'provider_changed':
-      return { ...state, provider: message.provider, model: message.model, usage: null };
+    case 'model_changed':
+      return { ...state, model_ref: message.model_ref, model: message.model, usage: null };
 
     case 'runtime_refreshed':
       return {
-        ...state, status: 'idle', provider: message.provider, model: message.model,
+        ...state, status: 'idle', model_ref: message.model_ref, model: message.model,
         entries: [...state.entries, { kind: 'notice', id: nextId('notice'), level: 'info', text: 'Runtime refreshed.' }],
       };
 
@@ -855,7 +855,8 @@ function applyMessage(state: State, message: TerminalEvent): State {
 }
 
 function visiblePlan(plan: PlanSnapshot | null): PlanSnapshot | null {
-  return plan !== null && plan.steps.some((step) => step.status !== 'completed')
+  return plan !== null
+    && plan.steps.some((step) => step.status === 'pending' || step.status === 'in_progress')
     ? plan
     : null;
 }

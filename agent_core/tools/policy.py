@@ -1,7 +1,7 @@
-import subprocess
 from typing import Callable
 
 from ..approval import approval_description
+from ..execution.process import command_display
 from ..execution.router import WORKSPACE_WRITE_TOOLS
 from .base import ToolCall, ToolPolicy
 from .context import ToolExecutionContext
@@ -17,15 +17,21 @@ class ShellApprovalPolicy:
     def authorize(
         self, call: ToolCall, context: ToolExecutionContext
     ) -> bool:
-        if call.name not in {"shell", "_hook_command"}:
+        route = context.invocation.execution
+        if route is not None and route.command is not None:
+            command = (
+                f"[{route.command.scope.value}] {command_display(route.command.argv)}\n"
+                f"{approval_description(call)}"
+            )
+        elif call.name in {"shell", "_hook_command"}:
+            command = call.arguments.get("command")
+            if not isinstance(command, str) or not command:
+                return False
+            if call.name == "_hook_command":
+                command = "[Hook] " + command_display((command, *call.arguments["args"]))
+        else:
             return False
-
-        command = call.arguments.get("command")
-        if not isinstance(command, str) or not command:
-            return False
-        if call.name == "_hook_command":
-            command = "[Hook] " + subprocess.list2cmdline([command, *call.arguments["args"]])
-        if not context.interactive or not self._request_permission(command, context=context):
+        if not context.invocation.interactive or not self._request_permission(command, context=context):
             raise PermissionError("shell command was not approved")
         return True
 
@@ -37,7 +43,7 @@ class FileWriteApprovalPolicy:
     def authorize(self, call: ToolCall, context: ToolExecutionContext) -> bool:
         if call.name not in WORKSPACE_WRITE_TOOLS:
             return False
-        if not context.interactive or not self._request_permission(
+        if not context.invocation.interactive or not self._request_permission(
             approval_description(call), kind="file", tool_name=call.name, context=context,
         ):
             raise PermissionError("file change was not approved")
@@ -71,13 +77,13 @@ class McpApprovalPolicy:
     ) -> bool:
         if not self._requires_approval(call.name):
             return False
-        if not context.interactive or not self._request_permission(call, context):
+        if not context.invocation.interactive or not self._request_permission(call, context):
             raise PermissionError("MCP tool call was not approved")
         return True
 
 
 class ComputerApprovalPolicy:
-    """Ask for approval before sending input-device events."""
+    """Ask for approval before desktop capture, input or application launch."""
 
     def __init__(self, request_permission: Callable[..., bool]) -> None:
         self._request_permission = request_permission
@@ -85,7 +91,7 @@ class ComputerApprovalPolicy:
     def authorize(self, call: ToolCall, context: ToolExecutionContext) -> bool:
         if call.name not in {"computer_action", "computer_screenshot"}:
             return False
-        if not context.interactive or not self._request_permission(
+        if not context.invocation.interactive or not self._request_permission(
             f"{call.name}({call.arguments})", kind="computer", context=context
         ):
             raise PermissionError("computer action was not approved")

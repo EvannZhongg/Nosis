@@ -1,6 +1,6 @@
-// Public stdio Bridge protocol, major 10. Keep Python senders and the reference in sync.
+// Public stdio Bridge protocol, major 12. Keep Python senders and the reference in sync.
 
-export const PROTOCOL_VERSION = 10;
+export const PROTOCOL_VERSION = 12;
 
 export type JSONValue =
   | string
@@ -189,7 +189,7 @@ export type RuntimeState = {
   type: 'runtime_state';
   phase: RuntimePhase;
   turn_id: string | null;
-  provider: string | null;
+  model_ref: string | null;
   permission_preset: PermissionPreset;
   context_window: ContextWindow | null;
   cache_usage: CacheUsage | null;
@@ -220,7 +220,7 @@ export function initialRuntimeState(): RuntimeState {
     turn_id: null,
     approval: null,
     question: null,
-    provider: null,
+    model_ref: null,
     permission_preset: 'ask_for_approval',
     context_window: null,
     cache_usage: null,
@@ -242,7 +242,7 @@ export type Incoming = (
       protocol_version: typeof PROTOCOL_VERSION;
       session_id: string;
       workspace: string;
-      provider: string;
+      model_ref: string;
       model: string;
       resumed: boolean;
       message_count: number;
@@ -318,9 +318,9 @@ export type Incoming = (
       tool_name?: string | null;
     }
   | { type: 'permission_changed'; preset: PermissionPreset }
-  | { type: 'provider_changed'; provider: string; model: string }
+  | { type: 'model_changed'; model_ref: string; model: string }
   | { type: 'workspace_changed'; workspace: string }
-  | { type: 'runtime_refreshed'; provider: string; model: string }
+  | { type: 'runtime_refreshed'; model_ref: string; model: string }
   | { type: 'runtime_refresh_failed'; error: RuntimeFailure }
   | { type: 'sessions_listed'; sessions: SessionSummary[] }
   | { type: 'workspaces_listed'; workspaces: string[] }
@@ -349,14 +349,14 @@ export type Outgoing =
       type: 'open_session';
       workspace: string;
       session_id: string | null;
-      // Omitted to use the provider selected in the configuration file.
-      provider?: string;
+      // Provider/profile. Omit to resume the saved choice or use the configured default.
+      model_ref?: string;
     }
   | { type: 'user_turn'; turn_id: string; text: string; attachments?: UserAttachment[] }
   | { type: 'user_steer'; turn_id: string; steer_id: string; text: string }
   | { type: 'approval_response'; request_id: string; approved: boolean }
   | { type: 'permission_set'; preset: PermissionPreset }
-  | { type: 'provider_set'; provider: string }
+  | { type: 'model_set'; model_ref: string }
   | { type: 'workspace_set'; workspace: string }
   | { type: 'runtime_refresh' }
   | { type: 'cancel'; turn_id: string }

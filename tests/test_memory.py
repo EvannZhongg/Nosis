@@ -19,6 +19,7 @@ from agent_core import (
     RememberTool,
     Session,
     ToolExecutionContext,
+    ToolRuntimeServices,
     Workspace,
 )
 
@@ -90,11 +91,11 @@ class MemoryTest(unittest.TestCase):
     def test_remember_only_submits_a_candidate(self) -> None:
         provider = ReconcilerProvider([])
         manager = self.manager(provider)
-        context = ToolExecutionContext(
+        context = ToolExecutionContext(ToolRuntimeServices(
             workspace=Workspace(self.workspace),
             session=Session(),
             memory=manager,
-        )
+        ))
 
         result = RememberTool().execute(
             {

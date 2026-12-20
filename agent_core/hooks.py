@@ -9,8 +9,8 @@ from uuid import uuid4
 
 from .cancellation import CancellationIncompleteError
 from .execution.authority import ExecutionScope
-from .tools.base import JSONValue, Tool, ToolCall, ToolDefinition, ToolOutput, ToolPolicy
-from .tools.context import ToolExecutionContext
+from .tools.base import JSONValue, InvocationTool, ToolCall, ToolDefinition, ToolOutput, ToolPolicy
+from .tools.context import ToolCapabilityFacts, ToolExecutionContext, ToolInvocation
 from .turn_control import AgentCancelled
 
 if TYPE_CHECKING:
@@ -70,32 +70,27 @@ class HookCompletedEvent:
     job_id: str | None = None
 
 
-class HookCommandTool(Tool):
+class HookCommandTool(InvocationTool):
     """Internal capability, selected only by HookRunner and never by a model."""
 
     name = "_hook_command"
 
-    def definition(self, context: ToolExecutionContext) -> ToolDefinition:
+    def definition(self, facts: ToolCapabilityFacts) -> ToolDefinition:
         return ToolDefinition(self.name, "Execute a declared command hook", {"type": "object"})
 
     def execute(
-        self, arguments: dict[str, JSONValue], context: ToolExecutionContext,
+        self, arguments: dict[str, JSONValue], invocation: ToolInvocation,
     ) -> JSONValue | ToolOutput:
-        from .tools.builtin.shell import _command_output
+        from .tools.command import execute_json_command
 
-        invocation = context.hook_invocation
-        route = context.execution
-        if invocation is None or route is None or route.executor is None:
+        hook = invocation.hook_invocation
+        if hook is None:
             raise RuntimeError("hook command execution is not bound")
-        definition = invocation.definition
+        definition = hook.definition
         command = (arguments["command"], *arguments["args"])
-        return _command_output(route.executor.execute(
-            command,
-            definition.timeout_seconds,
-            cancellation=context.cancellation,
-            stdin=json.dumps(invocation.payload, ensure_ascii=False).encode("utf-8"),
-            read_only_paths=(definition.root,),
-        ))
+        return execute_json_command(
+            invocation, command, hook.payload, definition.timeout_seconds, definition.root,
+        )
 
 
 class HookRunner:
@@ -142,7 +137,9 @@ class HookRunner:
     ) -> HookResult:
         from .tool_result import ToolResultNormalizer
 
-        if context.cancellation is not None and context.cancellation.cancelled:
+        services = context.services
+        cancellation = context.invocation.cancellation
+        if cancellation is not None and cancellation.cancelled:
             raise AgentCancelled
         invocation_id = str(uuid4())
         tool_call = payload.get("tool_call")
@@ -154,7 +151,7 @@ class HookRunner:
             "source": str(definition.source),
             **({"input": payload["input"]} if "input" in payload else {}),
         }
-        context.session.record_hook("started", common, tool_call_id)
+        services.session.record_hook("started", common, tool_call_id)
         started = monotonic()
         decision = None
         reason = None
@@ -166,13 +163,15 @@ class HookRunner:
                 "schema_version": 1,
                 "event": definition.event,
                 "hook_id": definition.name,
-                "session_id": context.session.session_id,
-                "turn_id": context.session.current_turn_id,
-                "workspace": str(context.workspace.path),
-                "agent": {"role": context.agent_role, "parent_session_id": context.parent_session_id},
+                "session_id": services.session.session_id,
+                "turn_id": services.session.current_turn_id,
+                "workspace": str(services.workspace.path),
+                "agent": {"role": services.agent_role, "parent_session_id": services.parent_session_id},
                 **payload,
             })
-            hook_context = replace(context, hooks=None, hook_invocation=invocation)
+            hook_context = ToolExecutionContext(
+                services, replace(context.invocation, hook_invocation=invocation),
+            )
             tools = self._catalog.select((HookCommandTool.name,), hook_context, policy=policy)
             expand = lambda value: value.replace("${PLUGIN_ROOT}", str(definition.root))
             result = tools.execute(ToolCall(invocation_id, HookCommandTool.name, {
@@ -181,9 +180,9 @@ class HookRunner:
                 "scope": definition.scope.value,
             }))
             diagnostics = ToolResultNormalizer(
-                context.workspace, context.session.session_id,
-                sessions_directory=context.sessions_directory,
-                artifact_directory=context.artifact_directory,
+                services.workspace, services.session.session_id,
+                sessions_directory=services.sessions_directory,
+                artifact_directory=services.artifact_directory,
             ).normalize(result)
             if result.error is not None:
                 raise HookExecutionError(result.error.message)
@@ -207,15 +206,15 @@ class HookRunner:
             raise HookExecutionError(f"Hook '{definition.name}' ({definition.source}): {error}") from error
         finally:
             duration_ms = int((monotonic() - started) * 1000)
-            context.session.record_hook("finished", {
+            services.session.record_hook("finished", {
                 **common, "status": status, "decision": decision, "reason": reason,
                 "feedback": list(feedback), "duration_ms": duration_ms,
                 "diagnostics": diagnostics,
             }, tool_call_id)
-            if context.on_hook_event is not None:
-                context.on_hook_event(HookCompletedEvent(
-                    context.session.session_id, invocation_id, definition.name,
-                    definition.event, status, decision, reason, duration_ms, tool_call_id, context.job_id,
+            if services.on_hook_event is not None:
+                services.on_hook_event(HookCompletedEvent(
+                    services.session.session_id, invocation_id, definition.name,
+                    definition.event, status, decision, reason, duration_ms, tool_call_id, context.invocation.job_id,
                 ), context)
 
 

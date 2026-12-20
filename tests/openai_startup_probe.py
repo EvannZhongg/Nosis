@@ -50,11 +50,14 @@ def client(**kwargs):
 with tempfile.TemporaryDirectory() as directory:
     root = Path(directory)
     open_session_message(root, provider_config={
-        "main_agent": {"provider": "native", "vision_provider": "native"},
-        "fast_model": {"provider": "native"}, "subagent": {"provider": "native"},
-        "providers": {"native": ({"model": "deepseek/deepseek-flash", "key": "test-key"}
+        "main_agent": {"model": "native/default", "vision_model": "native/default"},
+        "fast_model": {"model": "native/default"}, "subagent": {"model": "native/default"},
+        "providers": {"native": ({"models": {"default": {"model": "deepseek/deepseek-flash"}}, "key": "test-key"}
                                  if "--deepseek" in sys.argv else
-                                 {"model": "gpt-6-astra", "key": "test-key", "api": "responses"})},
+                                 {
+                                     "models": {"default": {"model": "gpt-6-astra", "api": "responses"}},
+                                     "key": "test-key",
+                                 })},
     }, agent_config={"max_same_tool_calls": 5, "workspace_instruction_files": [],
                      "scratch_workspace_root": str(root / "scratch"),
                      "output_reserve_tokens": 100, "memory": {"enabled": False},

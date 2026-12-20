@@ -11,10 +11,9 @@ from ...execution.process import (
     CommandOutputSpool,
     TextExcerpt,
 )
-from ...execution.sandbox.base import FilesystemAccess, NetworkAccess
 from ..base import JSONValue, Tool, ToolDefinition, ToolOutput
 from ..budget import escaped_length, output_fits
-from ..context import ToolExecutionContext
+from ..context import ToolCapabilityFacts, ToolExecutionContext
 
 
 # Shell timeout policy is fixed for every runtime: the default is what a call
@@ -52,11 +51,11 @@ POSIX_SHELL_NOTE = (
 class ShellTool(Tool):
     name = "shell"
 
-    def available(self, context: ToolExecutionContext) -> bool:
-        return context.execution_router is not None
+    def available(self, facts: ToolCapabilityFacts) -> bool:
+        return facts.execution
 
-    def definition(self, context: ToolExecutionContext) -> ToolDefinition:
-        supports_background = context.jobs is not None
+    def definition(self, facts: ToolCapabilityFacts) -> ToolDefinition:
+        supports_background = facts.jobs
         maximum_timeout = (
             MAX_BACKGROUND_SHELL_TIMEOUT_SECONDS
             if supports_background
@@ -85,25 +84,21 @@ class ShellTool(Tool):
             f"{DEFAULT_SHELL_TIMEOUT_SECONDS} seconds, with a maximum of "
             f"{MAX_FOREGROUND_SHELL_TIMEOUT_SECONDS}."
         )
-        router = context.execution_router
-        if router is None:
+        if not facts.execution:
             raise RuntimeError("shell execution router is unavailable")
-        workspace_policy = router.workspace_policy
-        authority = router.authority
+        authority = facts.authority
         default_scope = authority.default_scope
         filesystem_description = (
             "Workspace scope primarily grants writes to the workspace and "
             "private temporary directory; host files remain readable. On "
             "Windows, workspace scope is a best-effort write boundary: "
             "locations already writable by Everyone are an exception. "
-            if getattr(workspace_policy, "host_filesystem", None)
-            is FilesystemAccess.WRITE_RESTRICTED
+            if facts.workspace_write_restricted
             else "Workspace scope is confined to the workspace. "
         )
         network_description = (
             "Network access remains available. "
-            if getattr(workspace_policy, "network", None)
-            is NetworkAccess.ALLOW
+            if facts.workspace_network
             else "Network access is disabled. "
         )
         workspace_description = filesystem_description + network_description
@@ -212,15 +207,15 @@ class ShellTool(Tool):
                 "shell accepts only 'command', 'timeout_seconds', "
                 "'background' and 'scope'"
             )
-        route = context.execution
+        route = context.invocation.execution
         if route is None or route.scope is None or route.executor is None:
             raise RuntimeError("shell execution was not resolved")
         executor = route.executor
         if background:
             from ...jobs import JobContext, JobResult
 
-            jobs = context.jobs
-            turn_id = context.session.current_turn_id
+            jobs = context.services.jobs
+            turn_id = context.services.session.current_turn_id
             if jobs is None or turn_id is None:
                 raise ValueError("background shell requires an active JobManager turn")
             def run(job: JobContext) -> JobResult:
@@ -243,11 +238,11 @@ class ShellTool(Tool):
             return handle.to_dict()
         execution = (
             executor.execute(command, timeout_seconds)
-            if context.cancellation is None
+            if context.invocation.cancellation is None
             else executor.execute(
                 command,
                 timeout_seconds,
-                cancellation=context.cancellation,
+                cancellation=context.invocation.cancellation,
             )
         )
         return _command_output(execution)

@@ -14,6 +14,7 @@ from agent_core import (
     ToolCatalog,
     ToolDefinition,
     ToolExecutionContext,
+    ToolRuntimeServices,
     ToolOutput,
     Workspace,
 )
@@ -28,7 +29,7 @@ class CleanupTool(Tool):
     def __init__(self) -> None:
         self.cleaned: set[str] = set()
 
-    def definition(self, context) -> ToolDefinition:
+    def definition(self, facts) -> ToolDefinition:
         return ToolDefinition(
             name=self.name,
             description="Return a result with a cleanup hook.",
@@ -66,7 +67,7 @@ class ToolBatchExecutorTest(unittest.TestCase):
         with tempfile.TemporaryDirectory() as directory:
             session = Session("search-timeout")
             turn_id = session.begin_turn("turn")
-            context = ToolExecutionContext(workspace=Workspace(Path(directory)), session=session)
+            context = ToolExecutionContext(ToolRuntimeServices(workspace=Workspace(Path(directory)), session=session))
             tool = SearchFilesTool()
             tools = ToolCatalog((tool,)).select((tool.name,), context)
             call = ToolCall("search", tool.name, {"path": ".", "pattern": "x"})
@@ -98,7 +99,7 @@ class ToolBatchExecutorTest(unittest.TestCase):
             with self.subTest(concurrent=concurrent):
                 session = Session("mixed-batch")
                 turn_id = session.begin_turn("turn")
-                context = ToolExecutionContext(workspace=Workspace(Path(__file__).parent), session=session)
+                context = ToolExecutionContext(ToolRuntimeServices(Workspace(Path(__file__).parent), session))
                 tool = CleanupTool()
                 tool.concurrent = concurrent
                 tools = ToolCatalog((tool,)).select((tool.name,), context)
@@ -121,10 +122,10 @@ class ToolBatchExecutorTest(unittest.TestCase):
     def setUp(self) -> None:
         self.session = Session("session-1")
         self.turn_id = self.session.begin_turn("turn-1")
-        context = ToolExecutionContext(
+        context = ToolExecutionContext(ToolRuntimeServices(
             workspace=Workspace(Path(__file__).parent),
             session=self.session,
-        )
+        ))
         self.tool = CleanupTool()
         self.tools = ToolCatalog((self.tool,)).select(
             (self.tool.name,), context

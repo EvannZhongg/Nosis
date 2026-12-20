@@ -1,4 +1,5 @@
 import json
+import re
 from abc import ABC, abstractmethod
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -7,7 +8,8 @@ from typing import TYPE_CHECKING, Callable, ClassVar, Protocol, TypeAlias
 from ..content import AttachmentPart
 
 if TYPE_CHECKING:
-    from .context import ToolExecutionContext
+    from ..execution.router import DeclaredCommand
+    from .context import ToolCapabilityFacts, ToolExecutionContext, ToolInvocation
 
 
 JSONValue: TypeAlias = (
@@ -92,6 +94,12 @@ class ToolCall:
             data["id"], data["name"], data["arguments"],
             ToolError(**error) if error is not None else None,
         )
+
+
+def namespaced_tool_name(namespace: str, source: str, name: str) -> str:
+    if not source or not name:
+        raise ValueError("tool source and name must be non-empty")
+    return re.sub(r"[^A-Za-z0-9_-]", "_", f"{namespace}__{source}__{name}")
 
 
 @dataclass(frozen=True)
@@ -183,14 +191,11 @@ class ToolOutput:
     )
 
 
-class Tool(ABC):
+class _ToolSpec(ABC):
     """A stateless capability shared by every Agent of a Runtime.
 
-    One instance serves all Agents and may run on several threads at once,
-    so a Tool must hold no invocation state: everything a call needs comes
-    from ``arguments`` and the :class:`ToolExecutionContext`. Both the
-    schema and the execution therefore take the context, which lets one
-    shared instance describe itself differently per Runtime.
+    Tools may run on several threads at once. Availability and schema
+    depend only on immutable capability facts.
     """
 
     #: Catalog key. Instances may override it when the name is discovered
@@ -200,13 +205,20 @@ class Tool(ABC):
     #: Whether a batch of calls to this tool may run on separate threads.
     concurrent: ClassVar[bool] = False
 
+    #: Fixed process metadata for routing and approval, independent of model input.
+    declared_command: "DeclaredCommand | None" = None
+
     @abstractmethod
-    def definition(self, context: "ToolExecutionContext") -> ToolDefinition:
+    def definition(self, facts: "ToolCapabilityFacts") -> ToolDefinition:
         raise NotImplementedError
 
-    def available(self, context: "ToolExecutionContext") -> bool:
+    def available(self, facts: "ToolCapabilityFacts") -> bool:
         """Whether this Runtime supplies the dependencies the tool needs."""
         return True
+
+
+class Tool(_ToolSpec):
+    """A tool with access to its Agent's services and the current invocation."""
 
     @abstractmethod
     def execute(
@@ -214,6 +226,16 @@ class Tool(ABC):
         arguments: dict[str, JSONValue],
         context: "ToolExecutionContext",
     ) -> "JSONValue | ToolOutput":
+        raise NotImplementedError
+
+
+class InvocationTool(_ToolSpec):
+    """Commands receive only the resolved invocation, without Agent services."""
+
+    @abstractmethod
+    def execute(
+        self, arguments: dict[str, JSONValue], invocation: "ToolInvocation",
+    ) -> JSONValue | ToolOutput:
         raise NotImplementedError
 
 

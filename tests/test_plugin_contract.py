@@ -17,6 +17,36 @@ class PluginContractTest(unittest.TestCase):
     def setUp(self) -> None:
         self.root = Path(self.enterContext(tempfile.TemporaryDirectory()))
 
+    def test_command_tool_contract_matches_portable_validator(self) -> None:
+        manifest = write_manifest(self.root, "review.kit")
+        entry = {
+            "name": "check.diff", "description": "Check a diff",
+            "parameters": {"type": "object"}, "command": "python",
+        }
+        for entries, valid in (
+            ([], True), ([entry], True), (None, False), ({}, False), ([1], False),
+            ([entry, entry], False), ([entry, {**entry, "name": "check_diff"}], False),
+            *[([{**entry, **fields}], accepted) for fields, accepted in (
+                ({"name": " "}, False), ({"description": None}, False),
+                ({"parameters": []}, False), ({"parameters": {}}, False),
+                ({"parameters": {"type": "object", "required": "x"}}, False),
+                ({"command": ""}, False), ({"args": [1]}, False),
+                ({"args": ["", "same", "same"]}, True), ({"scope": "host"}, True),
+                ({"scope": "root"}, False), ({"timeout_seconds": 86400}, True),
+                ({"timeout_seconds": 0}, False), ({"timeout_seconds": True}, False),
+                ({"extra": True}, False),
+            )],
+        ):
+            with self.subTest(entries=entries):
+                manifest.write_text(json.dumps({"name": "review.kit", "tools": entries}), encoding="utf-8")
+                errors, registered = validator.validate_plugin(manifest.parent)
+                manager = PluginManager.discover(self.root)
+                self.assertEqual(not errors, valid, errors)
+                self.assertEqual(not manager.warnings, valid, manager.warnings)
+                if valid and entries:
+                    self.assertEqual(registered, ["plugin__review_kit__check_diff"])
+                    self.assertEqual(manager.load_tools()[0][0].name, registered[0])
+
     def test_hook_contract_matches_portable_validator(self) -> None:
         manifest = write_manifest(self.root, "rules", components={"hooks": ["hooks.json"]})
         entry = {"name": "check", "command": "python", "args": ["", "same", "same"]}
@@ -53,6 +83,8 @@ class PluginContractTest(unittest.TestCase):
             (None, True), ([], True), (["shell", "read_file"], True),
             (["read_file", "mcp__review-kit_analyzer__analyze_code"], True),
             (["mcp__other_server__run"], True),
+            (["plugin__review_kit__check_diff"], True),
+            (["plugin__review.kit__check_diff"], False), (["plugin__review_kit__"], False),
             (["subagent"], False), (["job_control"], False),
             (["read_skill"], False), (["generate_image"], False),
             (["mcp__server__"], False), (["mcp__bad.name__run"], False),

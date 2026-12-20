@@ -1,7 +1,7 @@
 import os
 
 from ..base import JSONValue, Tool, ToolDefinition
-from ..context import ToolExecutionContext
+from ..context import ToolCapabilityFacts, ToolExecutionContext
 from ..paths import bind_readable_file
 from ..text import DEFAULT_READ_LIMIT, read_text_file
 
@@ -9,7 +9,7 @@ from ..text import DEFAULT_READ_LIMIT, read_text_file
 class ReadFileTool(Tool):
     name = "read_file"
 
-    def definition(self, context: ToolExecutionContext) -> ToolDefinition:
+    def definition(self, facts: ToolCapabilityFacts) -> ToolDefinition:
         return ToolDefinition(
             name=self.name,
             description=(

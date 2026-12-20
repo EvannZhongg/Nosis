@@ -273,6 +273,9 @@ class BridgeIntegrationTest(unittest.TestCase):
         self.config = self.home / ".nosis"
         self.plugin = self.config / "plugins" / "repo-review-kit"
         shutil.copytree(ROOT, self.plugin, ignore=shutil.ignore_patterns(".git", ".venv", "__pycache__"))
+        browser = self.config / "plugins" / "playwright"
+        browser.mkdir()
+        self.json_file(browser / "plugin.json", {"name": "playwright", "enabled": False})
         servers = self.plugin / "mcp" / "servers.json"
         document = json.loads(servers.read_text(encoding="utf-8"))
         document["analyzer"]["command"] = sys.executable
@@ -287,9 +290,10 @@ class BridgeIntegrationTest(unittest.TestCase):
         # command token needs read access to the installed Plugin code.
         user = "*" + subprocess.run(
             ["whoami", "/user", "/fo", "csv", "/nh"], capture_output=True, check=True,
+            timeout=30,
         ).stdout.split(b",")[-1].strip(b'"\r\n ').decode("ascii")
-        subprocess.run(["icacls", str(self.plugin), "/grant", f"{user}:(OI)(CI)RX"], capture_output=True, check=True)
-        subprocess.run(["icacls", str(self.workspace), "/grant", f"{user}:(OI)(CI)F"], capture_output=True, check=True)
+        subprocess.run(["icacls", str(self.plugin), "/grant", f"{user}:(OI)(CI)RX"], capture_output=True, check=True, timeout=30)
+        subprocess.run(["icacls", str(self.workspace), "/grant", f"{user}:(OI)(CI)F"], capture_output=True, check=True, timeout=30)
         self.http = ThreadingHTTPServer(("127.0.0.1", 0), LocalProvider)
         self.http.requests = []
         self.http.scripts = {
@@ -302,14 +306,16 @@ class BridgeIntegrationTest(unittest.TestCase):
         thread.start()
         self.addCleanup(self.http.server_close)
         self.addCleanup(self.http.shutdown)
-        providers = {name: {"model": model, "api": "chat_completions", "key": "local-test",
-                            "url": f"http://127.0.0.1:{self.http.server_port}/v1", "max_context_tokens": 128000}
-                     for name, model in (("main", "gpt-4"), ("reviewer", "gpt-3.5-turbo"))}
+        models = {name: {"model": model, "api": "chat_completions", "max_context_tokens": 128000}
+                  for name, model in (("main", "gpt-4"), ("reviewer", "gpt-3.5-turbo"))}
         self.json_file(self.config / "provider_config.json", {
-            "main_agent": {"provider": "main"}, "subagent": {"provider": "reviewer"}, "providers": providers,
+            "main_agent": {"model": "local/main"}, "subagent": {"model": "local/reviewer"},
+            "providers": {"local": {"key": "local-test", "models": models,
+                                    "url": f"http://127.0.0.1:{self.http.server_port}/v1"}},
         })
         self.json_file(self.config / "agent_config.json", {
             "generate_session_title": False,
+            "generate_session_summary": False,
             "max_same_tool_calls": 5, "output_reserve_tokens": 1000, "workspace_instruction_files": [],
             "provider": {"request_timeout_seconds": 15, "max_retries": 0},
             "skills": {"global_paths": [], "workspace_paths": []},

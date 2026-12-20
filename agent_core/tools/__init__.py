@@ -22,6 +22,7 @@ from .builtin import (
     ReadImageTool,
     ReadSkillTool,
     SearchFilesTool,
+    SearchHistoryTool,
     ShellTool,
     SubagentTool,
     JobControlTool,
@@ -33,9 +34,10 @@ from .builtin import (
     ScheduledTaskTool,
     builtin_catalog,
 )
+from .capabilities import ToolCapabilityFacts
 from .catalog import ToolCatalog, ToolSet
 from .config import ROLE_TOOL_NAMES, TOOL_NAMES, ToolConfig, load_tool_config
-from .context import ToolExecutionContext
+from .context import ToolExecutionContext, ToolInvocation, ToolRuntimeServices
 from .paths import resolve_image, resolve_readable_path
 from .policy import (
     CompositeToolPolicy,
@@ -65,6 +67,7 @@ __all__ = [
     "ReadImageTool",
     "ReadSkillTool",
     "SearchFilesTool",
+    "SearchHistoryTool",
     "ShellApprovalPolicy",
     "ShellTool",
     "SubagentTool",
@@ -76,7 +79,10 @@ __all__ = [
     "ToolConfig",
     "ToolDefinition",
     "ToolError",
+    "ToolCapabilityFacts",
     "ToolExecutionContext",
+    "ToolInvocation",
+    "ToolRuntimeServices",
     "ToolOutput",
     "ToolPolicy",
     "ToolResult",

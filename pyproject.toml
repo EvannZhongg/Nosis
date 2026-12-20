@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "nosis-agent"
-version = "0.1.1"
+version = "0.1.2"
 description = "An open-source, lightweight personal agent runtime with a complete toolset and plugin system, shared by its GUI and TUI."
 readme = "README.md"
 requires-python = ">=3.11"
@@ -14,6 +14,9 @@ dependencies = [
     # The MCP streamable HTTP transport configures its headers through an
     # httpx2 client, so both HTTP clients are direct requirements.
     "httpx2>=2.5",
+    "jsonschema>=4.18",
+    "referencing>=0.28.4",
+    "regex>=2026.9.10",
     "litellm>=1.105",
     "openai>=2.0",
     "tiktoken>=0.14.0",
@@ -26,11 +29,12 @@ dependencies = [
     "pyautogui>=0.9.54",
     "pyobjc-framework-cocoa; sys_platform == 'darwin'",
     "pyperclip>=1.11.0",
+    "pywin32>=306; sys_platform == 'win32'",
 ]
 
 [project.optional-dependencies]
 webrouter = ["webrouter>=0.17,<0.19"]
-server = ["fastapi>=0.115", "uvicorn>=0.30", "websockets>=13", "python-multipart>=0.0.9", "pywin32>=306; sys_platform == 'win32'"]
+server = ["fastapi>=0.115", "uvicorn>=0.30", "websockets>=13", "python-multipart>=0.0.9"]
 
 [dependency-groups]
 dev = ["pytest>=8", "pytest-xdist>=3", "pip>=24", "setuptools>=70.1", "wheel>=0.43", "build>=1.2"]
@@ -39,7 +43,7 @@ dev = ["pytest>=8", "pytest-xdist>=3", "pip>=24", "setuptools>=70.1", "wheel>=0.
 pythonpath = ["."]
 testpaths = ["tests"]
 norecursedirs = ["nosis-plugin-testkit"]
-addopts = "-n 4 --dist loadscope"
+addopts = "-n 4 --dist loadgroup --durations=10"
 
 [project.scripts]
 nosis = "interfaces.launch:main"

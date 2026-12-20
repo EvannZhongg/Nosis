@@ -6,14 +6,18 @@ import type {
 } from './protocol.js';
 export * from './protocol.js';
 
-export type ProviderSetting = {
-  id: string;
+export type ModelSetting = {
   model: string;
-  url: string | null;
-  max_context_tokens: number | null;
+  max_context_tokens?: number | null;
   reasoning_effort?: string | null;
   reasoning_parameters?: { readonly [key: string]: JSONValue };
   api?: 'responses' | 'chat_completions' | null;
+};
+
+export type ProviderSetting = {
+  id: string;
+  url: string | null;
+  models: Record<string, ModelSetting>;
   credential: {
     source: 'env' | 'inline' | 'none';
     env_name: string | null;
@@ -38,15 +42,15 @@ export type AgentSettings = {
 export type SettingsSnapshot = {
   revision: string;
   config_directory: string;
-  default_provider: string;
+  default_model: string;
   providers: ProviderSetting[];
   routing: {
     main_agent: string;
     fast_model: string | null;
-    vision_provider: string | null;
+    vision_model: string | null;
     subagent: string | null;
-    subagent_vision_provider: string | null;
-    roles: Record<string, { provider?: string; vision_provider?: string }>;
+    subagent_vision_model: string | null;
+    roles: Record<string, { model?: string; vision_model?: string }>;
   };
   agent: AgentSettings;
   skills: { id: string; name: string; description: string; source: string; path: string; content: string }[];

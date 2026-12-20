@@ -9,7 +9,7 @@ from uuid import uuid4
 from ...content import FilePart, ImagePart
 from ...media import UnsupportedImageError, image_extension, probe_image_stream
 from ..base import JSONValue, Tool, ToolDefinition, ToolOutput
-from ..context import ToolExecutionContext
+from ..context import ToolCapabilityFacts, ToolExecutionContext
 from ..paths import bind_readable_file
 from ...files import bind_file
 
@@ -17,7 +17,7 @@ from ...files import bind_file
 class PresentFileTool(Tool):
     name = "present_file"
 
-    def definition(self, context: ToolExecutionContext) -> ToolDefinition:
+    def definition(self, facts: ToolCapabilityFacts) -> ToolDefinition:
         return ToolDefinition(
             name=self.name,
             description=(
@@ -40,7 +40,7 @@ class PresentFileTool(Tool):
         path = arguments.get("path")
         if not isinstance(path, str) or not path or set(arguments) != {"path"}:
             raise ValueError("present_file requires only a non-empty string 'path'")
-        workspace = context.workspace
+        workspace = context.services.workspace
         with bind_readable_file(path, context) as (bound, _display):
             name = bound.name
             with os.fdopen(bound.open_read(), "rb") as stream:

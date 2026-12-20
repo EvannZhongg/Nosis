@@ -11,7 +11,7 @@ from uuid import uuid4
 
 from agent_core import (
     AgentEvent, AttachmentPart, CompositeToolPolicy, ContextWindowEvent,
-    JobManager, McpApprovalPolicy,
+    Session, McpApprovalPolicy,
     PermissionPreset, SchedulerService, SessionInUseError, ShellApprovalPolicy,
     ComputerApprovalPolicy, Workspace,
     FileWriteApprovalPolicy,
@@ -72,7 +72,8 @@ class RuntimeHost:
         self._work: Queue[Callable[[], None] | None] = Queue()
         self._work_lock = Lock()
         self._scheduled: set[Future[None]] = set()
-        self._result_wakeup: JobManager | None = None
+        # Coalesce queue entries only. The journal owns the pending results.
+        self._queued_result_check: Session | None = None
 
     def serve(self) -> None:
         while (work := self._work.get()) is not None:
@@ -83,22 +84,21 @@ class RuntimeHost:
             if not self.turns.stopped:
                 self._work.put(work)
 
-    def _wake_for_results(self, jobs: JobManager) -> None:
+    def _wake_for_results(self, session: Session) -> None:
         # Always queue, even during a Turn: its final safe point may have passed.
         with self._work_lock:
-            if self.turns.stopped or self._result_wakeup is jobs:
+            if self.turns.stopped or self._queued_result_check is session:
                 return
-            self._result_wakeup = jobs
-            self._work.put(partial(self._run_pending_results, jobs))
+            self._queued_result_check = session
+            self._work.put(partial(self._run_pending_results, session))
 
-    def _run_pending_results(self, jobs: JobManager) -> None:
+    def _run_pending_results(self, session: Session) -> None:
         with self._work_lock:
-            if self._result_wakeup is not jobs:
+            if self._queued_result_check is not session:
                 return
-            self._result_wakeup = None
-            if self.turns.stopped or self.sessions.jobs is not jobs:
+            self._queued_result_check = None
+            if self.turns.stopped or self.sessions.session is not session:
                 return
-            session = self.sessions.session
             pending = session.pending_job_results()
             if not pending:
                 return
@@ -131,9 +131,10 @@ class RuntimeHost:
         if jobs is not None and jobs.busy:
             return True
         with self._work_lock:
+            queued = self._queued_result_check
             return (
                 bool(self._scheduled) or self.turns.busy
-                or self._result_wakeup is not None
+                or (queued is not None and queued is self.sessions.session)
             )
 
     def stop(self) -> None:
@@ -149,7 +150,7 @@ class RuntimeHost:
             self.sessions.jobs.ensure_available()
 
     def open_session(self, workspace: Path, session_id: str | None = None,
-                     provider: str | None = None) -> bool:
+                     model_ref: str | None = None) -> bool:
         self._require_idle()
         # Observe an existing writer before opening or mutating session metadata.
         with self.services.session_lock:
@@ -157,25 +158,28 @@ class RuntimeHost:
             if owner is not None and owner is not self.sessions:
                 raise SessionInUseError(session_id)
             previous = self.sessions.session
-            with self.sessions.open_session(workspace, session_id, provider) as resumed:
+            with self.sessions.open_session(workspace, session_id, model_ref) as resumed:
                 self.planes.unbind_session()
             if previous is not None:
                 self.services.sessions.pop(previous.session_id)
-            self.services.sessions[self.sessions.session.session_id] = self.sessions
+            session = self.sessions.session
+            self.services.sessions[session.session_id] = self.sessions
+        if session.pending_job_results():
+            self._wake_for_results(session)
         return resumed
 
-    def change_provider(self, provider: str) -> tuple[bool, str]:
+    def change_model(self, model_ref: str) -> tuple[bool, str]:
         self._require_idle()
         if self.sessions.session is None:
             raise RuntimeError("session is not initialized")
         _, models = load_model_options(self.config_directory / "provider_config.json")
-        if provider not in models:
-            raise ValueError(f"provider '{provider}' is not configured")
-        changed = provider != self.sessions.provider_name
+        if model_ref not in models:
+            raise ValueError(f"model '{model_ref}' is not configured")
+        changed = model_ref != self.sessions.model_ref
         if changed:
             self.planes.close()
-            self.sessions.change_provider(provider)
-        return changed, models[provider]
+            self.sessions.change_model(model_ref)
+        return changed, models[model_ref]
 
     def change_workspace(self, path: Path) -> bool:
         self._require_idle()
@@ -198,7 +202,7 @@ class RuntimeHost:
             raise
         self.callbacks.on_phase("idle", plane.runtime_warnings)
         plane.runtime_warnings = ()
-        return plane.provider_name, plane.provider.model_name
+        return plane.model_ref, plane.provider.model_name
 
     def set_permission_preset(self, preset: PermissionPreset) -> None:
         if self.sessions.permissions is None:

@@ -41,7 +41,7 @@ describe("process folding", () => {
   it("restores Session totals from a runtime snapshot", () => {
     const applied = applyMessage([], {
       type: "runtime_state", phase: "inactive", turn_id: null,
-      provider: "test", permission_preset: "ask_for_approval", context_window: null,
+      model_ref: "test/main", permission_preset: "ask_for_approval", context_window: null,
       jobs: [], approval: null, question: null, plan: null,
       cache_usage: { input_tokens: 1000, cache_read_tokens: 170 },
     });
@@ -88,7 +88,7 @@ describe("process folding", () => {
       type: "assistant_delta", turn_id: "t3", text: "working", model_call_index: 1,
     }).cacheUsage).toBeUndefined();
     expect(applyMessage([], {
-      type: "provider_changed", provider: "next", model: "next/model",
+      type: "model_changed", model_ref: "next", model: "next/model",
     }).cacheUsage).toBeUndefined();
     expect(applyMessage([], {
       type: "workspace_changed", workspace: "/next",
@@ -361,10 +361,10 @@ describe("applyMessage", () => {
 
   it("reports permission state from session readiness and later changes", () => {
     const ready = applyMessage([], {
-      type: "session_ready", protocol_version: 10,
+      type: "session_ready", protocol_version: 12,
       session_id: "s1",
       workspace: "/tmp/work",
-      provider: "test",
+      model_ref: "test/main",
       model: "test/model",
       resumed: false,
       message_count: 0,
@@ -407,7 +407,7 @@ describe("applyMessage", () => {
       type: "runtime_state", cache_usage: null,
       phase: "running",
       turn_id: "t1",
-      provider: "test",
+      model_ref: "test/main",
       permission_preset: "ask_for_approval",
       approval: null,
       question: null,
@@ -830,10 +830,10 @@ describe("applyMessage", () => {
     for (const message of [
       {
         type: "session_ready" as const,
-        protocol_version: 10 as const,
+        protocol_version: 12 as const,
         session_id: "s1",
         workspace: "/tmp",
-        provider: "test",
+        model_ref: "test/main",
         model: "m",
         resumed: false,
         message_count: 0,

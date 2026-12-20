@@ -41,7 +41,9 @@ interfaces → agent_runtime → agent_core
 | `turn_control.py` | Turn 取消和用户 steering mailbox |
 | `loop_policy.py` | 调用上限、重复调用防护与 Turn 续跑策略 |
 | `errors.py` | Runtime 错误的结构化表示 |
-| `prompting.py` | 主 Agent 与子 Agent system prompt 渲染 |
+| `prompting.py` | 主 Agent 与子 Agent 的系统提示模板替换、位置排序和最终拼接 |
+| `prompt_contributors.py` | 系统提示的只读事实、分段渲染函数及默认组合 |
+| `prompt_sections.py` | 系统提示和运行时上下文共用的分段合并、标签和转义规则 |
 
 ## 基础类型与配置
 
@@ -60,13 +62,55 @@ interfaces → agent_runtime → agent_core
 
 `Session` 是执行状态的事实来源。对话、Tool 执行、Job、计划和恢复所需状态以 append-only Journal Event 表示；`JsonlSessionStore` 负责 JSONL 持久化、元数据、Session 列表、跨 Session 对话全文搜索与恢复。
 
+`session.py` 中的 `TURN_TRANSITIONS` 和 `JOB_TRANSITIONS` 按当前状态和事件类型列出合法目标状态。写入前与回放时使用同一套检查。一个 Session 同时只能有一个运行中的 Turn，已提交的 Job 可以跨 Turn 启动和结束。恢复会把运行中的 Turn 标为 `unknown`，把已提交或运行中的 Job 标为 `interrupted`。终态不可改写。
+
 Session 根目录下，每个 Workspace 使用绝对路径的 URL 编码作为 `workspace_id`，目录为 `<sessions>/<workspace_id>/`。其中的 `workspace.json` 保存 `workspace_id`、绝对路径 `path`、目录名称 `name`（根目录使用路径 anchor，如 `F:\` 或 `/`）、UTC 时间 `created` 和 `updated`。首次创建 Session 时登记 Workspace；Core 的 Session 持久化操作只确保元数据存在，不刷新已有记录。Runtime 在成功打开或重新选择 Session、切换 Workspace，以及 Turn 开始和结束（含失败、取消）时刷新 `updated`，`created` 保持不变。中间消息、Tool、Job、权限与 Provider 记录，以及只读加载、列表和搜索不单独刷新时间。Workspace 元数据使用独立文件锁与原子写入，多个 Session 共用一份记录；嵌套的子 Agent Journal 不另建 Workspace 记录。已有目录缺少元数据或名称为空时，由 `scripts/backfill_metadata.py` 手动补全，Runtime 不自动迁移。
 
-Workspace 分组按 `workspace.json` 的 `updated` 降序排列，时间相同时按路径降序排列；删除 Session 不刷新该时间，也不改变其余 Workspace 的相对顺序。组内 Session 仍按 Journal 修改时间降序排列；没有可展示 Session 的 Workspace 不出现在列表中。
+Runtime 在 `workspace.json` 和 `session.json` 中保存元数据。Core 在相同的文件锁内将字段同步到配置目录下的 `directory.sqlite`，默认路径为 `~/.nosis/directory.sqlite`，与 `sessions/` 同级。`workspaces` 和 `sessions` 保存目录，`documents` 保存可检索的 Journal 文本。子会话通过 `parent_session_id` 关联父会话，随父会话移动和删除。独立使用的无分组 Journal 不创建数据库。
 
-每个 Session 的 `session.json` 在原有标题、活动标记、Provider、权限与分叉字段之外，保存 `session_id`、`workspace_id`、`created` 和 `updated`。主 Session 的使用时间与 Workspace 在相同生命周期节点刷新；旧字段的更新语义不变。分叉 Session 使用新的 ID 与创建时间，不继承源 Session 的创建时间；移动 Workspace 时更新自身与嵌套子 Agent 的 Workspace ID。子 Agent 会话继承父会话的 Workspace ID，在创建与执行结束时记录时间；未绑定 Workspace 的独立库调用记录 `workspace_id: null`。旧记录缺少字段时，使用同一补全脚本迁移，运行时不补字段。
+Schema 版本为 4。版本不匹配时从 JSON 和 Journal 重建派生数据，表结构、版本和记录在同一事务中提交。首次重建会顺序读取所有会话的 Journal。JSONL 仍在每次追加后执行 fsync。
+
+按 ID 定位主 Session、列举会话和搜索正文均查询 SQLite，执行恢复仍读取 JSONL。列表仅显示已有 Journal 且有活动的主会话。Workspace 按 `updated`、路径降序排列，组内按 `journal_mtime_ns`、Session ID 降序排列。首次活动初始化排序时间，此后只在 Turn 开始、结束（含失败、取消、中断）或恢复时刷新。索引正文、更新标题和权限均保留排序时间。删除 Session 不刷新 Workspace 时间，空组不显示。
+
+按 ID 打开会话时，如果目录中缺少对应记录，Core 从磁盘定位该会话，用当前格式的 JSON 补入 Workspace、该 Session 及其子会话。没有对应文件的 ID 不会凭空生成记录。数据库缺失或缺表时，首次访问会从当前元数据重建完整目录。打开或查询时 SQLite 报告文件损坏或格式无效，Core 会在恢复锁内复查，确认损坏后先保存备份再重建。锁冲突和读写权限错误不会触发替换。
+
+SQLite 事务和文件替换不能跨存储原子提交。若已有记录与文件内容不符，可停止 Nosis 并运行 [`scripts/rebuild_directory.py`](../scripts/README.md#rebuild_directorypy)。重建不改写 JSON 或 Journal，也不补齐旧格式字段。
+
+`search_history` 只向主 Agent 提供，由 `agent_config.json` 中的 `main_agent.tools.search_history` 控制，默认开启。搜索和读取默认使用 `scope="workspace"`，限定当前 Workspace 的主会话。跨 Workspace 需要显式指定 `scope="global"`。这两种范围可用 `include_subagents=True` 包含子会话，搜索时可用 `session_id` 进一步筛选，读取时必须指定 `session_id`。
+
+`scope="session"` 将搜索和读取固定到当前 Workspace 的当前会话，忽略传入的 `session_id`，也不会扩展到子会话。
+
+```python
+search_history(action="search", query="索引方案", limit=10)
+search_history(action="read", scope="session", seq=42)
+search_history(action="read", session_id="...", seq=42, context=3, include_tool_calls=True)
+```
+
+搜索按字面匹配，忽略大小写。标题直接取自 `sessions.title`。每次追加只把新增的可检索文本按 `(session_id, seq)` 写入 `documents`，同批元数据和正文共用一次事务。正文包括 `is_user_authored` 的四类输入、`conversation` 来源的助手文本和每次 `context_archived` 的摘要。路由摘要、推理、Provider 数据、工具调用参数与工具结果均不参与搜索。
+
+跨会话搜索按会话轮流返回命中，每个会话最多 3 条，会话内优先返回较新的记录。`has_more` 表示还有未展示的命中，结果中的 `has_more_in_session` 指明该会话是否还有命中。指定 `session_id` 或使用 `scope="session"` 时只受总数 `limit` 限制。
+
+读取时用命中的 `session_id` 和 Journal 序号 `seq` 定位，默认返回该条及前后各三条记录。标题命中没有 `seq`，省略时读取最近三条。显式请求 `include_tool_calls=True` 时才读取该会话的 Journal，将邻近的工具调用加入上下文。GUI 搜索沿用跨 Workspace 的主会话范围，只返回可以跳转到原消息的对话文本。
+
+`read` 对每条正文和每次工具调用的参数分别保留前 4000 个字符。超长正文附带 `text_truncated` 和 `text_original_chars`。超长参数返回字符串预览并附带 `arguments_truncated` 和 `arguments_original_chars`，对象参数按 JSON 序列化后的长度计算，未截断时保留原类型。索引和 Journal 保留全文。
+
+每个 Session 的 `session.json` 在原有标题、活动标记、模型引用 `model_ref`、权限与分叉字段之外，保存 `session_id`、`workspace_id`、`created` 和 `updated`。主 Session 的使用时间与 Workspace 在相同生命周期节点刷新；旧字段的更新语义不变。分叉 Session 使用新的 ID 与创建时间，不继承源 Session 的创建时间；移动 Workspace 时更新自身与嵌套子 Agent 的 Workspace ID。子 Agent 会话继承父会话的 Workspace ID，在创建与执行结束时记录时间；未绑定 Workspace 的独立库调用记录 `workspace_id: null`。旧记录缺少字段时，使用同一补全脚本迁移，运行时不补字段。
 
 Runtime 通过 `JsonlSessionStore.open_journal()` 持有当前 Session 的写入句柄，Session 关闭或切换时释放；子 Agent 在执行期间持有自己的句柄。Windows 句柄仅共享读取，阻止同用户子进程删除、重命名或覆盖打开的 Journal，Runtime 继续通过原句柄追加并 fsync。保护不覆盖已关闭的 Session、其他 Session 文件、POSIX 删除语义或能够终止 Runtime 的进程，不等同于独立权限的审计存储。
+
+`session.json` 和 SQLite 的 `sessions` 表同步记录以下字段。游标按原始 `Session.items` 计数，包含工具调用和工具结果。
+
+| 字段 | 含义 |
+| --- | --- |
+| `item_cursor` | 最近一次 Turn 结束时的 `len(session.items)`，包含失败、取消和中断恢复，初始为 0 |
+| `archived_item_cursor` | 最近一次 `context_archived` 的 `item_cursor`，表示已压缩的前缀 `items[:archived_item_cursor]`，初始为 0 |
+| `compression_count` | 已生效的上下文压缩次数，初始为 0 |
+| `routing_summary` | 主 Session 的路由摘要，合并换行和连续空白后保留前 600 个字符。未生成时为 `null` |
+| `routing_summary_item_cursor` | 摘要输入快照的结束位置，未生成时为 0 |
+
+每次追加 `context_archived` 时立即更新压缩游标和次数，无需等待 Turn 结束。`compression_completed` 记录模型调用尝试，不计入压缩次数。压缩正文和历史边界保存在 Journal 中。恢复执行时按 Journal 回放，GUI 从 Bridge 的 `context_window` 同时取得次数和当前压缩正文。只查询游标和次数时可直接读取元数据。
+
+路由摘要与其游标原子写入。即使生成期间已有新 Turn 完成，摘要游标仍指向原快照边界。分叉时按保留的 Journal 前缀重建 Turn 游标、压缩游标与压缩次数，编辑首条消息会同时清空路由摘要和摘要游标。
 
 `PlanManager` 从最新 `plan_updated` 事件恢复当前计划。计划可跨 Turn 延续，每个步骤记录状态以及不超过 500 字符的结果或阻塞原因。
 
@@ -76,31 +120,53 @@ Runtime 通过 `JsonlSessionStore.open_journal()` 持有当前 Session 的写入
 | --- | --- |
 | `session.py` | Message、Turn、Tool / Job Execution 和 Journal Event |
 | `session_store.py` | append-only JSONL、Session 元数据、列表与全文搜索、恢复 |
+| `directory.py` | SQLite 元数据映射、会话定位与列表查询 |
 | `session_paths.py` | Session 与 Workspace 存储路径规则 |
 | `workspace_metadata.py` | Workspace 元数据、使用时间与并发写入 |
 | `plan.py` | 计划状态、更新与序列化 |
 | `session_title.py` | 首条输入生成初始标题、首个完成单元后异步生成标题 |
+| `session_summary.py` | 生成并校验独立于上下文压缩的路由摘要 |
 | `tool_result.py` | Tool 输出预算、预览和 Artifact 落盘 |
 
 ## 上下文与内容
 
 消息内容统一表示为文本、图片和文件 part。图片可以进入支持视觉的 Provider；普通附件以 Workspace 文件引用进入上下文。
 
-`ContextManager` 按完整语义单元投影 Session 历史，计算窗口占用，并在达到阈值时压缩较早上下文、保留近期单元和用户锚点。压缩使用当前 Agent 的模型，保留主请求的 system、工具定义和原始待归档消息前缀，在尾部追加压缩指令；近期尾部不送入压缩，格式修复指令也追加在尾部。
+主 Agent 和子 Agent 共用 `prompting.py` 的组装逻辑。每次渲染都创建一份不可变的 `SystemPromptFacts`，包含 Workspace、工作区指令、按注册顺序排列的技能标识与描述、按可用工具筛选的 MCP 说明，以及子 Agent 的角色文本。渲染函数通过这份快照获取数据，无法通过参数访问 SkillRegistry、Provider 或 MCP 客户端。
 
-阈值从可用输入预算推导：预算为模型窗口减去 `output_reserve_tokens`，小窗口与超大窗口使用不同的默认比例，配置 `trigger_ratio` 时以配置为准。用户锚点先保留最近两整轮，再按 `user_anchor_token_budget` 向前扩展连续 Turn，判断时计入已选中的全部输入，压缩不会改变保留范围。压缩结果验证后写回 Session，压缩返回的 Tool Call 不执行；超过硬上限时明确失败。默认比例与上限定义在 `context_manager.py`，不在本文档重复列举。
+`prompting.py` 先按原文替换一次 Markdown 模板变量，再依次拼接角色指令、工作区指令、技能目录和 MCP 说明。`PromptContributors` 为每个位置声明一组纯函数。每个函数返回一段文本或 `None`，同一位置按声明顺序合并，空段省略。主 Agent 默认省略角色指令。
+
+系统提示和运行时上下文共用 `prompt_sections.py` 的 `prompt_block` 和 `prompt_entry`，用成对标签分隔注入的文本。标签名由对应的渲染函数指定。提示可以包含任意 Markdown 和代码，不能按整篇 XML 解析。
+
+来源名称等属性值单独转义。正文只在遇到当前条目或外层块的闭合标签时，将起始的 `<` 写成 `&lt;`。引用、运算符、其他标签和已有实体保持原文，无需对正文统一解码。标签仅用于划分内容，权限仍由执行层判定。Journal 原消息、工具结果和 `MEMORY.md` 文件保持原样，预算按渲染后的请求计算。
+
+`ContextContributors` 按位置组合只读函数。每个函数只接收该位置需要的不可变数据，返回一段文本或 `None`。同一位置的文本按声明顺序合并，全部为空时省略该消息。函数无法通过参数访问 Session、原始消息或 JobManager。
+
+`ContextManager` 固定消息顺序，依次放置稳定前缀（长期记忆、归档摘要）、已归档的历史用户锚点、当前 Turn 中已归档的用户原文、未归档的历史单元和动态尾部（当前计划、后台任务）。带时间戳的用户原文前会插入时间提示。计划和任务变化只更新尾部，保留可缓存的请求前缀。
+
+用户原文和历史单元直接复用 Journal 投影中的消息对象。压缩时，`ContextManager` 按完整单元确定 Journal 游标，用最后一条可见原消息定位主请求中的切分点。压缩使用当前 Agent 的模型，保留主请求的 system、工具定义和原始待归档消息前缀，在尾部追加压缩指令。近期单元和动态尾部不送入压缩，格式修复指令也追加在尾部。
+
+阈值从可用输入预算推导：预算为模型窗口减去 `output_reserve_tokens`，小窗口与超大窗口使用不同的默认比例，配置 `trigger_ratio` 时以配置为准。用户锚点先保留最近两整轮，再按 `user_anchor_token_budget` 向前扩展连续 Turn，判断时计入已选中的全部输入，压缩不会改变保留范围。压缩结果验证后写回 Session，压缩返回的 Tool Call 不执行；超过硬上限时明确失败。默认比例与上限定义在 `context_manager.py`。
 
 | 模块 | 职责 |
 | --- | --- |
 | `content.py` | 文本、图片、文件与附件数据类型 |
 | `projection.py` | 从 Session Journal 投影模型上下文单元 |
-| `context_manager.py` | token 预算、上下文压缩和窗口快照 |
+| `context_contributors.py` | 各位置的只读输入、默认来源和文本渲染 |
+| `context_manager.py` | 请求组装、token 预算、上下文压缩和窗口快照 |
 | `media.py` | 图片格式探测、尺寸、编码与 token 估算 |
 | `public_url.py` | Web 资源访问前的公网 URL 校验 |
 
 ## Tool 系统
 
-所有 Tool 使用统一的 `Tool`、`ToolDefinition`、`ToolCall`、`ToolResult` 和 `ToolExecutionContext` 接口。`ToolCatalog` 保存完整能力集合，`ToolSet` 按 Agent 角色选择实际可见 Tool，`ToolPolicy` 在执行前处理授权。参数不是合法的 JSON object 时，`ToolCall` 保留 Provider 的原文并直接得到 `invalid_tool_arguments` 错误结果，模型可据此重新调用，Turn 不中断。
+`ToolCatalog` 保存跨 Agent、跨线程共享的无状态工具。`ToolSet` 绑定一个 Agent 的工具、上下文和授权策略，`Agent` 从中取得同一份 Session 和运行时服务。
+
+- `ToolRuntimeServices` 保存 Agent 身份、Workspace、Session 和服务句柄。主 Agent 和子 Agent 在构造时显式指定 `is_main`。主 Agent 的 `parent_session_id` 必须为空，子 Agent 必须提供父 Session ID。角色名不参与身份判断。
+- `ToolCapabilityFacts.from_services()` 在装配时生成一次不可变的 `base_facts`，包含模型输入能力、可用服务、技能名和角色描述等。沙箱的写入与网络限制由 `ExecutionRouter` 解释。
+- `compose_tool_names(facts, configured, dynamic_tools=...)` 按固定顺序组合候选名称并保留首次出现的位置。`available(facts)` 和 `definition(facts)` 只读取能力事实。每次生成定义时按当前权限和交互模式更新快照，服务句柄与密钥留在执行层。
+- `ToolInvocation` 保存单次调用的取消信号、Turn 和 Job 标识、交互限制、已解析的执行路由及 Hook 数据。`ToolExecutionContext` 组合 `services` 和 `invocation`，通过 `facts` 提供当前能力快照。`for_job()` 复用服务，`for_child()` 为子 Session 重新绑定角色、视觉能力和记忆，只传递明确共享的服务。
+
+`ToolSet.execute` 统一处理 Hook、执行路由、`ToolPolicy` 授权和取消。普通 `Tool` 接收 `ToolExecutionContext`，插件命令和内部 Hook 命令作为 `InvocationTool` 只接收 `ToolInvocation`。参数不是合法的 JSON object 时，`ToolCall` 保留 Provider 的原文并直接得到 `invalid_tool_arguments` 错误结果，模型可据此重新调用，Turn 不中断。
 
 内置 Tool 覆盖：
 
@@ -116,7 +182,9 @@ Runtime 通过 `JsonlSessionStore.open_journal()` 持有当前 Session 的写入
 
 `ask_user`、`update_plan`、`remember`、`job_control` 等 Tool 依赖注入的 Runtime 能力，不把应用决策复制到 Tool 内。图片生成与桌面自动化只面向主 Agent；`job_control` 只能查看和取消父 Session 的 Job，子 Agent 角色不可见；角色可见性由装配阶段选择。
 
-`web_search` 从 `ToolExecutionContext.tool_settings` 获取 Runtime 注入的 provider 与密钥，Core 不读取配置文件或环境变量。Runtime 在 `~/.nosis/tool_config.json` 中选择 `duckduckgo`（`ddgs` 库，无需密钥）、`exa`、`deepseek`、`keenable` 或 `webrouter`，详见 [Runtime 配置](../agent_runtime/README.md#配置与默认资源)。
+桌面 Tool 默认在动作后返回截图，可用 `screenshot: false` 跳过；Windows 支持裁剪可见窗口与窗口相对坐标，窗口动作将最近一次截图路径作为 `observation`，并使用 `hwnd:<十进制>` 指定窗口。
+
+`web_search` 从 `ToolRuntimeServices.tool_settings` 获取 Runtime 注入的 provider 与密钥，Core 不读取配置文件或环境变量。Runtime 在 `~/.nosis/tool_config.json` 中选择 `duckduckgo`（`ddgs` 库，无需密钥）、`exa`、`deepseek`、`keenable` 或 `webrouter`，详见 [Runtime 配置](../agent_runtime/README.md#配置与默认资源)。
 
 `web_fetch` 同样使用该上下文中的设置，可选择 `direct` 或 `deepseek`。`direct` 提取网页文本并逐次检查重定向；DeepSeek [Fetch API](https://api-docs.deepseek.com/zh-cn/api/fetch/) 返回标题与 Markdown 正文，保留 Markdown 格式并按工具预算截断，请求 URL 最长 8192 个字符。该 API 不返回目标网页的 HTTP 状态码或重定向后的地址，因此结果中的 `url` 是请求地址，不生成状态码与最终地址。两条路径都校验公开 URL 并限制响应字节数。DeepSeek 密钥缺失或返回 401 时降级到直接抓取，结果附带结构化的 `fallback` 原因与实际 `provider`；403 是安全策略拒绝，和其他错误一样直接返回，不重试，也不切换 provider。
 
@@ -132,11 +200,14 @@ Runtime 通过 `JsonlSessionStore.open_journal()` 持有当前 Session 的写入
 | --- | --- |
 | `base.py` | Tool 抽象和结构化输入输出 |
 | `catalog.py` | Catalog 与按名称选取的 ToolSet |
+| `command.py` | 固定命令工具的参数校验，以及与 Hook 共享的 JSON 标准输入和执行结果处理 |
 | `config.py` | Tool 开关配置与 Runtime 注入的参数结构 |
-| `context.py` | 每次调用所需的 Workspace、Session、执行器等依赖 |
+| `capabilities.py` | 从 Agent 服务提取工具选择和 Schema 所需的能力事实 |
+| `context.py` | Agent 服务、单次调用状态及子 Agent 和 Job 的上下文派生 |
 | `paths.py` | 读取路径解析与 Workspace 包含校验 |
 | `globs.py` | 文件路径 glob 匹配 |
 | `policy.py` | Shell、文件写入、桌面自动化与 MCP 的授权策略组合 |
+| `selection.py` | 按配置、能力与 Runtime 注入组合每个 Agent 的 Tool 选择顺序 |
 | `../files.py` | Workspace 写入的共享落盘与路径校验（模块位于 `agent_core/` 根，由内置 Tool 复用） |
 | `budget.py` | Tool 结果大小预算 |
 | `builtin/` | 内置 Tool 实现 |
@@ -163,7 +234,7 @@ Shell 通过 `ExecutionRouter` 根据 `ExecutionScope` 和当前 `ExecutionAutho
 
 平台授权行为由 Rust 集成测试启动 helper 并检查真实子进程的文件访问结果；Python 测试覆盖策略装配、结果解析、helper 监督、进程树回收与 Windows 沙箱初始化期间的取消。
 
-helper 协议版本为 2；Python 执行器只接受具备取消监视器的配套 helper，旧版本在发送命令前被拒绝，须一并重新构建或安装。
+helper 协议版本为 2：helper 先输出一行 JSON `protocol_version` 问候，再接收一条以换行结束的 JSON 请求，最后返回一条携带相同版本号的 JSON 结果。Python 在发送命令前校验问候；helper 在解析执行字段或初始化沙箱前校验请求版本。请求之后 stdin 是控制通道：字节 `0` 或 EOF 取消命令，字节 `1` 表示超时并保留已捕获输出，需保持打开直到执行结束。修改契约时同步更新并递增 `agent_core/execution/process.py` 的 `HELPER_PROTOCOL_VERSION`、`nosis-sandbox/src/main.rs` 的 `PROTOCOL_VERSION` 与 `tests/smoke_wheel.py` 中的请求；Python 执行器只接受配套 helper，须一并重新构建或安装。
 
 ## Provider 与模型协议
 
@@ -215,7 +286,7 @@ Responses 工具参数从 `response.completed` 的完整 output 读取，推理�
 
 `ask_user` 接收非空 `questions` 数组，每题具有唯一 `id`、`question`、`options`，独立声明 `multiple` 与 `allow_free_text`。一次调用仍注册一个 Job，立即返回句柄；Bridge 逐题展示，选项和文字可以同时提交。用户取消当前题只记录该题的取消结果，剩余题目继续；`job_control.cancel` 取消整个 Job，撤下所有未处理问题。
 
-`JobContext.publish_result` 按结果 ID 写入 `job_result_available`，在 Job 运行期间提供持久化的增量结果。Agent 在既有安全点逐条投递为 `question_response` 用户输入锚点，并在同一个 `message_appended` 事件中记录交付的结果 ID。重复安全点与 Journal 回放不会再次交付。
+`JobContext.publish_result` 按结果 ID 写入 `job_result_available`，在 Job 运行期间提供持久化的增量结果。Agent 在既有安全点逐条投递为 `question_response` 用户输入锚点，并在同一个 `message_appended` 事件中记录交付的结果 ID。普通终态结果也在写入消息时记录 Job ID。两类结果均以该事件落盘为交付边界，回放可还原尚未交付的结果。交付后即使模型尚未应答，也不会重复写入消息。
 
 全部题目处理后 Job 完成，`job_completed` 只记录完成状态与 `answered`、`cancelled`、`total` 汇总。Turn 结束或取消不撤销后台问题。每题回答或跳过都会在 `job_result_available` 写入成功后通知 Runtime，整组完成不会重复通知。重启前未完成的 Job 恢复为 interrupted，已经持久化的单题结果仍可独立交付。
 

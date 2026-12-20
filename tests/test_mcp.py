@@ -12,7 +12,10 @@ from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import patch
 
-from agent_core import AgentCancelled, ImagePart, Session, ToolCall, ToolExecutionContext, ToolOutput, TurnControl, Workspace
+from agent_core import (
+    AgentCancelled, ImagePart, Session, ToolCall, ToolExecutionContext,
+    ToolRuntimeServices, ToolInvocation, ToolOutput, TurnControl, Workspace,
+)
 from agent_core.mcp.config import (
     load_mcp_config,
     load_mcp_server_map,
@@ -87,7 +90,7 @@ class McpConfigTest(unittest.TestCase):
             merge_mcp_servers((config.servers, config.servers))
 
     def test_loads_stdio_and_expands_environment(self) -> None:
-        os.environ["MCP_TOKEN_TEST"] = "secret"
+        self.enterContext(patch.dict(os.environ, {"MCP_TOKEN_TEST": "secret"}))
         config = load_mcp_config(
             {
                 "enabled": True,
@@ -286,15 +289,14 @@ class McpToolTest(unittest.TestCase):
                 return {"ok": True}
 
         adapted = McpTool("demo", "echo.text", "Echo", {"type": "object"})
-        context = ToolExecutionContext(
+        context = ToolExecutionContext(ToolRuntimeServices(
             workspace=Workspace(Path.cwd()),
             session=Session(),
             mcp=Manager(),
-            cancellation=control,
-        )
+        ), ToolInvocation(cancellation=control))
 
         self.assertEqual(adapted.name, "mcp__demo__echo_text")
-        self.assertEqual(adapted.definition(context).name, "mcp__demo__echo_text")
+        self.assertEqual(adapted.definition(context.facts).name, "mcp__demo__echo_text")
         self.assertEqual(adapted.execute({"text": "hi"}, context), {"ok": True})
         self.assertEqual(calls, [("demo", "echo.text", {"text": "hi"}, control)])
         self.assertEqual(qualified_tool_name("demo", "echo.text"), "mcp__demo__echo_text")
@@ -304,9 +306,9 @@ class McpToolTest(unittest.TestCase):
 
         self.assertFalse(
             adapted.available(
-                ToolExecutionContext(
+                ToolExecutionContext(ToolRuntimeServices(
                     workspace=Workspace(Path.cwd()), session=Session()
-                )
+                )).facts
             )
         )
 
@@ -326,9 +328,9 @@ class McpToolTest(unittest.TestCase):
 
         with tempfile.TemporaryDirectory() as directory:
             workspace = Workspace(Path(directory))
-            context = ToolExecutionContext(
+            context = ToolExecutionContext(ToolRuntimeServices(
                 workspace=workspace, session=Session(), mcp=Manager()
-            )
+            ))
             output = McpTool(
                 "demo", "screenshot", "Capture", {"type": "object"}
             ).execute({}, context)
@@ -347,7 +349,7 @@ class McpToolTest(unittest.TestCase):
         for payload in (b"not an image", png_bytes(2, 3) + b"\0" * MAX_IMAGE_BYTES):
             with self.subTest(size=len(payload)), tempfile.TemporaryDirectory() as directory:
                 workspace = Workspace(Path(directory))
-                context = ToolExecutionContext(
+                context = ToolExecutionContext(ToolRuntimeServices(
                     workspace=workspace, session=Session(),
                     mcp=SimpleNamespace(call_tool=lambda *args, **kwargs: {
                         "content": [{
@@ -355,16 +357,16 @@ class McpToolTest(unittest.TestCase):
                             "data": base64.b64encode(payload).decode(),
                         }],
                     }),
-                )
+                ))
                 with self.assertRaises(UnsupportedImageError):
                     McpTool("demo", "screenshot", "Capture", {"type": "object"}).execute({}, context)
                 self.assertFalse((workspace.path / ".nosis" / "attachments").exists())
 
     def test_approval_policy_only_prompts_required_tools(self) -> None:
         prompts = []
-        context = ToolExecutionContext(
+        context = ToolExecutionContext(ToolRuntimeServices(
             workspace=Workspace(Path.cwd()), session=Session()
-        )
+        ))
         policy = McpApprovalPolicy(
             lambda call, context: prompts.append(call.name) or False,
             lambda name: name == "mcp__demo__echo",
@@ -597,11 +599,11 @@ class McpClientManagerTest(unittest.TestCase):
             ))
             result = tools[0].execute(
                 {"text": "hello"},
-                ToolExecutionContext(
+                ToolExecutionContext(ToolRuntimeServices(
                     workspace=Workspace(Path.cwd()),
                     session=Session(),
                     mcp=manager,
-                ),
+                )),
             )
             self.assertFalse(result["is_error"])
             self.assertEqual(result["structured_content"], {"echo": "hello"})

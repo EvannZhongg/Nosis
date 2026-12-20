@@ -111,6 +111,13 @@ class TurnRunner:
                 on_event=lambda event: self.callbacks.on_event(event, turn_id),
                 input_source=input_source,
             )
+            if plane.summary_task is not None:
+                try:
+                    plane.summary_task.start(
+                        turn_id, plane.agent, control,
+                    )
+                except Exception as error:
+                    warnings.append(f"Session summary generation failed: {error}")
             if memory is not None:
                 try:
                     memory.reconcile_pending()

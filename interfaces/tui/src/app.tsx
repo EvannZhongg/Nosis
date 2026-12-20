@@ -61,6 +61,7 @@ export function App(props: AppProps): React.ReactElement {
   const [permissionChoice, setPermissionChoice] = useState<PermissionPreset | null>(null);
   const [selection, setSelection] = useState<SessionSelection>(() => ({ workspace: props.workspace, sessionId: null, channelId: randomUUID() }));
   const [settingsMode, setSettingsMode] = useState<'model' | 'provider' | null>(null);
+  const [providerIndex, setProviderIndex] = useState<number | null>(null);
   const [modelChoice, setModelChoice] = useState(0);
   const [elapsed, setElapsed] = useState(0);
   const bridgeRef = useRef<BridgeClient<Incoming, Outgoing> | null>(null);
@@ -204,9 +205,10 @@ export function App(props: AppProps): React.ReactElement {
 
   useEffect(() => {
     if (settingsMode !== 'model' || !state.settings) return;
-    const index = state.settings.providers.findIndex((provider) => provider.id === state.provider);
+    const index = state.settings.providers.findIndex((provider) => provider.id === state.model_ref.split('/')[0]);
+    setProviderIndex(null);
     setModelChoice(index >= 0 ? index : 0);
-  }, [settingsMode, state.provider, state.settings]);
+  }, [settingsMode, state.model_ref, state.settings]);
 
   useInput(
     (_input, key) => {
@@ -334,21 +336,33 @@ export function App(props: AppProps): React.ReactElement {
 
   useInput(
     (_input, key) => {
-      if (!settingsMode) return;
+      if (!settingsMode || !state.settings) return;
+      if (settingsMode === 'model' && providerIndex !== null && (key.escape || key.leftArrow)) {
+        setModelChoice(providerIndex);
+        setProviderIndex(null);
+        return;
+      }
       if (key.escape) {
         setSettingsMode(null);
         dispatch({ type: 'settings_closed' });
         return;
       }
-      if (!state.settings) return;
-      if (settingsMode !== 'model' || state.settings.providers.length === 0) return;
+      const providers = state.settings.providers;
+      if (settingsMode !== 'model' || !providers.length) return;
+      const provider = providerIndex === null ? null : providers[providerIndex];
+      const aliases = provider ? Object.keys(provider.models) : [];
+      const count = provider ? aliases.length : providers.length;
       if (key.upArrow || (key.tab && key.shift)) {
-        setModelChoice((index) => (index - 1 + state.settings!.providers.length) % state.settings!.providers.length);
+        setModelChoice((index) => (index - 1 + count) % count);
       } else if (key.downArrow || key.tab) {
-        setModelChoice((index) => (index + 1) % state.settings!.providers.length);
-      } else if (key.return) {
-        const choice = state.settings.providers[modelChoice];
-        if (choice) send({ type: 'provider_set', provider: choice.id });
+        setModelChoice((index) => (index + 1) % count);
+      } else if (!provider && (key.return || key.rightArrow)) {
+        const selected = providers[modelChoice];
+        const index = Object.keys(selected.models).findIndex((alias) => `${selected.id}/${alias}` === state.model_ref);
+        setProviderIndex(modelChoice);
+        setModelChoice(Math.max(0, index));
+      } else if (provider && key.return) {
+        send({ type: 'model_set', model_ref: `${provider.id}/${aliases[modelChoice]}` });
         setSettingsMode(null);
         dispatch({ type: 'settings_closed' });
       }
@@ -479,7 +493,7 @@ export function App(props: AppProps): React.ReactElement {
             <NavigationPicker picker={state.picker} />
           </Box>
         ) : null}
-        {settingsMode === 'model' && state.settings ? <Box flexShrink={0}><ModelPicker settings={state.settings} selectedIndex={modelChoice} /></Box> : null}
+        {settingsMode === 'model' && state.settings ? <Box flexShrink={0}><ModelPicker settings={state.settings} current={state.model_ref} providerIndex={providerIndex} selectedIndex={modelChoice} /></Box> : null}
         {settingsMode === 'provider' && state.settings ? <Box flexShrink={0}><ProviderOverview settings={state.settings} /></Box> : null}
         {settingsMode && !state.settings ? <Box flexShrink={0} marginTop={1}><Text dimColor>Loading configuration…</Text></Box> : null}
       </Box>

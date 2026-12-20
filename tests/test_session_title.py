@@ -15,7 +15,7 @@ from agent_core.session_paths import session_log_path
 from agent_core.session_title import generate_session_title, initial_session_title
 from agent_runtime.plane_manager import ExecutionPlaneManager
 from tests.bridge_fixtures import Bridge
-from tests.agent_fixtures import EchoTool, make_agent
+from tests.agent_fixtures import EchoTool, MockProvider, make_agent
 from tests.bridge_fixtures import emitted, open_session_message
 
 
@@ -88,15 +88,34 @@ class SessionTitleTest(unittest.TestCase):
         self.assertEqual(len(request.messages), 1)
         self.assertEqual(request.messages[0].role, "user")
         self.assertEqual(request.tools, ())
-        self.assertEqual(request.max_generation_tokens, 256)
+        self.assertIsNone(request.max_generation_tokens)
         self.assertLess(len(request.messages[0].content), 8100)
         self.assertNotIn("private", request.messages[0].content)
         self.assertNotIn("{{conversation}}", request.messages[0].content)
         self.assertEqual(calls[0].task, "session_title")
         self.assertEqual(calls[0].status, "completed")
 
+    def test_title_truncates_after_normalization_without_a_generation_limit(self):
+        provider = MockProvider(
+            ["  会话\r\n\t" + "甲" * 78], input_tokens=900, max_context_tokens=1000,
+        )
+        title = generate_session_title(
+            provider, "{{conversation}}", (Message("user", "hello"),), lambda: None, lambda _call: None,
+        )
+        self.assertEqual(title, "会话 " + "甲" * 77)
+        self.assertIsNone(provider.requests[0].max_generation_tokens)
+
+    def test_title_rejects_input_that_fills_the_context_window(self):
+        provider = MockProvider([], input_tokens=1000, max_context_tokens=1000)
+        with self.assertRaisesRegex(ValueError, "context budget"):
+            generate_session_title(
+                provider, "{{conversation}}", (Message("user", "hello"),),
+                lambda: None, lambda _call: None,
+            )
+        self.assertFalse(provider.requests)
+
     def test_invalid_title_is_recorded_without_retry(self):
-        for response in ("", "x" * 81, RuntimeError("model failed")):
+        for response in ("", " \n ", RuntimeError("model failed")):
             with self.subTest(response=response):
                 provider = TitleProvider(response)
                 calls = []
@@ -122,7 +141,7 @@ class SessionTitleTest(unittest.TestCase):
             metadata_path = session_log_path(store.directory, root, "s").parent / "session.json"
             metadata = json.loads(metadata_path.read_text(encoding="utf-8"))
             self.assertEqual(metadata["title_source"], "initial")
-            self.assertEqual(len(metadata["title"]), 80)
+            self.assertEqual(metadata["title"], " ".join(["首条消息"] * 16))
             self.assertTrue(metadata["has_activity"])
             self.assertTrue(store.set_title("s", "手动名称", "manual"))
             self.assertFalse(store.set_title("s", "自动名称", "generated", expected_source="initial"))
@@ -147,8 +166,8 @@ class SessionTitleRuntimeTest(unittest.TestCase):
             "memory": {"enabled": False}, "mcp": {"enabled": False},
             "generate_session_title": enabled,
         }, provider_config={
-            "main_agent": {"provider": "main"}, "fast_model": {"provider": "fast"},
-            "providers": {"main": {"model": "openai/main"}, "fast": {"model": "openai/fast"}},
+            "main_agent": {"model": "main/default"}, "fast_model": {"model": "fast/default"},
+            "providers": {"main": {"models": {"default": {"model": "openai/main"}}}, "fast": {"models": {"default": {"model": "openai/fast"}}}},
         })
         output = io.StringIO()
         with patch("tests.bridge_fixtures.default_config_directory", return_value=root):
@@ -191,7 +210,7 @@ class SessionTitleRuntimeTest(unittest.TestCase):
                 if cancel:
                     plane.title_task._control.cancel()
                 if failure:
-                    with self.assertLogs("agent_runtime.session_title", level="ERROR"):
+                    with self.assertLogs("agent_runtime.session_metadata", level="ERROR"):
                         fast.release.set()
                         plane.title_task._thread.join(3)
                 else:

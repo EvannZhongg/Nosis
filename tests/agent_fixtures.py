@@ -4,7 +4,7 @@ from pathlib import Path
 
 from agent_core import (
     Agent, AgentConfig, LLMProvider, LLMRequest, LLMResponse, ProviderCapabilities,
-    Session, Tool, ToolCatalog, ToolConfig, ToolDefinition, ToolExecutionContext, Workspace,
+    Session, Tool, ToolCatalog, ToolConfig, ToolDefinition, ToolExecutionContext, ToolRuntimeServices, Workspace,
 )
 
 
@@ -22,11 +22,11 @@ TEST_WORKSPACE = Workspace(Path(__file__).parent)
 
 def tool_set(*tools, session=None, workspace=TEST_WORKSPACE, policy=None, **context_fields):
     """Select every given Tool, as a Runtime would from its catalog."""
-    context = ToolExecutionContext(
+    context = ToolExecutionContext(ToolRuntimeServices(
         workspace=workspace,
         session=session if session is not None else Session(),
         **context_fields,
-    )
+    ))
     catalog = ToolCatalog(tools)
     return catalog.select(catalog.names, context, policy=policy)
 
@@ -40,16 +40,14 @@ def make_agent(
     now=None,
     system_prompt="You are helpful.",
 ) -> Agent:
-    context = ToolExecutionContext(workspace=TEST_WORKSPACE, session=session)
+    context = ToolExecutionContext(ToolRuntimeServices(workspace=TEST_WORKSPACE, session=session))
     catalog = ToolCatalog(tools)
     return Agent(
         provider=provider,
-        session=session,
         system_prompt=system_prompt,
         consolidator_prompt=CONSOLIDATOR_PROMPT,
         config=config,
         tools=catalog.select(catalog.names, context),
-        context=context,
         now=now,
     )
 
@@ -111,7 +109,7 @@ class MockProvider(LLMProvider):
 class EchoTool(Tool):
     name = "echo"
 
-    def definition(self, context) -> ToolDefinition:
+    def definition(self, facts) -> ToolDefinition:
         return ToolDefinition(
             name=self.name,
             description="Echo the provided text.",

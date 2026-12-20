@@ -15,14 +15,18 @@ from agent_core import (
     namespace_mcp_servers,
 )
 from agent_core.path_utils import relative_to_root
-from agent_core.tools import ROLE_TOOL_NAMES
+from agent_core.tools import ROLE_TOOL_NAMES, ToolDefinition
+from agent_core.tools.base import namespaced_tool_name
+from agent_core.tools.command import CommandTool
 from agent_core.hooks import HOOK_EVENTS, HookDefinition
 from agent_core.execution.authority import ExecutionScope
-from agent_core.execution.process import MAX_COMMAND_TIMEOUT_SECONDS
+from agent_core.execution.process import DEFAULT_COMMAND_TIMEOUT_SECONDS, MAX_COMMAND_TIMEOUT_SECONDS
+from agent_core.execution.router import DeclaredCommand
 
 
 _PLUGIN_NAME = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]*$")
-_MCP_TOOL_REFERENCE = re.compile(r"^mcp__[A-Za-z0-9_-]+__[A-Za-z0-9_-]+$")
+_DYNAMIC_TOOL_REFERENCE = re.compile(r"(?:mcp|plugin)__[A-Za-z0-9_-]+__[A-Za-z0-9_-]+")
+_COMMAND_FIELDS = {"command", "args", "scope", "timeout_seconds"}
 _COMPONENT_KINDS = ("skills", "mcp", "agents", "hooks")
 _AGENT_FRONTMATTER = re.compile(
     r"\A---[ \t]*\r?\n(?P<metadata>.*?)\r?\n---[ \t]*(?:\r?\n|\Z)",
@@ -51,6 +55,7 @@ class PluginDescriptor:
     description: str | None = None
     capabilities: tuple[str, ...] = ()
     components: PluginComponents = field(default_factory=PluginComponents)
+    tools: tuple[CommandTool, ...] = ()
 
 
 @dataclass(frozen=True)
@@ -87,6 +92,7 @@ class PluginLoader:
                 "enabled",
                 "capabilities",
                 "components",
+                "tools",
             },
             "plugin",
         )
@@ -119,6 +125,7 @@ class PluginLoader:
             description=_optional_string(data, "description", "plugin"),
             capabilities=_string_tuple(data, "capabilities", "plugin"),
             components=components,
+            tools=_load_tools(data.get("tools", []), name, root),
         )
 
 
@@ -204,6 +211,23 @@ class PluginManager:
     def skill_sources(self) -> tuple[PluginSkillSource, ...]:
         return tuple(PluginSkillSource(plugin) for plugin in self.enabled_plugins)
 
+    def load_tools(self) -> tuple[tuple[CommandTool, ...], tuple[str, ...]]:
+        declarations: dict[str, list[tuple[Path, CommandTool]]] = {}
+        for plugin in self.enabled_plugins:
+            for tool in plugin.tools:
+                declarations.setdefault(tool.name, []).append((plugin.root / "plugin.json", tool))
+        tools = []
+        warnings = []
+        for name, entries in sorted(declarations.items()):
+            if len(entries) > 1:
+                warnings.append(
+                    f"Skipping ambiguous plugin tool '{name}' declared in "
+                    + ", ".join(str(path) for path, _ in entries)
+                )
+                continue
+            tools.append(entries[0][1])
+        return tuple(tools), tuple(warnings)
+
     def load_mcp_servers(
         self,
     ) -> tuple[tuple[McpServerConfig, ...], tuple[str, ...]]:
@@ -281,6 +305,47 @@ class PluginManager:
         return tuple(agents.values()), tuple(warnings)
 
 
+def _parse_command(
+    entry: dict, label: str, default_timeout: int,
+) -> tuple[str, tuple[str, ...], ExecutionScope, int]:
+    command = _required_string(entry, "command", label)
+    args = entry.get("args", [])
+    if not isinstance(args, list) or any(not isinstance(arg, str) for arg in args):
+        raise ValueError(f"{label} args must be an array of strings")
+    scope = entry.get("scope", "workspace")
+    if not isinstance(scope, str) or scope not in {"workspace", "host"}:
+        raise ValueError(f"{label} scope must be workspace or host")
+    timeout = entry.get("timeout_seconds", default_timeout)
+    if type(timeout) is not int or not 1 <= timeout <= MAX_COMMAND_TIMEOUT_SECONDS:
+        raise ValueError(f"{label} timeout_seconds must be between 1 and {MAX_COMMAND_TIMEOUT_SECONDS}")
+    return command, tuple(args), ExecutionScope(scope), timeout
+
+
+def _load_tools(entries: object, namespace: str, root: Path) -> tuple[CommandTool, ...]:
+    if not isinstance(entries, list):
+        raise ValueError("plugin field 'tools' must be an array")
+    tools = {}
+    for index, entry in enumerate(entries):
+        label = f"tools[{index}]"
+        if not isinstance(entry, dict):
+            raise ValueError(f"{label} must be an object")
+        _reject_unknown(entry, {"name", "description", "parameters"} | _COMMAND_FIELDS, label)
+        name = namespaced_tool_name("plugin", namespace, _required_string(entry, "name", label))
+        if name in tools:
+            raise ValueError(f"duplicate qualified tool name '{name}'")
+        description = _required_string(entry, "description", label)
+        parameters = entry.get("parameters")
+        if not isinstance(parameters, dict) or parameters.get("type") != "object":
+            raise ValueError(f"{label}.parameters must be an object schema with type 'object'")
+        command, args, scope, timeout = _parse_command(entry, label, DEFAULT_COMMAND_TIMEOUT_SECONDS)
+        argv = tuple(arg.replace("${PLUGIN_ROOT}", str(root)) for arg in (command, *args))
+        tools[name] = CommandTool(
+            ToolDefinition(name, description, parameters), DeclaredCommand(argv, scope),
+            root=root, timeout_seconds=timeout,
+        )
+    return tuple(tools.values())
+
+
 def _load_hooks(path: Path, plugin: PluginDescriptor) -> tuple[HookDefinition, ...]:
     data = json.loads(path.read_text(encoding="utf-8"))
     if not isinstance(data, dict):
@@ -300,28 +365,19 @@ def _load_hooks(path: Path, plugin: PluginDescriptor) -> tuple[HookDefinition, .
         for entry in entries:
             if not isinstance(entry, dict):
                 raise ValueError("hook declaration must be an object")
-            _reject_unknown(entry, {"name", "tools", "command", "args", "scope", "timeout_seconds"}, "hook")
+            _reject_unknown(entry, {"name", "tools"} | _COMMAND_FIELDS, "hook")
             name = _required_string(entry, "name", "hook")
             if not _PLUGIN_NAME.fullmatch(name) or name in names:
                 raise ValueError(f"invalid or duplicate hook name: {name}")
             names.add(name)
-            command = _required_string(entry, "command", "hook")
-            args = entry.get("args", [])
-            if not isinstance(args, list) or any(not isinstance(arg, str) for arg in args):
-                raise ValueError("hook args must be an array of strings")
+            command, args, scope, timeout = _parse_command(entry, "hook", 10)
             tools = _string_tuple(entry, "tools", "hook") if "tools" in entry else None
             if tools is not None and event not in {"PreToolUse", "PostToolUse"}:
                 raise ValueError("tools matching is only supported for tool events")
-            scope = entry.get("scope", "workspace")
-            if not isinstance(scope, str) or scope not in {"workspace", "host"}:
-                raise ValueError("hook scope must be workspace or host")
-            timeout = entry.get("timeout_seconds", 10)
-            if type(timeout) is not int or not 1 <= timeout <= MAX_COMMAND_TIMEOUT_SECONDS:
-                raise ValueError(f"hook timeout_seconds must be between 1 and {MAX_COMMAND_TIMEOUT_SECONDS}")
             hooks.append(HookDefinition(
                 name=f"{plugin.name}:{name}", event=event, command=command,
-                args=tuple(args), tools=tools, root=plugin.root, source=path,
-                scope=ExecutionScope(scope), timeout_seconds=timeout,
+                args=args, tools=tools, root=plugin.root, source=path,
+                scope=scope, timeout_seconds=timeout,
             ))
     return tuple(hooks)
 
@@ -382,12 +438,12 @@ def _agent_tools(
         raise ValueError("agent field 'tools' cannot contain duplicates")
     unknown = {
         name for name in requested
-        if name not in ROLE_TOOL_NAMES and not _MCP_TOOL_REFERENCE.fullmatch(name)
+        if name not in ROLE_TOOL_NAMES and not _DYNAMIC_TOOL_REFERENCE.fullmatch(name)
     }
     if unknown:
         names = ", ".join(sorted(unknown))
         raise ValueError(f"unknown agent tool(s): {names}")
-    # MCP existence is known only after Runtime discovery and allowlist filtering.
+    # Dynamic references are resolved against the fully assembled catalog.
     return (
         *(name for name in ROLE_TOOL_NAMES if name in requested),
         *(name for name in requested if name not in ROLE_TOOL_NAMES),

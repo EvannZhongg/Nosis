@@ -1,8 +1,7 @@
 """Tool for delegating a task to a sub-agent role."""
-from dataclasses import replace
 
 from ..base import JSONValue, Tool, ToolDefinition
-from ..context import ToolExecutionContext
+from ..context import ToolCapabilityFacts, ToolExecutionContext
 
 
 class SubagentTool(Tool):
@@ -17,20 +16,17 @@ class SubagentTool(Tool):
     # delegations runs in parallel.
     concurrent = True
 
-    def available(self, context: ToolExecutionContext) -> bool:
-        return context.subagents is not None and bool(
-            context.subagents.roles
-        )
+    def available(self, facts: ToolCapabilityFacts) -> bool:
+        return bool(facts.roles)
 
-    def definition(self, context: ToolExecutionContext) -> ToolDefinition:
-        roles = list(context.subagents.roles) if context.subagents else []
+    def definition(self, facts: ToolCapabilityFacts) -> ToolDefinition:
         described = "; ".join(
-            f"{role.name}: {role.description}" for role in roles
+            f"{name}: {description}" for name, description in facts.roles
         )
         properties: dict[str, JSONValue] = {
             "role": {
                 "type": "string",
-                "enum": [role.name for role in roles],
+                "enum": [name for name, _ in facts.roles],
                 "description": "Which sub-agent role to run.",
             },
             "task": {
@@ -41,7 +37,7 @@ class SubagentTool(Tool):
                 ),
             },
         }
-        if context.jobs is not None:
+        if facts.jobs:
             properties["background"] = {
                 "type": "boolean",
                 "description": (
@@ -80,28 +76,28 @@ class SubagentTool(Tool):
             raise ValueError("subagent requires 'background' to be a boolean")
         if not set(arguments) <= {"role", "task", "background"}:
             raise ValueError("subagent accepts only 'role', 'task' and 'background'")
-        if context.subagents is None:
+        subagents = context.services.subagents
+        if subagents is None:
             raise ValueError("this runtime has no sub-agent roles")
         from ...subagent import _latest_attachments
 
-        attachments = _latest_attachments(context.session)
+        attachments = _latest_attachments(context.services.session)
         if background:
-            jobs = context.jobs
-            turn_id = context.session.current_turn_id
+            jobs = context.services.jobs
+            turn_id = context.services.session.current_turn_id
             if jobs is None or turn_id is None:
                 raise ValueError("background subagent requires an active JobManager turn")
             handle = jobs.submit(
                 "subagent",
                 turn_id,
-                lambda job: context.subagents.run(
+                lambda job: subagents.run(
                     role.strip(), task.strip(),
-                    replace(context, job_id=job.job_id, origin_turn_id=job.origin_turn_id, cancellation=job.cancellation,
-                            allow_interaction=context.interactive),
-                    job.cancellation, on_progress=job.report_progress, attachments=attachments,
+                    context.for_job(job),
+                    on_progress=job.report_progress, attachments=attachments,
                 ),
                 details={"role": role.strip(), "task": task.strip()},
             )
             return handle.to_dict()
-        return context.subagents.run(
-            role.strip(), task.strip(), context, cancellation=context.cancellation, attachments=attachments,
+        return subagents.run(
+            role.strip(), task.strip(), context, attachments=attachments,
         )

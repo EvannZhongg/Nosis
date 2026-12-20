@@ -21,9 +21,9 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 from agent_core.atomic import atomic_write_text
 from agent_core.scheduler import SchedulerService
-from agent_core.session import message_from_dict
+from agent_core.session import Session, message_from_dict
 from agent_core.session_store import (
-    JsonlSessionStore, SessionInUseError, _open_journal_file, _write_session_metadata,
+    JsonlSessionStore, SessionInUseError, _event_from_dict, _open_journal_file, _write_session_metadata,
 )
 from agent_core.session_title import initial_session_title
 from agent_core.user_questions import validate_questions
@@ -77,16 +77,17 @@ def migrate_journal(
 ) -> bool:
     original = path.read_bytes().decode("utf-8")
     lines = io.StringIO(original)
-    migrated: list[str] = []
+    records: list[dict] = []
     changed = False
     questions_by_call: dict[str, list[dict]] = {}
     questions_by_job: dict[str, list[dict]] = {}
     incremental_jobs: set[str] = set()
-    pending_answers: dict[str, tuple[dict, dict]] = {}
+    answers_by_job: dict[str, dict] = {}
+    completed_questions: set[str] = set()
+    late_updates: dict[str, list[dict]] = {}
 
     for number, line in enumerate(lines, 1):
         if not line.strip():
-            migrated.append(line)
             continue
         try:
             event = json.loads(line)
@@ -99,7 +100,7 @@ def migrate_journal(
 
         payload = event["payload"]
         event_type = event.get("event_type")
-        line_changed = False
+        records.append(event)
         if event_type == "turn_started":
             if "source" not in payload:
                 if is_subagent:
@@ -108,10 +109,10 @@ def migrate_journal(
                     payload["source"] = "scheduled"
                 else:
                     payload["source"] = "user"
-                line_changed = True
+                changed = True
             if "interactive" not in payload:
                 payload["interactive"] = payload["source"] != "scheduled"
-                line_changed = True
+                changed = True
 
         if event_type == "model_completed":
             usage = payload["usage"]
@@ -123,29 +124,44 @@ def migrate_journal(
                 for field in ("cache_read_tokens", "cache_write_tokens"):
                     if field not in usage:
                         usage[field] = None
-                        line_changed = True
+                        changed = True
 
         if event_type == "tool_started" and payload.get("name") == "ask_user":
             arguments = migrate_question_arguments(payload["arguments"])
             if arguments != payload["arguments"]:
                 payload["arguments"] = arguments
-                line_changed = True
+                changed = True
             if isinstance(arguments, dict) and "questions" in arguments:
                 questions_by_call[event["tool_call_id"]] = arguments["questions"]
 
         if event_type == "job_result_available":
-            incremental_jobs.add(payload["job_id"])
+            job_id = payload["job_id"]
+            incremental_jobs.add(job_id)
+            if job_id in completed_questions:
+                # Earlier migrations appended pending answers after job_completed.
+                late_updates.setdefault(job_id, []).append(records.pop())
+                changed = True
 
         if event_type == "message_appended":
-            for job_id in payload.get("job_ids", ()):
-                pending_answers.pop(job_id, None)
+            if completed_questions.intersection(payload.get("job_ids", ())):
+                for job_id in payload["job_ids"][:]:
+                    if job_id in completed_questions:
+                        payload["job_ids"].remove(job_id)
+                        if job_id in answers_by_job:
+                            payload.setdefault("job_result_ids", []).extend(
+                                {"job_id": job_id, "result_id": answer["question_id"]}
+                                for answer in answers_by_job[job_id]["answers"]
+                            )
+                if not payload["job_ids"]:
+                    del payload["job_ids"]
+                changed = True
             message = payload["message"]
             for call in message.get("tool_calls", []):
                 if call["name"] == "ask_user":
                     arguments = migrate_question_arguments(call["arguments"])
                     if arguments != call["arguments"]:
                         call["arguments"] = arguments
-                        line_changed = True
+                        changed = True
                     if (
                         isinstance(call["arguments"], dict)
                         and "questions" in call["arguments"]
@@ -163,23 +179,27 @@ def migrate_journal(
                         if migrated_output != output:
                             result["output"] = migrated_output
                             message["content"] = json.dumps(result, ensure_ascii=False)
-                            line_changed = True
+                            changed = True
 
-        if (
-            event_type == "job_completed"
-            and payload.get("kind") == "ask_user"
-            and "result_content" in payload
-        ):
+        if event_type == "job_completed" and payload.get("kind") == "ask_user":
             job_id = payload["job_id"]
+            if payload.get("status") == "cancelled":
+                event["event_type"] = "job_cancelled"
+                payload.pop("result_content", None)
+                changed = True
+                continue
+            completed_questions.add(job_id)
+            if "result_content" not in payload:
+                continue
             result = json.loads(payload.pop("result_content"))
-            line_changed = True
+            changed = True
             if job_id not in incremental_jobs:
                 output = result["output"] if result.get("ok") is True else result
                 batch = migrate_question_result(output, questions_by_job.get(job_id))
                 answers = batch.get("answers")
                 # A cancelled or failed call keeps its error result and no answers.
                 if answers is not None:
-                    pending_answers[job_id] = event, batch
+                    answers_by_job[job_id] = batch
                     cancelled = sum(
                         bool(answer.get("cancelled")) for answer in answers
                     )
@@ -189,54 +209,49 @@ def migrate_journal(
                         "total": len(answers),
                     }
 
-        if line_changed:
-            ending = (
-                "\r\n" if line.endswith("\r\n") else "\n" if line.endswith("\n") else ""
-            )
-            migrated.append(json.dumps(event, ensure_ascii=False) + ending)
-            changed = True
-        else:
-            migrated.append(line)
+    # Expanded outcomes belong to the running Job. Keep existing event IDs
+    # (including edit anchors), resequencing only when rewriting the journal.
+    migrated: list[dict] = []
+    for event in records:
+        payload = event["payload"]
+        if event["event_type"] == "job_completed":
+            job_id = payload["job_id"]
+            migrated.extend(late_updates.get(job_id, ()))
+            if job_id in answers_by_job and job_id not in incremental_jobs:
+                batch = answers_by_job[job_id]
+                questions = {q["id"]: q for q in batch["questions"]}
+                for answer in batch["answers"]:
+                    result_id = answer["question_id"]
+                    migrated.append({
+                        **event,
+                        "event_id": str(uuid4()),
+                        "event_type": "job_result_available",
+                        "payload": {
+                            "job_id": job_id,
+                            "result_id": result_id,
+                            "output": {"questions": [questions[result_id]], "answers": [answer]},
+                        },
+                    })
+        migrated.append(event)
 
+    session = Session(path.stem)
+    for seq, record in enumerate(migrated, 1):
+        record["seq"] = seq
+        session.apply_event(_event_from_dict(record))
     if not changed:
         return False
-
-    # Append only undelivered outcomes, keeping existing event sequence numbers.
-    if pending_answers:
-        seq = event["seq"]
-        if not migrated[-1].endswith("\n"):
-            migrated.append("\n")
-        for job_id, (terminal, batch) in pending_answers.items():
-            questions = {question["id"]: question for question in batch["questions"]}
-            for answer in batch["answers"]:
-                seq += 1
-                result_id = answer["question_id"]
-                update = {
-                    **terminal,
-                    "seq": seq,
-                    "event_id": str(uuid4()),
-                    "event_type": "job_result_available",
-                    "payload": {
-                        "job_id": job_id,
-                        "result_id": result_id,
-                        "output": {"questions": [questions[result_id]], "answers": [answer]},
-                    },
-                }
-                migrated.append(json.dumps(update, ensure_ascii=False) + "\n")
 
     backup = path.with_name(path.name + ".bak")
     # Reruns overwrite the backup: a journal migrated by an older revision of
     # this script can still need changes, and the file on disk is the only
     # remaining pre-migration copy at that point.
     atomic_write_text(backup, original)
-    atomic_write_text(path, "".join(migrated), mode=path.stat().st_mode)
+    body = "".join(json.dumps(record, ensure_ascii=False) + "\n" for record in migrated)
+    atomic_write_text(path, body, mode=path.stat().st_mode)
     return True
 
 
-def migrate_metadata(path: Path) -> bool:
-    metadata_path = path.parent / "session.json"
-    original = metadata_path.read_bytes() if metadata_path.exists() else None
-    metadata = json.loads(original) if original is not None else {}
+def listing_metadata(path: Path, metadata: dict[str, object]) -> dict[str, object]:
     with path.open(encoding="utf-8") as file:
         records = [json.loads(line) for line in file if line.strip()]
     updated = dict(metadata)
@@ -261,6 +276,14 @@ def migrate_metadata(path: Path) -> bool:
         record["event_type"] not in {"permission_preset_changed", "plan_updated"}
         for record in records
     )
+    return updated
+
+
+def migrate_metadata(path: Path) -> bool:
+    metadata_path = path.parent / "session.json"
+    original = metadata_path.read_bytes() if metadata_path.exists() else None
+    metadata = json.loads(original) if original is not None else {}
+    updated = listing_metadata(path, metadata)
     if updated == metadata:
         return False
     if original is not None:

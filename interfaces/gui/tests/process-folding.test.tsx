@@ -7,14 +7,14 @@ import { Transcript } from "../src/chat/Transcript";
 import { applyMessage, toMessages, type TranscriptItem } from "../src/transcript";
 import type { Incoming } from "@nosis/protocol/internal";
 
-function TestTranscript({ items, running, navigation }: { items: TranscriptItem[]; running: boolean; navigation?: { requestId: string; messageId?: string } }) {
+function TestTranscript({ items, running, navigation, active = true }: { items: TranscriptItem[]; running: boolean; navigation?: { requestId: string; messageId?: string }; active?: boolean }) {
   const viewportRef = useRef<HTMLDivElement>(null);
   const messages = toMessages(items);
   const runtime = useExternalStoreRuntime({
     messages, convertMessage: (message) => message, isRunning: running, onNew: async () => {},
   });
   return <AssistantRuntimeProvider runtime={runtime}><ThreadPrimitive.Root>
-    <Transcript previews={messages.filter((message) => message.role === "user").map(() => "prompt")} viewportRef={viewportRef} active navigation={navigation} />
+    <Transcript previews={messages.filter((message) => message.role === "user").map(() => "prompt")} viewportRef={viewportRef} active={active} navigation={navigation} />
   </ThreadPrimitive.Root></AssistantRuntimeProvider>;
 }
 
@@ -28,13 +28,20 @@ describe("process folding in the live transcript", () => {
     viewport.scrollTop = 0;
     viewport.dispatchEvent(new Event("scroll"));
   });
-  const scrollTo = vi.fn(function (this: HTMLElement, options: ScrollToOptions) {
+  function scrollViewport(this: HTMLElement, options: ScrollToOptions) {
     this.scrollTop = Math.min(options.top ?? 0, this.scrollHeight - this.clientHeight);
     this.dispatchEvent(new Event("scroll"));
-  });
+  }
+  const scrollTo = vi.fn(scrollViewport);
 
   beforeEach(() => {
     vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
+    vi.stubGlobal("matchMedia", () => ({ matches: false, addEventListener() {}, removeEventListener() {} }));
+    vi.spyOn(HTMLElement.prototype, "getBoundingClientRect").mockImplementation(function (this: HTMLElement) {
+      const viewport = this.closest(".thread-viewport");
+      const top = this.hasAttribute("data-message-id") ? Number(this.dataset.messageId) * 800 - (viewport?.scrollTop ?? 0) : 0;
+      return { top, bottom: top + 100, left: 0, right: 500, width: 500, height: 100, x: 0, y: top, toJSON() {} };
+    });
     vi.stubGlobal("ResizeObserver", class { observe() {} disconnect() {} });
     vi.stubGlobal("requestAnimationFrame", (callback: FrameRequestCallback) => setTimeout(() => callback(0), 0));
     vi.stubGlobal("cancelAnimationFrame", clearTimeout);
@@ -47,7 +54,7 @@ describe("process folding in the live transcript", () => {
     });
     vi.spyOn(HTMLElement.prototype, "clientHeight", "get").mockReturnValue(600);
     scrollIntoView.mockClear();
-    scrollTo.mockClear();
+    scrollTo.mockReset().mockImplementation(scrollViewport);
     container = document.createElement("div");
     document.body.append(container);
     root = createRoot(container);
@@ -62,9 +69,9 @@ describe("process folding in the live transcript", () => {
     vi.unstubAllGlobals();
   });
 
-  async function render(running = true) {
+  async function render(running = true, active = true) {
     await act(async () => {
-      root.render(<TestTranscript items={items} running={running} navigation={navigation} />);
+      root.render(<TestTranscript items={items} running={running} navigation={navigation} active={active} />);
     });
     // Native details toggle events and navigation frames are asynchronous.
     await act(async () => { await new Promise((resolve) => setTimeout(resolve, 30)); });
@@ -79,39 +86,159 @@ describe("process folding in the live transcript", () => {
     items.push({ role: "assistant", content: "earlier answer" }, { role: "user", content: "later prompt" });
     navigation = { requestId: "search-1", messageId: "1" };
     await render(false);
-    expect(scrollIntoView.mock.instances.at(-1)).toBe(container.querySelector('[data-message-id="1"]'));
-    expect(scrollIntoView).toHaveBeenLastCalledWith({ block: "center" });
+    expect(scrollTo).toHaveBeenLastCalledWith({ top: 500, behavior: "smooth" });
     expect(container.querySelector('[data-message-id="1"]')!.classList.contains("search-message-highlight")).toBe(true);
-    expect(scrollTo).not.toHaveBeenCalled();
-    scrollIntoView.mockClear();
+    expect(scrollTo).toHaveBeenCalledTimes(1);
+    scrollTo.mockClear();
     await render(false);
-    expect(scrollIntoView).not.toHaveBeenCalled();
+    expect(scrollTo).not.toHaveBeenCalled();
     navigation = { requestId: "search-2", messageId: "1" };
     await render(false);
-    expect(scrollIntoView).toHaveBeenCalledTimes(1);
+    expect(scrollTo).toHaveBeenCalledTimes(1);
   });
 
-  it("waits for the target to load and preserves search position during streaming until the next turn", async () => {
+  it("waits for the target to load and preserves search position during streaming and subsequent turns", async () => {
     navigation = { requestId: "search-1" };
     await render(true);
     expect(scrollIntoView).not.toHaveBeenCalled();
     items.push({ role: "assistant", content: "earlier answer" }, { role: "user", content: "later prompt" }, { role: "assistant", content: "streaming", streaming: true });
     navigation = { requestId: "search-1", messageId: "1" };
     await render(true);
-    expect(scrollIntoView.mock.instances.at(-1)).toBe(container.querySelector('[data-message-id="1"]'));
+    expect(scrollTo).toHaveBeenLastCalledWith({ top: 500, behavior: "smooth" });
     scrollTo.mockClear();
     await receive(text(" continues"));
     expect(scrollTo).not.toHaveBeenCalled();
     await render(false);
     items.push({ role: "user", content: "next prompt" });
     await receive(text("new answer"));
-    expect(scrollTo).toHaveBeenCalled();
+    expect(scrollTo).not.toHaveBeenCalled();
   });
 
   const processes = () => Array.from(container.querySelectorAll<HTMLDetailsElement>(".turn-process"));
   const reasoning = (text: string): Incoming => ({ type: "reasoning_delta", turn_id: "t1", text, model_call_index: 1 });
   const text = (value: string): Incoming => ({ type: "assistant_delta", turn_id: "t1", text: value, model_call_index: 1 });
   const settled = (content: string): Incoming => ({ type: "assistant_message", turn_id: "t1", content, timestamp_utc: "2026-10-16T12:00:00Z", model_call_index: 1 });
+
+  it("pauses before an upward wheel gesture and returns smoothly to the latest streaming bottom", async () => {
+    await receive(text("answer"));
+    const viewport = container.querySelector<HTMLElement>(".thread-viewport")!;
+    await act(async () => { viewport.dispatchEvent(new WheelEvent("wheel", { bubbles: true, deltaY: -80 })); });
+    scrollTo.mockClear();
+    await receive(text(" grows before the scroll event"));
+    expect(scrollTo).not.toHaveBeenCalled();
+    await act(async () => { viewport.scrollTop = 400; viewport.dispatchEvent(new Event("scroll")); });
+    const button = container.querySelector<HTMLButtonElement>(".thread-return-bottom")!;
+    expect(button).not.toBeNull();
+
+    // Keep smooth scrolling in flight, as a real browser does.
+    scrollTo.mockImplementation(function (this: HTMLElement, options: ScrollToOptions) {
+      if (options.behavior === "smooth") return;
+      this.scrollTop = Math.min(options.top ?? 0, this.scrollHeight - this.clientHeight);
+      this.dispatchEvent(new Event("scroll"));
+    });
+    await act(async () => button.click());
+    const target = scrollTo.mock.calls.at(-1)![0].top!;
+    expect(scrollTo.mock.calls.at(-1)![0].behavior).toBe("smooth");
+    scrollTo.mockClear();
+    await receive(text(" continues during the animation"));
+    expect(scrollTo).not.toHaveBeenCalled();
+    await act(async () => {
+      viewport.scrollTop = target;
+      viewport.dispatchEvent(new Event("scroll"));
+      viewport.dispatchEvent(new Event("scrollend", { bubbles: true }));
+    });
+    expect(scrollTo).toHaveBeenLastCalledWith({ top: viewport.scrollHeight, behavior: "instant" });
+    expect(viewport.scrollTop).toBe(viewport.scrollHeight - viewport.clientHeight);
+    expect(container.querySelector(".thread-return-bottom")).toBeNull();
+    scrollTo.mockClear();
+    await receive(text(" follows instantly"));
+    expect(scrollTo).toHaveBeenLastCalledWith({ top: viewport.scrollHeight, behavior: "instant" });
+  });
+
+  it("lets an upward gesture interrupt a smooth search jump without restoring following", async () => {
+    scrollTo.mockImplementation(function (this: HTMLElement, options: ScrollToOptions) {
+      if (options.behavior === "smooth") return;
+      this.scrollTop = Math.min(options.top ?? 0, this.scrollHeight - this.clientHeight);
+      this.dispatchEvent(new Event("scroll"));
+    });
+    items.push({ role: "assistant", content: "earlier answer" });
+    navigation = { requestId: "search-1", messageId: "1" };
+    await render();
+    const viewport = container.querySelector<HTMLElement>(".thread-viewport")!;
+    await act(async () => {
+      viewport.scrollTop = 250;
+      viewport.dispatchEvent(new Event("scroll"));
+    });
+    scrollTo.mockClear();
+    await receive(text(" streaming during the jump"));
+    expect(scrollTo).not.toHaveBeenCalled();
+    await act(async () => { viewport.dispatchEvent(new WheelEvent("wheel", { bubbles: true, deltaY: -80 })); });
+    expect(scrollTo).toHaveBeenLastCalledWith({ top: 250, behavior: "instant" });
+    await act(async () => viewport.dispatchEvent(new Event("scrollend", { bubbles: true })));
+    scrollTo.mockClear();
+    await receive(text(" still reading"));
+    expect(scrollTo).not.toHaveBeenCalled();
+    expect(viewport.scrollTop).toBe(250);
+  });
+
+  it("uses instant jumps when reduced motion is requested", async () => {
+    vi.stubGlobal("matchMedia", () => ({ matches: true, addEventListener() {}, removeEventListener() {} }));
+    items.push({ role: "assistant", content: "earlier answer" });
+    navigation = { requestId: "search-1", messageId: "1" };
+    await render(false);
+    expect(scrollTo).toHaveBeenLastCalledWith({ top: 500, behavior: "instant" });
+  });
+
+  it("settles a search jump when restoring a session hidden during the animation", async () => {
+    scrollTo.mockImplementation(function (this: HTMLElement, options: ScrollToOptions) {
+      if (options.behavior !== "smooth") scrollViewport.call(this, options);
+    });
+    items.push({ role: "assistant", content: "earlier answer" });
+    navigation = { requestId: "search-1", messageId: "1" };
+    await render();
+    const viewport = container.querySelector<HTMLElement>(".thread-viewport")!;
+    viewport.scrollTop = 250;
+    await render(true, false);
+    await act(async () => viewport.dispatchEvent(new Event("scrollend", { bubbles: true })));
+    await render(true, true);
+    await act(async () => {
+      viewport.scrollTop = viewport.scrollHeight - viewport.clientHeight;
+      viewport.dispatchEvent(new Event("scroll"));
+    });
+    scrollTo.mockClear();
+    await receive(text(" resumes following"));
+    expect(scrollTo).toHaveBeenLastCalledWith({ top: viewport.scrollHeight, behavior: "instant" });
+    expect(container.querySelector(".thread-return-bottom")).toBeNull();
+  });
+
+  it("follows content resizes and preserves reading across hiding and restoring a session", async () => {
+    let resizeContent: (() => void) | undefined;
+    vi.stubGlobal("ResizeObserver", class {
+      constructor(private callback: () => void) {}
+      observe(target: HTMLElement) {
+        if (target.classList.contains("messages")) resizeContent = this.callback;
+      }
+      disconnect() {}
+    });
+    await render(false);
+    const viewport = container.querySelector<HTMLElement>(".thread-viewport")!;
+    Object.defineProperty(viewport, "clientHeight", { configurable: true, value: 400 });
+    scrollTo.mockClear();
+    await act(async () => resizeContent!());
+    expect(scrollTo).toHaveBeenLastCalledWith({ top: viewport.scrollHeight, behavior: "instant" });
+
+    await act(async () => { viewport.scrollTop = 400; viewport.dispatchEvent(new Event("scroll")); });
+    scrollTo.mockClear();
+    await act(async () => resizeContent!());
+    expect(scrollTo).not.toHaveBeenCalled();
+    await render(false, false);
+    items.push({ role: "assistant", content: "background answer" });
+    await render(true, false);
+    await render(true, true);
+    expect(scrollTo).not.toHaveBeenCalled();
+    expect(viewport.scrollTop).toBe(400);
+    expect(container.querySelector(".thread-return-bottom")).not.toBeNull();
+  });
 
   it("folds each process at the next text part while the turn is still running", async () => {
     await receive(reasoning("first reasoning"));
@@ -182,12 +309,11 @@ describe("process folding in the live transcript", () => {
     const group = processes()[0]!;
     await act(async () => { group.open = true; await new Promise((resolve) => setTimeout(resolve, 30)); });
     await act(async () => { group.open = false; await new Promise((resolve) => setTimeout(resolve, 30)); });
-    const firstUser = container.querySelector(".user-turn");
+    scrollTo.mockClear();
     expect(scrollIntoView).not.toHaveBeenCalled();
     const firstMark = container.querySelector<HTMLButtonElement>(".turn-navigation-mark")!;
     await act(async () => { firstMark.click(); await new Promise((resolve) => setTimeout(resolve, 30)); });
-    expect(scrollIntoView.mock.instances.at(-1)).toBe(firstUser);
-    expect(scrollIntoView).toHaveBeenLastCalledWith({ block: "start" });
+    expect(scrollTo).toHaveBeenLastCalledWith({ top: 0, behavior: "smooth" });
   });
 
   it("resumes normal bottom following when the next turn starts", async () => {

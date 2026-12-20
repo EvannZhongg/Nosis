@@ -46,6 +46,7 @@ from agent_core import (
     ToolResult,
     ToolResultEvent,
     ToolExecutionContext,
+    ToolRuntimeServices,
     UserSteerAppliedEvent,
     TurnControl,
     FULL_ACCESS_AUTHORITY,
@@ -63,7 +64,7 @@ from agent_core.scheduler import (
 from agent_core.usage import usage_to_dict
 from agent_core.session_paths import session_directory
 from agent_core.providers import ModelProvider
-from agent_core.subagent import vision_aware_tool_names
+from agent_core.tools.selection import compose_tool_names
 from agent_core.tools.config import ROLE_TOOL_NAMES, TOOL_NAMES
 from interfaces.bridge.bridge import Cancelled
 from tests.bridge_fixtures import Bridge
@@ -74,6 +75,7 @@ from interfaces.bridge.protocol import (
     ProtocolError,
     attachment_replaced_message,
     decode,
+    decode_bridge_command,
     event_to_message,
     format_timestamp,
     inactive_runtime_state,
@@ -155,7 +157,7 @@ class ProtocolTest(unittest.TestCase):
     def test_initial_runtime_state_contract_and_independent_arrays(self) -> None:
         expected = {
             "type": "runtime_state", "phase": "inactive", "turn_id": None,
-            "approval": None, "question": None, "provider": None,
+            "approval": None, "question": None, "model_ref": None,
             "permission_preset": "ask_for_approval", "context_window": None,
             "cache_usage": None, "jobs": [], "runtime_warnings": [], "plan": None,
         }
@@ -169,10 +171,10 @@ class ProtocolTest(unittest.TestCase):
     def test_initial_runtime_state_preserves_attachment_context(self) -> None:
         totals = {"input_tokens": 100, "cache_read_tokens": 60}
         state = inactive_runtime_state(
-            provider="second", workspace="/workspace", cache_usage=totals, event_sequence=0,
+            model_ref="second/default", workspace="/workspace", cache_usage=totals, event_sequence=0,
         )
         self.assertEqual(state, {
-            **inactive_runtime_state(), "provider": "second", "workspace": "/workspace",
+            **inactive_runtime_state(), "model_ref": "second/default", "workspace": "/workspace",
             "cache_usage": totals, "event_sequence": 0,
         })
 
@@ -428,7 +430,7 @@ class ProtocolTest(unittest.TestCase):
             session_ready_message(
                 session_id="s1",
                 workspace="/tmp/work",
-                provider="test",
+                model_ref="test/default",
                 model="test/model",
                 resumed=False,
                 message_count=0,
@@ -436,10 +438,10 @@ class ProtocolTest(unittest.TestCase):
             ),
             {
                 "type": "session_ready",
-                "protocol_version": 10,
+                "protocol_version": 12,
                 "session_id": "s1",
                 "workspace": "/tmp/work",
-                "provider": "test",
+                "model_ref": "test/default",
                 "model": "test/model",
                 "resumed": False,
                 "message_count": 0,
@@ -461,7 +463,7 @@ class ProtocolTest(unittest.TestCase):
                 turn_id="t1",
                 approval=approval,
                 question=None,
-                provider="second",
+                model_ref="second/default",
                 permission_preset="full_access",
                 context_window={"input_tokens": 120},
                 event_sequence=12,
@@ -479,7 +481,7 @@ class ProtocolTest(unittest.TestCase):
                 "turn_id": "t1",
                 "approval": approval,
                 "question": None,
-                "provider": "second",
+                "model_ref": "second/default",
                 "permission_preset": "full_access",
                 "context_window": {"input_tokens": 120},
                 "cache_usage": None,
@@ -514,10 +516,12 @@ class ProtocolTest(unittest.TestCase):
         )
 
     def test_decode_rejects_non_object_and_untyped_messages(self) -> None:
-        with self.assertRaises(ValueError):
-            decode("[1, 2]")
-        with self.assertRaises(ValueError):
-            decode('{"text": "hello"}')
+        for decoder in (decode, decode_bridge_command):
+            for line in ('[]', '{broken', '{"text":"hello"}', '{"type":"unknown_command"}'):
+                with self.subTest(decoder=decoder.__name__, line=line), self.assertRaises(ValueError):
+                    decoder(line)
+        with self.assertRaises(ProtocolError):
+            decode_bridge_command('{"type":"load_session"}')
 
 
 class IsolatedBridgeTest(BridgeTestCase):
@@ -634,10 +638,12 @@ class PermissionProtocolTest(BridgeTestCase):
             user = "*" + subprocess.run(
                 ["whoami", "/user", "/fo", "csv", "/nh"],
                 capture_output=True, check=True,
+                timeout=30,
             ).stdout.split(b",")[-1].strip(b'"\r\n ').decode("ascii")
             subprocess.run(
                 ["icacls", str(root), "/grant", f"{user}:(OI)(CI)F"],
                 capture_output=True, check=True,
+                timeout=30,
             )
         bridge, stdout = self.make_bridge([], root)
         bridge.open_session(
@@ -707,7 +713,7 @@ class PermissionProtocolTest(BridgeTestCase):
         bridge, stdout = self.make_bridge([], root)
         bridge.open_session(open_session_message(root, session_id="s"))
 
-        bridge._set_provider({"type": "provider_set", "provider": "second"})
+        bridge._set_model({"type": "model_set", "model_ref": "second/default"})
         bridge._set_workspace(
             {"type": "workspace_set", "workspace": str(next_workspace)}
         )
@@ -717,8 +723,8 @@ class PermissionProtocolTest(BridgeTestCase):
 
         self.assertIsNone(bridge.host.planes.current)
         self.assertEqual(
-            JsonlSessionStore(root / "sessions").provider_for("s"),
-            "second",
+            JsonlSessionStore(root / "sessions").model_ref_for("s"),
+            "second/default",
         )
         self.assertEqual(
             bridge.host.sessions.workspace.path,
@@ -731,7 +737,7 @@ class PermissionProtocolTest(BridgeTestCase):
         self.assertEqual(
             [message["type"] for message in emitted(stdout)[-5:]],
             [
-                "provider_changed",
+                "model_changed",
                 "runtime_state",
                 "workspace_changed",
                 "runtime_state",
@@ -763,8 +769,8 @@ class PermissionProtocolTest(BridgeTestCase):
                 wraps=plane.execution_router.close,
             ) as close_execution_router,
         ):
-            bridge._set_provider(
-                {"type": "provider_set", "provider": "second"}
+            bridge._set_model(
+                {"type": "model_set", "model_ref": "second/default"}
             )
 
         self.assertIsNone(bridge.host.planes.current)
@@ -1061,7 +1067,8 @@ class BridgeCancellationTest(BridgeTestCase):
                         results.append(bridge.host.turns.run_turn(
                             "t1", "work",
                             lambda: SimpleNamespace(
-                                agent=WaitingAgent(), memory=None, computer=None, runtime_warnings=(),
+                                agent=WaitingAgent(), memory=None, summary_task=None,
+                                computer=None, runtime_warnings=(),
                             ),
                             lambda: (),
                         ))
@@ -1408,7 +1415,7 @@ class BridgeServeTest(BridgeTestCase):
 
         snapshot = next(message for message in emitted(stdout) if message["type"] == "settings_snapshot")
         self.assertEqual(snapshot["request_id"], "settings-1")
-        self.assertEqual(snapshot["settings"]["default_provider"], "first")
+        self.assertEqual(snapshot["settings"]["default_model"], "first/default")
         self.assertIsNone(bridge.host.planes.current)
 
 
@@ -1676,6 +1683,14 @@ class InterruptedTurnTest(BridgeTestCase):
         self.assertEqual([(call["attempt"], call["status"]) for call in calls],
                          [(1, "invalid_response"), (2, "completed")])
         self.assertEqual(stored.cache_usage, CacheUsage(1700, 1350))
+        path = session_directory(self.store.directory, self.root, self.session_id) / "session.json"
+        metadata = json.loads(path.read_text(encoding="utf-8"))
+        self.assertEqual(metadata["compression_count"], 1)
+        self.assertEqual(metadata["archived_item_cursor"], stored.archived_item_cursor)
+        windows = [message for message in emitted(self.stdout) if message["type"] == "context_window"]
+        self.assertEqual(windows[0]["compression_count"], 0)
+        self.assertEqual(windows[-1]["compression_count"], metadata["compression_count"])
+        self.assertEqual(windows[-1]["compression_summary"], stored.archived_summary)
         completed = emitted(self.stdout)[-1]
         self.assertEqual(completed["type"], "turn_completed")
         self.assertEqual(completed["usage"]["input_tokens"], 100)
@@ -2085,6 +2100,7 @@ class ScheduledTurnTest(unittest.TestCase):
                     (),
                     {
                         "agent": ScheduledAgent(state.session),
+                        "summary_task": None,
                         "jobs": type("Jobs", (), {"snapshot": lambda self: []})(),
                         "memory": None,
                         "computer": None,
@@ -2300,7 +2316,7 @@ class BridgeSessionOpenTest(BridgeTestCase):
         original = bridge.host.sessions.session
         original.add_item("user", "original history")
         permissions, plan = bridge.host.sessions.permissions, bridge.host.sessions.plan
-        for change in ({"workspace": str(root / "missing")}, {"provider": "unknown"}):
+        for change in ({"workspace": str(root / "missing")}, {"model_ref": "unknown/default"}):
             with self.subTest(change=change), self.assertRaises(ValueError):
                 bridge.open_session({**opening, "session_id": "target", **change})
             self.assertIs(bridge.host.sessions.session, original)
@@ -2340,8 +2356,8 @@ class BridgeSessionOpenTest(BridgeTestCase):
         self.assertEqual(bridge.host.sessions.store.workspace_for(original.session_id), str(root.resolve()))
 
         plane = bridge.host.planes.ensure(bridge.host.sessions)
-        self.assertEqual(plane.agent._execution_context.workspace.path, other.resolve())
-        self.assertIs(plane.agent._execution_context.session, fresh)
+        self.assertEqual(plane.agent._tools.context.services.workspace.path, other.resolve())
+        self.assertIs(plane.agent._tools.context.services.session, fresh)
         plane.agent = SuccessfulAgent(fresh)
         bridge.run_turn({"turn_id": "new-workspace-turn", "text": "hello new workspace"})
         self.assertEqual(emitted(output)[-1]["type"], "turn_completed")
@@ -2415,13 +2431,13 @@ class BridgeSessionOpenTest(BridgeTestCase):
             self.assertIs(rebound, plane)
             self.assertIsNot(rebound.agent, first_agent)
             self.assertIsNot(rebound.jobs, first_jobs)
-            context = rebound.agent._execution_context
-            self.assertIs(context.session, bridge.host.sessions.session)
-            self.assertEqual(context.session.items, [])
-            self.assertIsNone(context.plan.snapshot)
+            context = rebound.agent._tools.context
+            self.assertIs(context.services.session, bridge.host.sessions.session)
+            self.assertEqual(context.services.session.items, [])
+            self.assertIsNone(context.services.plan.snapshot)
             self.assertIs(rebound.agent._tools._policy, bridge.host.sessions.permissions)
-            self.assertEqual(context.execution_router.authority, bridge.host.sessions.permissions.authority)
-            self.assertNotEqual(context.execution_router.authority, FULL_ACCESS_AUTHORITY)
+            self.assertEqual(context.services.execution_router.authority, bridge.host.sessions.permissions.authority)
+            self.assertNotEqual(context.services.execution_router.authority, FULL_ACCESS_AUTHORITY)
             close_jobs.assert_called_once()
             start_mcp.assert_not_called()
             close_mcp.assert_not_called()
@@ -2429,12 +2445,12 @@ class BridgeSessionOpenTest(BridgeTestCase):
         bridge.open_session({**opening, "session_id": first_session.session_id})
         restored = bridge.host.planes.ensure(bridge.host.sessions)
         self.assertIs(restored, plane)
-        self.assertEqual(restored.agent._execution_context.session.items[0].content, "first conversation")
-        self.assertEqual(restored.agent._execution_context.plan.snapshot.goal, "first plan")
+        self.assertEqual(restored.agent._tools.context.services.session.items[0].content, "first conversation")
+        self.assertEqual(restored.agent._tools.context.services.plan.snapshot.goal, "first plan")
         self.assertEqual(restored.execution_router.authority, FULL_ACCESS_AUTHORITY)
 
     def test_switching_sessions_rebuilds_resources_for_a_different_workspace_or_provider(self) -> None:
-        for change in ("workspace", "provider"):
+        for change in ("workspace", "model_ref"):
             with self.subTest(change=change):
                 root = Path(self.enterContext(tempfile.TemporaryDirectory()))
                 bridge, _ = self.make_bridge([], root)
@@ -2443,7 +2459,7 @@ class BridgeSessionOpenTest(BridgeTestCase):
                 first = bridge.host.planes.ensure(bridge.host.sessions)
                 other = root / "other"
                 other.mkdir()
-                opening[change] = str(other) if change == "workspace" else "second"
+                opening[change] = str(other) if change == "workspace" else "second/default"
                 bridge.open_session(opening)
                 with patch.object(first.mcp, "close", wraps=first.mcp.close) as close:
                     second = bridge.host.planes.ensure(bridge.host.sessions)
@@ -2593,22 +2609,52 @@ class BridgeSessionOpenTest(BridgeTestCase):
     def test_selects_the_configured_or_requested_provider(self) -> None:
         for label, extra, expected in (
             ("default", {}, "openai/first"),
-            ("requested", {"provider": "second"}, "openai/second"),
-            ("explicit default", {"provider": None}, "openai/first"),
+            ("requested", {"model_ref": "second/default"}, "openai/second"),
+            ("explicit default", {"model_ref": None}, "openai/first"),
         ):
             with self.subTest(label=label):
                 self.assertEqual(self.started_model(**extra), expected)
+
+    def test_switching_profiles_rebuilds_and_restores_the_session_model(self) -> None:
+        root = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        bridge, stdout = self.make_bridge([], root)
+        opening = open_session_message(root, session_id="shared", provider_config={
+            "main_agent": {"model": "gateway/main"},
+            "providers": {"gateway": {
+                "url": "https://example.test/v1", "key": "shared-key",
+                "models": {
+                    "main": {"model": "openai/main", "max_context_tokens": 8000},
+                    "fast": {"model": "openai/fast", "max_context_tokens": 4000},
+                },
+            }},
+        })
+        bridge.open_session(opening)
+        first = bridge.host.planes.ensure(bridge.host.sessions)
+        with self.assertRaisesRegex(ValueError, "not configured"):
+            bridge._set_model({"model_ref": "gateway/missing"})
+        self.assertIs(bridge.host.planes.current, first)
+        bridge._set_model({"model_ref": "gateway/fast"})
+        self.assertIsNone(bridge.host.planes.current)
+        second = bridge.host.planes.ensure(bridge.host.sessions)
+        self.assertEqual(second.provider.model_name, "openai/fast")
+        self.assertEqual(second.provider.max_context_tokens, 4000)
+        self.assertEqual(first.provider._base_url, second.provider._base_url)
+        self.assertEqual(second.provider._base_url, "https://example.test/v1")
+        bridge.open_session(opening)
+        ready = [m for m in emitted(stdout) if m["type"] == "session_ready"][-1]
+        self.assertEqual(ready["model_ref"], "gateway/fast")
+        self.assertEqual(ready["model"], "openai/fast")
 
     def test_restores_the_session_provider_selection(self) -> None:
         directory = self.enterContext(tempfile.TemporaryDirectory())
         root = Path(directory)
         store = JsonlSessionStore(root / "sessions")
-        store.set_provider("saved", "second", root)
+        store.set_model_ref("saved", "second/default", root)
         bridge, stdout = self.make_bridge([], root)
 
         bridge.open_session(open_session_message(root, session_id="saved"))
 
-        self.assertEqual(emitted(stdout)[0]["provider"], "second")
+        self.assertEqual(emitted(stdout)[0]["model_ref"], "second/default")
         self.assertEqual(emitted(stdout)[0]["model"], "openai/second")
 
     def test_opening_a_session_does_not_initialize_the_agent_runtime(self) -> None:
@@ -2632,18 +2678,18 @@ class BridgeSessionOpenTest(BridgeTestCase):
         bridge.open_session(open_session_message(
             root,
             provider_config={
-                "main_agent": {"provider": "first"},
-                "fast_model": {"provider": "second"},
+                "main_agent": {"model": "first/default"},
+                "fast_model": {"model": "second/default"},
                 "providers": {
-                    "first": {"model": "openai/first", "max_context_tokens": 1200},
-                    "second": {"model": "openai/second", "max_context_tokens": 200},
+                    "first": {"models": {"default": {"model": "openai/first", "max_context_tokens": 2100}}},
+                    "second": {"models": {"default": {"model": "openai/second", "max_context_tokens": 200}}},
                 },
             },
         ))
         plane = bridge.host.planes.ensure(bridge.host.sessions)
         self.assertIs(plane.agent._provider, plane.provider)
         self.assertIs(plane.agent._context._provider, plane.provider)
-        self.assertEqual(plane.agent._context.limits.compression_threshold, 825)
+        self.assertEqual(plane.agent._context.limits.compression_threshold, 1500)
         self.assertIs(plane.memory.reconciler._provider, plane.fast_provider)
         self.assertIsNot(plane.provider, plane.fast_provider)
 
@@ -2704,11 +2750,11 @@ class BridgeSessionOpenTest(BridgeTestCase):
                 "memory": {"enabled": False},
             },
             provider_config={
-                "main_agent": {"provider": "first"},
-                "fast_model": {"provider": "fast"},
+                "main_agent": {"model": "first/default"},
+                "fast_model": {"model": "fast/default"},
                 "providers": {
-                    "first": {"model": "openai/first", "max_context_tokens": 1000},
-                    "fast": {"model": "openai/fast", "max_context_tokens": 1000},
+                    "first": {"models": {"default": {"model": "openai/first", "max_context_tokens": 1000}}},
+                    "fast": {"models": {"default": {"model": "openai/fast", "max_context_tokens": 1000}}},
                 },
             },
         ))
@@ -2738,17 +2784,17 @@ class BridgeSessionOpenTest(BridgeTestCase):
                 },
             },
             provider_config={
-                "main_agent": {"provider": "first"},
-                "subagent_roles": {"researcher": {"provider": "second"}},
+                "main_agent": {"model": "first/default"},
+                "subagent_roles": {"researcher": {"model": "second/default"}},
                 "providers": {
-                    "first": {"model": "openai/first", "max_context_tokens": 1000},
-                    "second": {"model": "openai/second", "max_context_tokens": 1000},
+                    "first": {"models": {"default": {"model": "openai/first", "max_context_tokens": 1000}}},
+                    "second": {"models": {"default": {"model": "openai/second", "max_context_tokens": 1000}}},
                 },
             },
         ))
         plane = bridge.host.planes.ensure(bridge.host.sessions)
-        context = plane.agent._tools._context
-        subagents = context.subagents
+        context = plane.agent._tools.context
+        subagents = context.services.subagents
         assert subagents is not None
         provider = subagents.roles.get("researcher").provider
         responses = [
@@ -2835,19 +2881,13 @@ class BridgeSessionOpenTest(BridgeTestCase):
                 },
                 provider_config={
                     "main_agent": {
-                        "provider": "first",
-                        "vision_provider": "second",
+                        "model": "first/default",
+                        "vision_model": "second/default",
                     },
-                    "subagent": {"provider": ""},
+                    "subagent": {"model": ""},
                     "providers": {
-                        "first": {
-                            "model": "openai/first",
-                            "max_context_tokens": 1000,
-                        },
-                        "second": {
-                            "model": "openai/second",
-                            "max_context_tokens": 1000,
-                        },
+                        "first": {"models": {"default": {"model": "openai/first", "max_context_tokens": 1000}}},
+                        "second": {"models": {"default": {"model": "openai/second", "max_context_tokens": 1000}}},
                     },
                 },
             )
@@ -2864,8 +2904,8 @@ class BridgeSessionOpenTest(BridgeTestCase):
         ):
             plane = bridge.host.planes.ensure(bridge.host.sessions)
         main_provider = plane.agent._provider
-        vision_provider = plane.agent._tools._context.vision_provider
-        subagents = plane.agent._tools._context.subagents
+        vision_provider = plane.agent._tools.context.services.vision_provider
+        subagents = plane.agent._tools.context.services.subagents
         assert vision_provider is not None
         assert subagents is not None
         role_provider = subagents.roles.get("researcher").provider
@@ -2883,12 +2923,9 @@ class BridgeSessionOpenTest(BridgeTestCase):
         message = open_session_message(
             root,
             provider_config={
-                "main_agent": {"provider": "first"},
+                "main_agent": {"model": "first/default"},
                 "providers": {
-                    "first": {
-                        "model": "openai/first",
-                        "key": "${MISSING_NOSIS_TEST_KEY}",
-                    }
+                    "first": {"models": {"default": {"model": "openai/first"}}, "key": "${MISSING_NOSIS_TEST_KEY}"}
                 },
             },
         )
@@ -2918,7 +2955,7 @@ class BridgeSessionOpenTest(BridgeTestCase):
                     "main_agent": {"tools": {"generate_image": True}},
                 },
                 provider_config={
-                    "main_agent": {"provider": "first"},
+                    "main_agent": {"model": "first/default"},
                     "image_generation": {
                         "provider": "images",
                         "model": "openrouter/example/image",
@@ -2926,12 +2963,9 @@ class BridgeSessionOpenTest(BridgeTestCase):
                         "default_image_size": "2K",
                     },
                     "providers": {
-                        "first": {
-                            "model": "openai/first",
-                            "max_context_tokens": 1000,
-                        },
+                        "first": {"models": {"default": {"model": "openai/first", "max_context_tokens": 1000}}},
                         "images": {
-                            "model": "openrouter/unused",
+                            "models": {"default": {"model": "openrouter/unused"}},
                             "url": "https://example.test/v1",
                             "key": "secret",
                         },
@@ -2941,7 +2975,7 @@ class BridgeSessionOpenTest(BridgeTestCase):
         )
 
         plane = bridge.host.planes.ensure(bridge.host.sessions)
-        generator = plane.agent._tools._context.image_generator
+        generator = plane.agent._tools.context.services.image_generator
 
         self.assertIsNotNone(generator)
         self.assertEqual(generator.model, "openrouter/example/image")
@@ -2992,10 +3026,10 @@ class BridgeSessionOpenTest(BridgeTestCase):
         assert bridge.host.sessions.permissions is not None
         bridge.host.sessions.permissions.authorize(
             TOOL_CALL,
-            ToolExecutionContext(
+            ToolExecutionContext(ToolRuntimeServices(
                 workspace=Workspace(Path(__file__).parent),
                 session=bridge.host.sessions.permissions._session,
-            ),
+            )),
         )
         self.assertFalse(
             any(message["type"] == "approval_request" for message in emitted(stdout))
@@ -3027,7 +3061,7 @@ class BridgeSessionOpenTest(BridgeTestCase):
 
     def test_rejects_an_unconfigured_provider(self) -> None:
         with self.assertRaisesRegex(ValueError, "not configured"):
-            self.started_model(provider="unknown")
+            self.started_model(model_ref="unknown/default")
 
     def test_registers_discovered_skills_and_their_read_tool(self) -> None:
         directory = self.enterContext(tempfile.TemporaryDirectory())
@@ -3051,7 +3085,7 @@ class BridgeSessionOpenTest(BridgeTestCase):
         prompt = plane.agent._context._system_prompt
 
         self.assertIn("read_skill", names)
-        self.assertIn("demo-skill: Does demo work.", prompt)
+        self.assertIn('<skill name="demo-skill">Does demo work.</skill>', prompt)
         self.assertNotIn("# Detailed instructions", prompt)
 
     def test_registers_configured_global_and_workspace_skill_paths(self) -> None:
@@ -3096,220 +3130,11 @@ class BridgeSessionOpenTest(BridgeTestCase):
 
         bridge.open_session(message)
         plane = bridge.host.planes.ensure(bridge.host.sessions)
-        skills = plane.agent._execution_context.skills
+        skills = plane.agent._tools.context.services.skills
 
         assert skills is not None
         self.assertEqual(skills.names, ("global-skill", "workspace-skill"))
         self.assertEqual(plane.runtime_warnings, ())
-
-    def test_registers_plugin_skills_with_the_plugin_namespace(self) -> None:
-        directory = self.enterContext(tempfile.TemporaryDirectory())
-        root = Path(directory)
-        plugin = root / "plugins" / "example"
-        skill = plugin / "skills" / "demo"
-        skill.mkdir(parents=True)
-        (plugin / "plugin.json").write_text(
-            json.dumps(
-                {
-                    "name": "example",
-                    "components": {"skills": ["skills"]},
-                }
-            ),
-            encoding="utf-8",
-        )
-        (skill / "SKILL.md").write_text(
-            "---\n"
-            "name: demo-skill\n"
-            "description: Plugin demo work.\n"
-            "---\n",
-            encoding="utf-8",
-        )
-        bridge, _ = self.make_bridge([], root)
-
-        bridge.open_session(open_session_message(root))
-        plane = bridge.host.planes.ensure(bridge.host.sessions)
-
-        skills = plane.agent._execution_context.skills
-        assert skills is not None
-        definition = next(
-            item
-            for item in plane.agent._tools.definitions
-            if item.name == "read_skill"
-        )
-
-        self.assertEqual(skills.names, ("example:demo-skill",))
-        self.assertEqual(
-            definition.parameters["properties"]["name"]["enum"],
-            ["example:demo-skill"],
-        )
-
-    def test_registers_and_calls_plugin_mcp_tools_in_the_execution_plane(
-        self,
-    ) -> None:
-        directory = self.enterContext(tempfile.TemporaryDirectory())
-        root = Path(directory)
-        plugin = root / "plugins" / "example"
-        plugin.mkdir(parents=True)
-        (plugin / "plugin.json").write_text(
-            json.dumps(
-                {
-                    "name": "example",
-                    "components": {"mcp": [".mcp.json"]},
-                }
-            ),
-            encoding="utf-8",
-        )
-        (plugin / ".mcp.json").write_text(
-            json.dumps(
-                {
-                    "fake": {
-                        "type": "stdio",
-                        "command": sys.executable,
-                        "args": [
-                            str(
-                                Path(__file__).with_name(
-                                    "fake_mcp_server.py"
-                                )
-                            )
-                        ],
-                        "tools": {
-                            "enabled": ["echo"],
-                            "approval": "never",
-                        },
-                    }
-                }
-            ),
-            encoding="utf-8",
-        )
-        bridge, stdout = self.make_bridge([], root)
-        bridge.open_session(
-            open_session_message(
-                root,
-                agent_config={
-                    "max_same_tool_calls": 5,
-                    "output_reserve_tokens": 100,
-                    "workspace_instruction_files": [
-                        "CLAUDE.md",
-                        "AGENTS.md",
-                    ],
-                    "main_agent": {
-                        "tools": {
-                            name: False for name in TOOL_NAMES
-                        }
-                    },
-                    "mcp": {"enabled": True, "servers": {}},
-                },
-            )
-        )
-
-        try:
-            plane = bridge.host.planes.ensure(bridge.host.sessions)
-            names = {
-                item.name for item in plane.agent._tools.definitions
-            }
-            result = plane.agent._tools.execute(
-                ToolCall(
-                    "plugin-mcp",
-                    "mcp__example_fake__echo",
-                    {"text": "hello"},
-                )
-            )
-            statuses = [
-                message
-                for message in emitted(stdout)
-                if message["type"] == "mcp_server_status"
-            ]
-        finally:
-            bridge.host.planes.close()
-
-        self.assertIn("mcp__example_fake__echo", names)
-        self.assertIsNone(result.error)
-        self.assertEqual(
-            result.output["structured_content"],
-            {"echo": "hello"},
-        )
-        self.assertTrue(
-            any(
-                status["server"] == "example:fake"
-                and status["status"] == "ready"
-                for status in statuses
-            )
-        )
-
-    def test_global_mcp_switch_prevents_loading_plugin_mcp(self) -> None:
-        directory = self.enterContext(tempfile.TemporaryDirectory())
-        root = Path(directory)
-        plugin = root / "plugins" / "example"
-        plugin.mkdir(parents=True)
-        (plugin / "plugin.json").write_text(
-            json.dumps(
-                {
-                    "name": "example",
-                    "components": {"mcp": ["missing.json"]},
-                }
-            ),
-            encoding="utf-8",
-        )
-        bridge, stdout = self.make_bridge([], root)
-        bridge.open_session(open_session_message(root))
-
-        try:
-            plane = bridge.host.planes.ensure(bridge.host.sessions)
-        finally:
-            bridge.host.planes.close()
-
-        self.assertEqual(plane.mcp.tool_names, ())
-        self.assertEqual(plane.runtime_warnings, ())
-        self.assertFalse(
-            any(
-                message["type"] == "mcp_server_status"
-                for message in emitted(stdout)
-            )
-        )
-
-    def test_missing_plugin_mcp_warns_without_failing_runtime(self) -> None:
-        directory = self.enterContext(tempfile.TemporaryDirectory())
-        root = Path(directory)
-        plugin = root / "plugins" / "example"
-        plugin.mkdir(parents=True)
-        (plugin / "plugin.json").write_text(
-            json.dumps(
-                {
-                    "name": "example",
-                    "components": {"mcp": ["missing.json"]},
-                }
-            ),
-            encoding="utf-8",
-        )
-        bridge, _ = self.make_bridge([], root)
-        bridge.open_session(
-            open_session_message(
-                root,
-                agent_config={
-                    "max_same_tool_calls": 5,
-                    "output_reserve_tokens": 100,
-                    "workspace_instruction_files": [
-                        "CLAUDE.md",
-                        "AGENTS.md",
-                    ],
-                    "main_agent": {
-                        "tools": {
-                            name: False for name in TOOL_NAMES
-                        }
-                    },
-                    "mcp": {"enabled": True, "servers": {}},
-                },
-            )
-        )
-
-        try:
-            plane = bridge.host.planes.ensure(bridge.host.sessions)
-        finally:
-            bridge.host.planes.close()
-
-        self.assertEqual(plane.mcp.tool_names, ())
-        self.assertEqual(len(plane.runtime_warnings), 1)
-        self.assertIn("Skipping MCP component", plane.runtime_warnings[0])
 
     def test_uses_prompt_templates_from_the_config_directory(self) -> None:
         directory = self.enterContext(tempfile.TemporaryDirectory())
@@ -3329,8 +3154,8 @@ class BridgeSessionOpenTest(BridgeTestCase):
         runtime_context = request.messages[0].content
 
         self.assertTrue(prompt.startswith(f"Custom prompt for {root.resolve()}"))
-        self.assertNotIn("## Long-term Memory", prompt)
-        self.assertIn("## Long-term Memory", runtime_context)
+        self.assertNotIn("<long_term_memory>", prompt)
+        self.assertIn("<long_term_memory>", runtime_context)
 
     def test_injects_global_and_workspace_instructions_without_persisting_them(self) -> None:
         directory = self.enterContext(tempfile.TemporaryDirectory())
@@ -3383,9 +3208,9 @@ class BridgeSessionOpenTest(BridgeTestCase):
         prompt = plane.agent._context._system_prompt
 
         self.assertIn("project rule", prompt)
-        self.assertIn("<workspace>/PROJECT.md", prompt)
+        self.assertIn("&lt;workspace&gt;/PROJECT.md", prompt)
         self.assertNotIn("not configured", prompt)
-        self.assertNotIn("<workspace>/AGENTS.md", prompt)
+        self.assertNotIn("&lt;workspace&gt;/AGENTS.md", prompt)
 
     def test_reuses_runtime_until_instructions_change_between_turns(self) -> None:
         directory = self.enterContext(tempfile.TemporaryDirectory())
@@ -3467,7 +3292,7 @@ class BridgeSessionOpenTest(BridgeTestCase):
             "project rule", second_plane.agent._context._system_prompt
         )
         self.assertIn(
-            "<workspace>/PROJECT.md",
+            "&lt;workspace&gt;/PROJECT.md",
             second_plane.agent._context._system_prompt,
         )
 
@@ -3514,7 +3339,7 @@ class BridgeSessionOpenTest(BridgeTestCase):
         config = json.loads(
             (root / "provider_config.json").read_text(encoding="utf-8")
         )
-        config["providers"]["first"]["model"] = "openai/updated"
+        config["providers"]["first"]["models"]["default"]["model"] = "openai/updated"
         (root / "provider_config.json").write_text(
             json.dumps(config),
             encoding="utf-8",
@@ -3551,7 +3376,7 @@ class BridgeSessionOpenTest(BridgeTestCase):
 
         second_plane = bridge.host.planes.ensure(bridge.host.sessions)
         self.assertIsNot(second_plane, first_plane)
-        settings = second_plane.agent._execution_context.tool_settings
+        settings = second_plane.agent._tools.context.services.tool_settings
         self.assertIs(settings, second_plane.tool_settings)
         self.assertEqual(settings.web_search.provider, "exa")
         self.assertEqual(settings.web_search.api_key, "first-key")
@@ -3561,7 +3386,7 @@ class BridgeSessionOpenTest(BridgeTestCase):
         bridge.open_session(opening)
         rebound = bridge.host.planes.ensure(bridge.host.sessions)
         self.assertIs(rebound, second_plane)
-        self.assertIs(rebound.agent._execution_context.tool_settings, settings)
+        self.assertIs(rebound.agent._tools.context.services.tool_settings, settings)
 
         (root / ".env").write_text("SEARCH_KEY=second-key\n", encoding="utf-8")
         third_plane = bridge.host.planes.ensure(bridge.host.sessions)
@@ -3573,13 +3398,12 @@ class BridgeSessionOpenTest(BridgeTestCase):
         directory = self.enterContext(tempfile.TemporaryDirectory())
         root = Path(directory)
         config = {
-            "main_agent": {"provider": "first"},
-            "subagent": {"provider": ""},
+            "main_agent": {"model": "first/default"},
+            "subagent": {"model": ""},
             "providers": {
                 "first": {
-                    "model": "openai/first",
+                    "models": {"default": {"model": "openai/first", "max_context_tokens": 1000}},
                     "key": "${FIRST_KEY}",
-                    "max_context_tokens": 1000,
                 }
             },
         }
@@ -3830,7 +3654,7 @@ class SubagentRoleStartTest(BridgeTestCase):
             )
         )
         plane = bridge.host.planes.ensure(bridge.host.sessions)
-        subagents = plane.agent._tools._context.subagents
+        subagents = plane.agent._tools.context.services.subagents
         if subagents is None:
             return []
         return [role.name for role in subagents.roles]
@@ -3919,10 +3743,10 @@ class SubagentRoleStartTest(BridgeTestCase):
         main_names = {
             definition.name for definition in plane.agent._tools.definitions
         }
-        subagent = plane.agent._tools._context.subagents
+        subagent = plane.agent._tools.context.services.subagents
         assert subagent is not None
         role = subagent.roles.get("researcher")
-        role_context = plane.agent._tools._context
+        role_context = plane.agent._tools.context
         role_names = {
             definition.name
             for definition in subagent._catalog.select(
@@ -3962,7 +3786,7 @@ class PluginAgentStartTest(BridgeTestCase):
             encoding="utf-8",
         )
         for name, model in (
-            ("matched", "second"),
+            ("matched", "second/default"),
             ("fallback", "opus"),
             ("overridden", "inherit"),
         ):
@@ -3989,27 +3813,21 @@ class PluginAgentStartTest(BridgeTestCase):
                     "main_agent": {"tools": {"subagent": True}},
                 },
                 provider_config={
-                    "main_agent": {"provider": "first"},
-                    "subagent": {"provider": "first"},
+                    "main_agent": {"model": "first/default"},
+                    "subagent": {"model": "first/default"},
                     "subagent_roles": {
-                        "review-kit:overridden": {"provider": "second"}
+                        "review-kit:overridden": {"model": "second/default"}
                     },
                     "providers": {
-                        "first": {
-                            "model": "openai/first",
-                            "max_context_tokens": 1000,
-                        },
-                        "second": {
-                            "model": "openai/second",
-                            "max_context_tokens": 1000,
-                        },
+                        "first": {"models": {"default": {"model": "openai/first", "max_context_tokens": 1000}}},
+                        "second": {"models": {"default": {"model": "openai/second", "max_context_tokens": 1000}}},
                     },
                 },
             )
         )
 
         plane = bridge.host.planes.ensure(bridge.host.sessions)
-        runtime = plane.agent._tools._context.subagents
+        runtime = plane.agent._tools.context.services.subagents
         assert runtime is not None
         matched = runtime.roles.get("review-kit:matched")
         fallback = runtime.roles.get("review-kit:fallback")
@@ -4042,9 +3860,9 @@ class AnalyzeImageDerivationTest(BridgeTestCase):
         role_tools: dict | None = None,
     ) -> tuple[list[str], list[str]]:
         """Return (main agent tool names, 'researcher' role tool names)."""
-        main_agent: dict[str, object] = {"provider": "main"}
+        main_agent: dict[str, object] = {"model": "main/default"}
         if vision_provider is not None:
-            main_agent["vision_provider"] = vision_provider
+            main_agent["vision_model"] = f"{vision_provider}/default"
         directory = self.enterContext(tempfile.TemporaryDirectory())
         bridge, _ = self.make_bridge([], Path(directory))
         with patch.object(
@@ -4055,23 +3873,17 @@ class AnalyzeImageDerivationTest(BridgeTestCase):
                     Path(directory),
                     provider_config={
                         "main_agent": main_agent,
-                        "subagent": {"provider": ""},
+                        "subagent": {"model": ""},
                         "subagent_roles": role_blocks or {},
                         "providers": {
                             "main": {
-                                "model": main_model,
-                                "api": "chat_completions",
-                                "max_context_tokens": 1000,
+                                "models": {"default": {"model": main_model, "api": "chat_completions", "max_context_tokens": 1000}},
                             },
                             "seeing": {
-                                "model": VISION_MODEL,
-                                "api": "chat_completions",
-                                "max_context_tokens": 1000,
+                                "models": {"default": {"model": VISION_MODEL, "api": "chat_completions", "max_context_tokens": 1000}},
                             },
                             "blind": {
-                                "model": TEXT_MODEL,
-                                "api": "chat_completions",
-                                "max_context_tokens": 1000,
+                                "models": {"default": {"model": TEXT_MODEL, "api": "chat_completions", "max_context_tokens": 1000}},
                             },
                         },
                     },
@@ -4093,12 +3905,14 @@ class AnalyzeImageDerivationTest(BridgeTestCase):
             main_names = sorted(
                 d.name for d in plane.agent._tools.definitions
             )
-            role = plane.agent._tools._context.subagents.roles.get(
+            role = plane.agent._tools.context.services.subagents.roles.get(
                 "researcher"
             )
             role_names = sorted(
-                vision_aware_tool_names(
-                    role.tools, role.provider, role.vision_provider
+                compose_tool_names(
+                    plane.agent._tools.context.for_child(
+                        role, Session(), None, Path(directory),
+                    ).facts, role.tools,
                 )
             )
         return main_names, role_names
@@ -4106,6 +3920,7 @@ class AnalyzeImageDerivationTest(BridgeTestCase):
     def test_derives_the_single_image_tool_from_capabilities(self) -> None:
         cases = (
             ("vision model", VISION_MODEL, "seeing", "read_image"),
+            ("vision model without route", VISION_MODEL, None, "read_image"),
             ("text model with route", TEXT_MODEL, "seeing", "analyze_image"),
             ("text model without route", TEXT_MODEL, None, None),
         )
@@ -4119,35 +3934,12 @@ class AnalyzeImageDerivationTest(BridgeTestCase):
                     else:
                         self.assertEqual(image_tools, {expected})
 
-    def test_the_two_image_tools_are_never_both_registered(self) -> None:
-        """They are alternatives: one route into context, not two."""
-        for model in (VISION_MODEL, TEXT_MODEL):
-            for vision_provider in ("seeing", None):
-                with self.subTest(model=model, vision=vision_provider):
-                    main, role = self.tool_names(model, vision_provider)
-
-                    for names in (main, role):
-                        self.assertLess(
-                            len(
-                                {"read_image", "analyze_image"}
-                                & set(names)
-                            ),
-                            2,
-                        )
-
-    def test_a_text_model_without_a_vision_provider_does_not(self) -> None:
-        """Nothing to route images to, so the tool would always fail."""
-        main, role = self.tool_names(TEXT_MODEL, None)
-
-        self.assertNotIn("analyze_image", main)
-        self.assertNotIn("analyze_image", role)
-
     def test_a_role_derives_from_its_own_model(self) -> None:
         """A text-only role under a vision main agent still gets the tool."""
         main, role = self.tool_names(
             VISION_MODEL,
             "seeing",
-            role_blocks={"researcher": {"provider": "blind"}},
+            role_blocks={"researcher": {"model": "blind/default"}},
         )
 
         self.assertNotIn("analyze_image", main)
@@ -4170,14 +3962,11 @@ class CrossFileRoleValidationTest(BridgeTestCase):
             open_session_message(
                 Path(directory),
                 provider_config={
-                    "main_agent": {"provider": "first"},
-                    "subagent": {"provider": ""},
+                    "main_agent": {"model": "first/default"},
+                    "subagent": {"model": ""},
                     "subagent_roles": provider_roles,
                     "providers": {
-                        "first": {
-                            "model": "openai/first",
-                            "max_context_tokens": 1000,
-                        }
+                        "first": {"models": {"default": {"model": "openai/first", "max_context_tokens": 1000}}}
                     },
                 },
                 agent_config={
@@ -4197,13 +3986,13 @@ class CrossFileRoleValidationTest(BridgeTestCase):
             ValueError, "unknown subagent role\\(s\\): codr"
         ):
             self.start(
-                {"codr": {"provider": "first"}},
+                {"codr": {"model": "first/default"}},
                 {"coder": {"description": "Writes.", "tools": {}}},
             )
 
     def test_accepts_matching_role_names(self) -> None:
         self.start(
-            {"coder": {"provider": "first"}},
+            {"coder": {"model": "first/default"}},
             {"coder": {"description": "Writes.", "tools": {}}},
         )
 

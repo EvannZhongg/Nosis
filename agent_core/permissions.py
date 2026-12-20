@@ -69,7 +69,7 @@ class PermissionController:
         call: "ToolCall",
         context: "ToolExecutionContext",
     ) -> None:
-        route = context.execution
+        route = context.invocation.execution
         if route is None or route.scope is None:
             return
         if route.authority.allows_unattended(route.scope):
@@ -88,7 +88,7 @@ class PermissionController:
         context: "ToolExecutionContext",
         approved: bool,
     ) -> None:
-        context.session.record_user_interaction(
+        context.services.session.record_user_interaction(
             f"Tool approval: {approval_description(call)}\n"
             f"User response: {'approved' if approved else 'denied'}",
             "approval_response",

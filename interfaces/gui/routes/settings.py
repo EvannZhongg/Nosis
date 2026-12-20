@@ -12,13 +12,14 @@ def create_settings_router(settings: SettingsStore) -> APIRouter:
 
     @router.get("/api/models")
     def list_models() -> dict[str, object]:
-        default_provider, models = settings.model_options()
+        default, models = settings.model_options()
+        providers = {}
+        for ref, model in models.items():
+            name, alias = ref.split("/")
+            providers.setdefault(name, {})[alias] = {"model": model}
         return {
-            "default": default_provider,
-            "models": [
-                {"id": name, "model": model}
-                for name, model in models.items()
-            ],
+            "default": default,
+            "providers": [{"id": name, "models": entries} for name, entries in providers.items()],
         }
 
     @router.get("/api/settings")

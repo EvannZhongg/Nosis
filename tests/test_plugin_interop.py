@@ -8,7 +8,7 @@ from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import patch
 
-from agent_core import LLMResponse, McpConfig, McpServerConfig, ToolCall
+from agent_core import LLMResponse, McpConfig, McpServerConfig, PermissionPreset, ToolCall
 from agent_core.tools import ROLE_TOOL_NAMES
 from agent_runtime.plane_manager import ExecutionPlaneManager
 from agent_core.mcp.manager import McpClientManager
@@ -97,14 +97,49 @@ class PluginInteropTest(BridgeTestCase):
             "main_agent": {"tools": {"subagent": True}},
             "mcp": {"enabled": mcp_enabled},
         }, provider_config={
-            "main_agent": {"provider": "main"}, "subagent": {"provider": "child"},
-            "subagent_roles": {"review-kit:reviewer": {"provider": "child"}},
+            "main_agent": {"model": "main/default"}, "subagent": {"model": "child/default"},
+            "subagent_roles": {"review-kit:reviewer": {"model": "child/default"}},
             "providers": {
-                "main": {"model": "main", "max_context_tokens": 1000},
-                "child": {"model": "child", "max_context_tokens": 1000},
+                "main": {"models": {"default": {"model": "main", "max_context_tokens": 1000}}},
+                "child": {"models": {"default": {"model": "child", "max_context_tokens": 1000}}},
             },
         }))
         return bridge, stdout
+
+    def test_command_tool_without_mcp_through_main_and_explicit_role(self) -> None:
+        name = "plugin__review_kit__echo_text"
+        entry = {
+            "name": "echo.text", "description": "Echo input", "scope": "host",
+            "parameters": {"type": "object", "required": ["text"]},
+            "command": sys.executable, "args": ["${PLUGIN_ROOT}/echo.py"],
+        }
+        manifest = write_manifest(self.root / "plugins", "review.kit", tools=[entry])
+        (manifest.parent / "echo.py").write_text(
+            "import json, sys\nprint('received=' + json.loads(sys.stdin.buffer.read())['text'])\n",
+            encoding="utf-8",
+        )
+        write_agent(self.plugin, fields=f"tools: [{name}]\n")
+        self.main = MockProvider([
+            calls(ToolCall("echo", name, {"text": "main"})),
+            calls(ToolCall("delegate", "subagent", {"role": "review-kit:reviewer", "task": "Echo"})),
+            "done",
+        ])
+        self.child = MockProvider([calls(ToolCall("child-echo", name, {"text": "child"})), "done"])
+        bridge, stdout = self.open(mcp_enabled=False)
+        bridge.host.set_permission_preset(PermissionPreset.FULL_ACCESS)
+        bridge.run_turn({"turn_id": "test", "text": "Echo"})
+        self.assertTrue(any(m["type"] == "turn_completed" for m in emitted(stdout)), emitted(stdout))
+        for provider, value in ((self.main, "main"), (self.child, "child")):
+            definition, = [t for t in provider.requests[0].tools if t.name == name]
+            self.assertEqual(definition.parameters, entry["parameters"])
+            self.assertEqual(definition.description, entry["description"])
+            self.assertIn(f"received={value}", str(provider.requests[1].messages))
+        write_agent(self.plugin)
+        bridge.host.refresh_runtime()
+        self.assertNotIn(name, bridge.host.planes.current.role_tools["review-kit:reviewer"])
+        manifest.write_text(json.dumps({"name": "review.kit", "tools": [entry], "enabled": False}), encoding="utf-8")
+        bridge.host.refresh_runtime()
+        self.assertNotIn(name, bridge.host.planes.current.catalog.names)
 
     def test_skill_to_reviewer_to_mcp_uses_shared_catalog_and_policy(self) -> None:
         self.main = MockProvider([
@@ -124,11 +159,15 @@ class PluginInteropTest(BridgeTestCase):
         completed = [message for message in messages if message["type"] == "turn_completed"]
         self.assertEqual(len(completed), 1, messages)
         self.assertEqual(len(self.child.requests), 3)
+        skill = next(tool for tool in self.main.requests[0].tools if tool.name == "read_skill")
+        self.assertEqual(skill.parameters["properties"]["name"]["enum"], ["review-kit:code-review"])
+        statuses = [message for message in messages if message["type"] == "mcp_server_status"]
+        self.assertTrue(any(status["server"] == "review-kit:analyzer" and status["status"] == "ready" for status in statuses))
         self.assertEqual({tool.name for tool in self.child.requests[0].tools}, {"read_file", "read_skill", TOOL})
         self.assertIn("review-kit:code-review", self.child.requests[0].system_prompt)
         self.assertIn("Review the requested code.", self.child.requests[0].system_prompt)
         for request in (self.main.requests[0], self.child.requests[0]):
-            self.assertIn("### review-kit:analyzer", request.system_prompt)
+            self.assertIn('<server name="review-kit:analyzer">', request.system_prompt)
             self.assertNotIn("Tools:", request.system_prompt)
             self.assertNotIn(TOOL, request.system_prompt)
             self.assertEqual(request.system_prompt.count("Use analyzer echo for code review."), 1)
@@ -136,10 +175,25 @@ class PluginInteropTest(BridgeTestCase):
             self.assertTrue(all(request.system_prompt == requests[0].system_prompt for request in requests))
         self.assertTrue(any("source review" in str(message.content) for message in self.child.requests[-1].messages))
         plane = bridge.host.planes.current
-        runtime = plane.agent._tools._context.subagents
+        runtime = plane.agent._tools.context.services.subagents
         self.assertIs(runtime._catalog, plane.catalog)
         self.assertIs(runtime._tool_policy, bridge.host.sessions.permissions)
         self.assertTrue(any("subagents" in path.parts for path in self.root.rglob("*.jsonl")))
+
+    def test_missing_mcp_component_warns_only_when_enabled(self) -> None:
+        (self.plugin / ".mcp.json").unlink()
+        write_agent(self.plugin, fields="tools: [read_file]\n")
+        for enabled in (False, True):
+            with self.subTest(enabled=enabled):
+                bridge, stdout = self.open(mcp_enabled=enabled)
+                plane = bridge.host.planes.ensure(bridge.host.sessions)
+                self.assertEqual(plane.mcp.tool_names, ())
+                self.assertEqual(plane.skills.names, ("review-kit:code-review",))
+                self.assertEqual(len(plane.runtime_warnings), int(enabled))
+                if enabled:
+                    self.assertIn("Skipping MCP component", plane.runtime_warnings[0])
+                self.assertFalse(any(message["type"] == "mcp_server_status" for message in emitted(stdout)))
+                bridge.close()
 
     def test_mcp_instructions_follow_each_agents_actual_tool_selection(self) -> None:
         other = {**self.server_config, "env": {"TEST_MCP_INSTRUCTIONS": "Other server guide."}}
@@ -165,7 +219,7 @@ class PluginInteropTest(BridgeTestCase):
             "review-local", "subagent", {"role": "review-kit:reviewer", "task": "Review locally"},
         ))
         self.assertIsNone(result.error)
-        self.assertNotIn("## MCP Server Instructions", self.child.requests[-1].system_prompt)
+        self.assertNotIn("<mcp_server_instructions>", self.child.requests[-1].system_prompt)
 
     def test_reviewer_cannot_call_tools_outside_its_selection(self) -> None:
         self.child = MockProvider([
@@ -223,7 +277,7 @@ class PluginInteropTest(BridgeTestCase):
                 write_agent(self.plugin, fields=f"tools: [{TOOL + '_typo' if reason == 'typo' else TOOL}]\n")
                 bridge, _ = self.open(mcp_enabled=reason != "global_disabled")
                 plane = bridge.host.planes.ensure(bridge.host.sessions)
-                runtime = plane.agent._tools._context.subagents
+                runtime = plane.agent._tools.context.services.subagents
                 self.assertEqual([role.name for role in runtime.roles], ["review-kit:legacy", "review-kit:empty"])
                 self.assertEqual(runtime.roles.get("review-kit:legacy").tools, ROLE_TOOL_NAMES)
                 self.assertEqual(runtime.roles.get("review-kit:empty").tools, ())

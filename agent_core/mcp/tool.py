@@ -1,6 +1,5 @@
 import base64
 import binascii
-import re
 import uuid
 from io import BytesIO
 from pathlib import Path
@@ -10,23 +9,15 @@ from ..media import image_extension, probe_image_stream
 from ..content import ImagePart
 from ..files import bind_file
 from ..tools import JSONValue, Tool, ToolDefinition, ToolOutput
-from ..tools.context import ToolExecutionContext
+from ..tools.base import namespaced_tool_name
+from ..tools.context import ToolCapabilityFacts, ToolExecutionContext
 
 if TYPE_CHECKING:
     from .manager import McpClientManager
 
 
-_INVALID_TOOL_NAME = re.compile(r"[^A-Za-z0-9_-]")
-
-
 def qualified_tool_name(server_name: str, tool_name: str) -> str:
-    server_name = _INVALID_TOOL_NAME.sub("_", server_name)
-    normalized = _INVALID_TOOL_NAME.sub("_", tool_name)
-    if not server_name or not normalized:
-        raise ValueError(
-            f"MCP server '{server_name}' returned an empty tool name"
-        )
-    return f"mcp__{server_name}__{normalized}"
+    return namespaced_tool_name("mcp", server_name, tool_name)
 
 
 class McpTool(Tool):
@@ -52,10 +43,10 @@ class McpTool(Tool):
             parameters=input_schema,
         )
 
-    def available(self, context: ToolExecutionContext) -> bool:
-        return context.mcp is not None
+    def available(self, facts: ToolCapabilityFacts) -> bool:
+        return facts.mcp
 
-    def definition(self, context: ToolExecutionContext) -> ToolDefinition:
+    def definition(self, facts: ToolCapabilityFacts) -> ToolDefinition:
         return self._definition
 
     def execute(
@@ -63,14 +54,14 @@ class McpTool(Tool):
         arguments: dict[str, JSONValue],
         context: ToolExecutionContext,
     ) -> JSONValue | ToolOutput:
-        manager: "McpClientManager | None" = context.mcp
+        manager: "McpClientManager | None" = context.services.mcp
         if manager is None:
             raise ValueError("this runtime has no MCP client manager")
         result = manager.call_tool(
             self.server_name,
             self.remote_name,
             arguments,
-            cancellation=context.cancellation,
+            cancellation=context.invocation.cancellation,
         )
         return _adapt_result_media(result, context)
 
@@ -104,7 +95,7 @@ def _adapt_result_media(
             ) from error
         info = probe_image_stream(BytesIO(payload), len(payload))
         relative = Path(".nosis/attachments") / f"mcp-{uuid.uuid4().hex}{suffix}"
-        with bind_file(context.workspace.path, relative, create_parents=True) as file:
+        with bind_file(context.services.workspace.path, relative, create_parents=True) as file:
             file.write(payload, replace=False, mode=None)
         stored = relative.as_posix()
         attachments.append(

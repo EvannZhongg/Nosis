@@ -7,6 +7,7 @@ from .authority import (
     ExecutionScope,
 )
 from .executor import CommandExecutor
+from .sandbox.base import FilesystemAccess, NetworkAccess
 
 if TYPE_CHECKING:
     from ..tools.base import ToolCall
@@ -16,10 +17,17 @@ WORKSPACE_WRITE_TOOLS = frozenset({"apply_patch", "edit_file", "write_file"})
 
 
 @dataclass(frozen=True)
+class DeclaredCommand:
+    argv: tuple[str, ...]
+    scope: ExecutionScope
+
+
+@dataclass(frozen=True)
 class ResolvedExecution:
     scope: ExecutionScope | None
     authority: ExecutionAuthority
     executor: CommandExecutor | None = None
+    command: DeclaredCommand | None = None
 
 
 AuthoritySource = ExecutionAuthority | Callable[[], ExecutionAuthority]
@@ -47,23 +55,23 @@ class ExecutionRouter:
         return source() if callable(source) else source
 
     @property
-    def workspace_policy(self) -> object | None:
-        return getattr(self._workspace_executor, "policy", None)
+    def workspace_write_restricted(self) -> bool:
+        policy = getattr(self._workspace_executor, "policy", None)
+        return getattr(policy, "host_filesystem", None) is FilesystemAccess.WRITE_RESTRICTED
 
-    def resolve(self, call: "ToolCall") -> ResolvedExecution:
+    @property
+    def workspace_network_allowed(self) -> bool:
+        policy = getattr(self._workspace_executor, "policy", None)
+        return getattr(policy, "network", None) is NetworkAccess.ALLOW
+
+    def resolve(
+        self, call: "ToolCall", command: DeclaredCommand | None = None,
+    ) -> ResolvedExecution:
         authority = self.authority
-        if call.name in {"shell", "_hook_command"}:
-            scope = self._shell_scope(call.arguments, authority)
-            return ResolvedExecution(
-                scope=scope,
-                authority=authority,
-                executor=(
-                    self._workspace_executor
-                    if scope is ExecutionScope.WORKSPACE
-                    else self._host_executor
-                ),
-            )
-        if call.name in WORKSPACE_WRITE_TOOLS:
+        runs_command = command is not None or call.name in {"shell", "_hook_command"}
+        if runs_command:
+            scope = command.scope if command is not None else self._shell_scope(call.arguments, authority)
+        elif call.name in WORKSPACE_WRITE_TOOLS:
             scope = ExecutionScope.WORKSPACE
         elif call.name in {"computer_action", "computer_screenshot"} or self._host_tool(call.name):
             scope = ExecutionScope.HOST
@@ -73,7 +81,14 @@ class ExecutionRouter:
             raise PermissionError(
                 f"execution scope '{scope.value}' exceeds authority"
             )
-        return ResolvedExecution(scope=scope, authority=authority)
+        executor = None
+        if runs_command:
+            executor = (
+                self._workspace_executor
+                if scope is ExecutionScope.WORKSPACE
+                else self._host_executor
+            )
+        return ResolvedExecution(scope, authority, executor, command)
 
     def close(self) -> None:
         try:
@@ -95,8 +110,4 @@ class ExecutionRouter:
             raise ValueError(
                 "execution scope must be 'workspace' or 'host'"
             ) from error
-        if not authority.allows(scope):
-            raise PermissionError(
-                f"execution scope '{scope.value}' exceeds authority"
-            )
         return scope

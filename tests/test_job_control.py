@@ -11,7 +11,7 @@ from unittest.mock import patch
 
 from agent_core import (
     CommandExecutionResult, ExecutionRouter, JobContext, JobControlTool, JobManager, JobResult,
-    JsonlSessionStore, ListDirectoryTool, Session, ShellTool, ToolCall, ToolExecutionContext,
+    JsonlSessionStore, ListDirectoryTool, Session, ShellTool, ToolCall, ToolExecutionContext, ToolInvocation, ToolRuntimeServices,
     ToolResultNormalizer, Workspace, builtin_catalog,
 )
 from agent_core.jobs import JobCancellationTimeout
@@ -23,10 +23,10 @@ class JobControlTest(unittest.TestCase):
         self.session = Session("parent")
         self.session.begin_turn("turn")
         self.jobs = JobManager(self.session, max_workers=1)
-        self.context = ToolExecutionContext(
+        self.context = ToolExecutionContext(ToolRuntimeServices(
             workspace=Workspace(Path(__file__).parent), session=self.session,
             jobs=self.jobs,
-        )
+        ))
         self.tool = JobControlTool()
         def close_jobs():
             with suppress(CancellationIncompleteError):
@@ -174,7 +174,10 @@ class JobControlTest(unittest.TestCase):
                 try:
                     return ListDirectoryTool().execute(
                         {"path": ".", "recursive": True, "glob": "*.py"},
-                        replace(self.context, workspace=workspace, cancellation=job.cancellation),
+                        ToolExecutionContext(
+                            replace(self.context.services, workspace=workspace),
+                            ToolInvocation(cancellation=job.cancellation),
+                        ),
                     )
                 finally:
                     finished.set()
@@ -292,13 +295,15 @@ class JobControlTest(unittest.TestCase):
 
                 with tempfile.TemporaryDirectory() as directory:
                     self.jobs.set_result_normalizer(ToolResultNormalizer(
-                        self.context.workspace, self.session.session_id,
+                        self.context.services.workspace, self.session.session_id,
                         sessions_directory=Path(directory),
                     ))
                     router = ExecutionRouter(Executor(), Executor())
                     arguments = {"command": "command", "background": True, "timeout_seconds": 1}
                     call = ToolCall("shell-call", "shell", arguments)
-                    context = replace(self.context, execution=router.resolve(call))
+                    context = ToolExecutionContext(
+                        self.context.services, ToolInvocation(execution=router.resolve(call)),
+                    )
                     handle = ShellTool().execute(arguments, context)
                     self.jobs.wait_for_idle()
                     snapshot = self.call("get", handle["job_id"])["job"]
@@ -319,7 +324,8 @@ class JobControlTest(unittest.TestCase):
 
         arguments = {"command": "pwd"}
         router = ExecutionRouter(Executor(), Executor())
-        context = replace(self.context, execution=router.resolve(ToolCall("call", "shell", arguments)))
+        route = router.resolve(ToolCall("call", "shell", arguments))
+        context = ToolExecutionContext(self.context.services, ToolInvocation(execution=route))
         result = ShellTool().execute(arguments, context)
         self.assertEqual(result["stdout"], "done")
         self.assertEqual(self.session.jobs, {})
@@ -442,14 +448,14 @@ class JobControlTest(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, "unknown job_id"):
                 self.call(action, "missing")
         catalog = builtin_catalog()
-        schema = self.tool.definition(self.context).parameters
+        schema = self.tool.definition(self.context.facts).parameters
         self.assertEqual(schema["properties"]["action"]["enum"], ["get", "cancel"])
         timeout = schema["properties"]["timeout_ms"]
         self.assertEqual(timeout["type"], "integer")
         self.assertEqual((timeout["minimum"], timeout["default"], timeout["maximum"]), (0, 0, 900_000))
         self.assertEqual(schema["required"], ["action", "job_id"])
         self.assertEqual(len(catalog.select(("job_control",), self.context).definitions), 1)
-        child = replace(self.context, jobs=None)
+        child = ToolExecutionContext(replace(self.context.services, jobs=None))
         self.assertEqual(catalog.select(("job_control",), child).definitions, ())
 
 

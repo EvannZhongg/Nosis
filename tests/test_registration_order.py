@@ -7,6 +7,7 @@ import unittest
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, patch
+from xml.etree.ElementTree import fromstring
 
 from agent_core import (
     AgentConfig,
@@ -14,6 +15,7 @@ from agent_core import (
     Session,
     SkillLoader,
     ToolExecutionContext,
+    ToolRuntimeServices,
     Workspace,
     builtin_catalog,
 )
@@ -22,6 +24,7 @@ from agent_core.llm import LLMRequest
 from agent_core.mcp.config import load_mcp_config
 from agent_core.mcp.manager import McpClientManager
 from agent_core.mcp.tool import McpTool
+from agent_core.prompting import render_system_prompt
 from agent_core.providers.base import _request_tools
 from agent_core.tools.config import TOOL_NAMES, load_tool_config
 from agent_runtime.config import configured_skill_sources
@@ -38,7 +41,7 @@ class RegistrationOrderTest(unittest.TestCase):
                 self.assertEqual(config.enabled, TOOL_NAMES)
 
     def test_tool_selection_and_provider_preserve_requested_order(self):
-        context = ToolExecutionContext(Workspace(Path.cwd()), Session())
+        context = ToolExecutionContext(ToolRuntimeServices(Workspace(Path.cwd()), Session()))
         catalog = builtin_catalog()
         requested = ("list_directory", "read_file", "search_files")
         self.assertNotEqual(catalog.names[:3], requested)
@@ -133,9 +136,9 @@ class RegistrationOrderTest(unittest.TestCase):
                         *manager.skill_sources(),
                     ))
                 self.assertEqual(registry.names, expected)
-                context = ToolExecutionContext(
+                context = ToolExecutionContext(ToolRuntimeServices(
                     Workspace(root), Session(), skills=registry,
-                )
+                ))
                 definition, = builtin_catalog().select(
                     ("read_skill",), context,
                 ).definitions
@@ -143,13 +146,11 @@ class RegistrationOrderTest(unittest.TestCase):
                     definition.parameters["properties"]["name"]["enum"],
                     list(expected),
                 )
-                entries = tuple(
-                    line.split(": ", 1)[0][2:]
-                    for line in registry.prompt_section().splitlines()
-                    if line.startswith("- ")
-                )
+                prompt = render_system_prompt("", context.services.workspace, registry)
+                catalog = fromstring(prompt)
+                entries = tuple(skill.attrib["name"] for skill in catalog.findall("skill"))
                 self.assertEqual(entries, expected)
-                snapshots.append((registry.prompt_section(), definition))
+                snapshots.append((prompt, definition))
             self.assertEqual(*snapshots)
 
     def test_mcp_connection_completion_does_not_change_server_order(self):
@@ -187,9 +188,9 @@ class RegistrationOrderTest(unittest.TestCase):
                         self.assertEqual(tuple(entry.instructions for entry in instructions), tuple(
                             f"Use {name}." for name in server_names
                         ))
-                        context = ToolExecutionContext(
+                        context = ToolExecutionContext(ToolRuntimeServices(
                             Workspace(Path.cwd()), Session(), mcp=manager,
-                        )
+                        ))
                         definitions = builtin_catalog().extend(tools).select(
                             manager.tool_names, context,
                         ).definitions
@@ -219,9 +220,9 @@ class RegistrationOrderTest(unittest.TestCase):
                 for index, names in enumerate(pages)
             ]))
             tools = asyncio.run(manager._discover_tools(session, config.servers[0]))
-            context = ToolExecutionContext(
+            context = ToolExecutionContext(ToolRuntimeServices(
                 Workspace(Path.cwd()), Session(), mcp=manager,
-            )
+            ))
             definitions = builtin_catalog().extend(tools).select(
                 (tool.name for tool in tools), context,
             ).definitions

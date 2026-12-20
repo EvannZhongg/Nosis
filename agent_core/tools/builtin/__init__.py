@@ -9,6 +9,7 @@ from .computer_screenshot import ComputerScreenshotTool
 from .computer_action import ComputerActionTool
 from .read_skill import ReadSkillTool
 from .search_files import SearchFilesTool
+from .search_history import SearchHistoryTool
 from .shell import ShellTool
 from .web_search import WebSearchTool
 from .web_fetch import WebFetchTool
@@ -40,6 +41,7 @@ def builtin_catalog():
             GenerateImageTool(),
             PresentFileTool(),
             SearchFilesTool(),
+            SearchHistoryTool(),
             ListDirectoryTool(),
             ShellTool(),
             WebSearchTool(),
@@ -74,6 +76,7 @@ __all__ = [
     "ComputerActionTool",
     "ReadSkillTool",
     "SearchFilesTool",
+    "SearchHistoryTool",
     "ShellTool",
     "SubagentTool",
     "JobControlTool",

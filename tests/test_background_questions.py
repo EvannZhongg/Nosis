@@ -25,7 +25,8 @@ class BackgroundQuestionsTest(BridgeTestCase):
         self.jobs = self.bridge.host.sessions.jobs
         self.session.begin_turn("first")
         self.control = TurnControl()
-        self.context = replace(plane.agent._execution_context, cancellation=self.control)
+        base = plane.agent._tools.context
+        self.context = replace(base, invocation=replace(base.invocation, cancellation=self.control))
 
     def ask(self, question="Choose?"):
         return AskUserTool().execute(
@@ -78,7 +79,7 @@ class BackgroundQuestionsTest(BridgeTestCase):
         handle = AskUserTool().execute({"questions": questions}, self.context)
         self.assertEqual(len(self.jobs.list()), 1)
         self.assertEqual(
-            {item.context.job_id for item in self.bridge._interactions.values()},
+            {item.context.invocation.job_id for item in self.bridge._interactions.values()},
             {handle["job_id"]},
         )
         self.assertEqual(self.bridge._question["progress"], {"current": 1, "total": 3})
@@ -242,6 +243,7 @@ class BackgroundQuestionsTest(BridgeTestCase):
         restored = Session(self.session.session_id)
         for event in self.session.journal:
             restored.apply_event(event)
+        restored.recover()
         restored.begin_turn("next")
         self.assertTrue(restored.deliver_job_results(datetime.now(timezone.utc)))
         self.assertIn(
@@ -427,7 +429,7 @@ class BackgroundQuestionsTest(BridgeTestCase):
         class AnsweringProvider(SequencedProvider):
             def stream(self, request, on_text_delta, on_reasoning_delta=None):
                 if len(self.requests) == 1:
-                    test.assertIn("[Active Jobs]", str(request))
+                    test.assertIn("<active_jobs>", str(request))
                     test.answer(text="use SQLite")
                     test.assertFalse(any(anchor.source == "question_response" for anchor in test.session.user_anchors))
                 return super().stream(request, on_text_delta, on_reasoning_delta)
@@ -462,7 +464,7 @@ class BackgroundQuestionsTest(BridgeTestCase):
         )
         tools = ToolCatalog((AskUserTool(),)).select(("ask_user",), self.context)
         self.session.finish_turn("completed")
-        agent = Agent(provider, self.session, "system", CONSOLIDATOR_PROMPT, CONFIG, tools, self.context)
+        agent = Agent(provider, "system", CONSOLIDATOR_PROMPT, CONFIG, tools)
         result = agent.run("start", turn_id="agent")
         self.assertEqual(result.content, "I will use SQLite.")
         self.assertEqual(len(provider.requests), 3)
@@ -544,7 +546,7 @@ class BackgroundQuestionsTest(BridgeTestCase):
         tools = ToolCatalog((AskUserTool(), JobControlTool())).select(("ask_user", "job_control"), self.context)
         waiter = JobGetWaiter()
         self.session.finish_turn("completed")
-        agent = Agent(provider, self.session, "system", CONSOLIDATOR_PROMPT, CONFIG, tools, self.context)
+        agent = Agent(provider, "system", CONSOLIDATOR_PROMPT, CONFIG, tools)
         with patch("agent_core.jobs.Event", return_value=waiter), ThreadPoolExecutor(1) as pool:
             result = pool.submit(agent.run, "start", turn_id="agent")
             self.assertTrue(waiter.entered.wait(2))
@@ -561,8 +563,8 @@ class BackgroundQuestionsTest(BridgeTestCase):
         from tests.test_user_anchor_window import UserAnchorWindowTest
 
         self.jobs.set_result_normalizer(ToolResultNormalizer(
-            self.context.workspace, self.session.session_id,
-            max_chars=256, sessions_directory=self.context.sessions_directory,
+            self.context.services.workspace, self.session.session_id,
+            max_chars=256, sessions_directory=self.context.services.sessions_directory,
         ))
         handle = self.ask("Detailed preference?")
         answer = "完整回答\n" * 3000
@@ -637,6 +639,7 @@ class ExternalJobFailureTest(unittest.TestCase):
         replayed = Session()
         for event in session.journal:
             replayed.apply_event(event)
+        replayed.recover()
         replayed.begin_turn("next")
         self.assertFalse(replayed.deliver_job_results(datetime.now(timezone.utc)))
         self.assertEqual(len(replayed.user_anchors), 1)

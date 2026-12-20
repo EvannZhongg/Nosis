@@ -39,7 +39,9 @@ PROMPT_FILENAMES = (
     "GlobalMemory.md",
     "WorkspaceMemory.md",
     "SessionTitle.md",
+    "SessionSummary.md",
 )
+CONFIG_ID = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]*")
 _ENV_REFERENCE = re.compile(r"\$\{([A-Za-z_][A-Za-z0-9_]*)\}")
 
 
@@ -88,6 +90,7 @@ class PromptTemplates:
     global_memory: str
     workspace_memory: str
     session_title: str
+    session_summary: str
 
 
 def default_config_directory() -> Path:
@@ -345,13 +348,16 @@ def load_prompt_templates(directory: Path) -> PromptTemplates:
         session_title=(
             (directory / "SessionTitle.md").read_text(encoding="utf-8").strip()
         ),
+        session_summary=(
+            (directory / "SessionSummary.md").read_text(encoding="utf-8").strip()
+        ),
     )
 
 
 def _read_config(
     path: Path,
 ) -> tuple[str, dict[str, object], dict[str, object], dict[str, object], dict[str, object]]:
-    """Return main provider, providers, main_agent, subagent, role overrides."""
+    """Return default model reference, providers, main_agent, subagent, role overrides."""
     with path.open(encoding="utf-8") as file:
         data = json.load(file)
     return _parse_config(data)
@@ -364,7 +370,7 @@ def _parse_config(
     main_agent = data.get("main_agent")
     if not isinstance(main_agent, dict):
         raise ValueError("config field 'main_agent' must be an object")
-    provider = main_agent.get("provider")
+    default = main_agent.get("model")
     subagent = data.get("subagent", {})
     if not isinstance(subagent, dict):
         raise ValueError("config field 'subagent' must be an object")
@@ -377,16 +383,12 @@ def _parse_config(
                 f"config field 'subagent_roles.{name}' must be an object"
             )
     providers = data.get("providers")
-    if not isinstance(provider, str) or not provider.strip():
-        raise ValueError(
-            "config field 'main_agent.provider' must be a non-empty string"
-        )
-    provider = provider.strip()
+    if not isinstance(default, str) or not default.strip():
+        raise ValueError("config field 'main_agent.model' must be a non-empty string")
     if not isinstance(providers, dict):
         raise ValueError("config field 'providers' must be an object")
-    if provider not in providers:
-        raise ValueError(f"provider '{provider}' is not configured")
-    return provider, providers, main_agent, subagent, roles
+    _model_entry(providers, default.strip())
+    return default.strip(), providers, main_agent, subagent, roles
 
 
 def configured_role_names(path: Path) -> frozenset[str]:
@@ -401,7 +403,7 @@ def _resolve_field(
     subagent: dict[str, object],
     roles: dict[str, object],
 ) -> str | None:
-    """Resolve one provider field down the role → subagent → main chain.
+    """Resolve one model field down the role → subagent → main chain.
 
     An empty string means "inherit", so the chain keeps walking instead of
     stopping at a key that merely exists. A role's own block is consulted
@@ -430,19 +432,74 @@ def _provider_entry(
     providers: dict[str, object],
     provider: str,
 ) -> dict[str, object]:
+    if not CONFIG_ID.fullmatch(provider):
+        raise ValueError(f"invalid provider id: {provider}")
     selected = providers.get(provider)
     if not isinstance(selected, dict):
         raise ValueError(f"provider '{provider}' is not configured")
     return selected
 
 
-def _model_name(selected: dict[str, object], provider: str) -> str:
-    model = selected.get("model")
+def _provider_models(providers: dict[str, object], name: str) -> dict[str, object]:
+    models = _provider_entry(providers, name).get("models")
+    if not isinstance(models, dict) or not models:
+        raise ValueError(f"provider '{name}' must have a non-empty models object")
+    for alias in models:
+        if not CONFIG_ID.fullmatch(alias):
+            raise ValueError(f"invalid model profile id for provider '{name}': {alias}")
+    return models
+
+
+def _model_entry(providers: dict[str, object], ref: str) -> dict[str, object]:
+    name, _, alias = ref.partition("/")
+    entry = _provider_models(providers, name).get(alias)
+    if not isinstance(entry, dict):
+        raise ValueError(f"model '{ref}' is not configured")
+    return entry
+
+
+def model_settings(entry: object, ref: str) -> dict[str, object]:
+    """Validate a model profile without exposing or resolving credentials."""
+    if not isinstance(entry, dict):
+        raise ValueError(f"model '{ref}' must be an object")
+    unknown = set(entry) - {
+        "model", "api", "max_context_tokens", "reasoning_effort", "reasoning_parameters",
+    }
+    if unknown:
+        raise ValueError(f"unknown settings for '{ref}': {', '.join(sorted(unknown))}")
+    model = entry.get("model")
     if not isinstance(model, str) or not model.strip():
-        raise ValueError(
-            f"provider '{provider}' field 'model' must be a non-empty string"
-        )
-    return model.strip()
+        raise ValueError(f"model '{ref}' field 'model' must be a non-empty string")
+    result: dict[str, object] = {"model": model.strip()}
+    limit = _optional_positive_integer(entry, "max_context_tokens", ref)
+    if limit is not None:
+        result["max_context_tokens"] = limit
+    effort = entry.get("reasoning_effort")
+    if effort is not None:
+        result["reasoning_effort"] = normalize_semantic_effort(effort)
+    parameters = entry.get("reasoning_parameters")
+    if parameters is not None:
+        if not isinstance(parameters, dict):
+            raise ValueError(f"model '{ref}' field 'reasoning_parameters' must be an object")
+        result["reasoning_parameters"] = validate_reasoning_parameters(parameters)
+    api = entry.get("api")
+    if api is not None:
+        if not isinstance(api, str) or api not in OPENAI_APIS:
+            raise ValueError("model api must be responses or chat_completions")
+        result["api"] = api
+    return result
+
+
+def _connection(providers: dict[str, object], name: str) -> tuple[str | None, str | None]:
+    provider = _provider_entry(providers, name)
+    url = _optional_string(provider, "url", name)
+    key = _optional_string(provider, "key", name)
+    key_env = environment_reference(key)
+    if key_env is not None:
+        key = os.environ.get(key_env)
+        if not key:
+            raise ValueError(f"environment variable '{key_env}' is required for provider '{name}'")
+    return url, key
 
 
 def load_model_options(path: Path) -> tuple[str, dict[str, str]]:
@@ -452,82 +509,28 @@ def load_model_options(path: Path) -> tuple[str, dict[str, str]]:
 
 
 def parse_model_options(document: dict[str, object]) -> tuple[str, dict[str, str]]:
-    """Return the default provider name and every provider's model name.
-
-    Keys are deliberately not resolved: listing the choices must not
-    require a key for providers the user is not using.
-    """
+    """Index provider/profile references without resolving provider credentials."""
     default, providers, _, _, _ = _parse_config(document)
-    return default, {
-        name: _model_name(_provider_entry(providers, name), name)
-        for name in providers
-    }
-
-
-def load_config_with_name(
-    path: Path,
-    provider: str | None = None,
-    *,
-    role: str | None = None,
-) -> tuple[str, ModelConfig]:
-    default, providers, _, subagent, roles = _read_config(path)
-    # A role or the subagent default overrides the interface's choice; the
-    # main agent's own provider is the caller's default, not an override.
-    configured = _resolve_field(
-        "provider", role, {}, subagent, roles
-    )
-    if configured is not None:
-        provider = configured
-    provider = default if provider is None else provider
-    selected = _provider_entry(providers, provider)
-    model = _model_name(selected, provider)
-
-    url = _optional_string(selected, "url", provider)
-    key = _optional_string(selected, "key", provider)
-    max_context_tokens = _optional_positive_integer(
-        selected,
-        "max_context_tokens",
-        provider,
-    )
-    reasoning_effort = selected.get("reasoning_effort")
-    if reasoning_effort is not None:
-        reasoning_effort = normalize_semantic_effort(reasoning_effort)
-    reasoning_parameters = selected.get("reasoning_parameters", {})
-    if not isinstance(reasoning_parameters, dict):
-        raise ValueError(
-            f"provider '{provider}' field 'reasoning_parameters' must be an object"
-        )
-    reasoning_parameters = validate_reasoning_parameters(reasoning_parameters)
-    api = selected.get("api")
-    if api is not None and (not isinstance(api, str) or api not in OPENAI_APIS):
-        raise ValueError("provider api must be responses or chat_completions")
-    key_env = environment_reference(key)
-    if key_env is not None:
-        key = os.environ.get(key_env)
-        if not key:
-            raise ValueError(
-                f"environment variable '{key_env}' is required "
-                f"for provider '{provider}'"
-            )
-
-    return provider, ModelConfig(
-        model=model,
-        url=url,
-        key=key,
-        max_context_tokens=max_context_tokens,
-        reasoning_effort=reasoning_effort,
-        reasoning_parameters=reasoning_parameters,
-        api=api,
-    )
+    options = {}
+    for name in providers:
+        for alias, entry in _provider_models(providers, name).items():
+            ref = f"{name}/{alias}"
+            options[ref] = model_settings(entry, ref)["model"]
+    return default, options
 
 
 def load_config(
     path: Path,
-    provider: str | None = None,
+    model_ref: str | None = None,
     *,
     role: str | None = None,
 ) -> ModelConfig:
-    return load_config_with_name(path, provider, role=role)[1]
+    default, providers, _, subagent, roles = _read_config(path)
+    selected = default if model_ref is None else model_ref
+    ref = _resolve_field("model", role, {}, subagent, roles) or selected
+    settings = model_settings(_model_entry(providers, ref), ref)
+    url, key = _connection(providers, ref.partition("/")[0])
+    return ModelConfig(url=url, key=key, **settings)
 
 
 def load_vision_config(
@@ -537,7 +540,7 @@ def load_vision_config(
 ) -> ModelConfig | None:
     """Resolve the vision provider for an agent, or None when unset.
 
-    The provider is taken from ``vision_provider`` down the
+    The provider is taken from ``vision_model`` down the
     role → subagent → main_agent chain, and must be declared: routing a
     user's images to a second provider is a privacy and cost decision, so
     it is never inferred. ``None`` means this agent has no way to see an
@@ -545,7 +548,7 @@ def load_vision_config(
     """
     _, _, main_agent, subagent, roles = _read_config(path)
     configured = _resolve_field(
-        "vision_provider", role, main_agent, subagent, roles
+        "vision_model", role, main_agent, subagent, roles
     )
     if configured is None:
         return None
@@ -561,12 +564,12 @@ def load_fast_config(path: Path) -> ModelConfig | None:
     route = document.get("fast_model", {})
     if not isinstance(route, dict):
         raise ValueError("config field 'fast_model' must be an object")
-    provider = route.get("provider", "")
-    if provider in (None, ""):
+    model_ref = route.get("model", "")
+    if model_ref in (None, ""):
         return None
-    if not isinstance(provider, str) or not provider.strip():
-        raise ValueError("config field 'fast_model.provider' must name a configured provider")
-    return load_config(path, provider.strip())
+    if not isinstance(model_ref, str) or not model_ref.strip():
+        raise ValueError("config field 'fast_model.model' must name a configured model")
+    return load_config(path, model_ref.strip())
 
 
 def load_image_generation_config(
@@ -593,12 +596,12 @@ def load_image_generation_config(
             "config field 'image_generation.model' must be a non-empty string"
         )
     provider = provider.strip()
-    connection = load_config(path, provider)
+    url, key = _connection(_parse_config(document)[1], provider)
     return ImageGenerationConfig(
         provider=provider,
         model=model.strip(),
-        url=connection.url,
-        key=connection.key,
+        url=url,
+        key=key,
         default_aspect_ratio=_optional_image_setting(
             value, "default_aspect_ratio"
         ),
@@ -615,10 +618,10 @@ def _is_vision_capable(config: ModelConfig) -> bool:
     ).input_modalities
 
 
-def _ensure_vision_capable(config: ModelConfig, provider: str) -> None:
+def _ensure_vision_capable(config: ModelConfig, model_ref: str) -> None:
     if not _is_vision_capable(config):
         raise ValueError(
-            f"provider '{provider}' configured as vision_provider "
+            f"model '{model_ref}' configured as vision_model "
             "does not support image input"
         )
 

@@ -13,11 +13,11 @@ from agent_runtime.settings import (
 
 
 PROVIDERS = {
-    "main_agent": {"provider": "first", "vision_provider": ""},
-    "fast_model": {"provider": ""},
-    "subagent": {"provider": "", "vision_provider": ""},
+    "main_agent": {"model": "first/default", "vision_model": ""},
+    "fast_model": {"model": ""},
+    "subagent": {"model": "", "vision_model": ""},
     "subagent_roles": {},
-    "providers": {"first": {"model": "openai/first", "key": "${FIRST_KEY}"}},
+    "providers": {"first": {"models": {"default": {"model": "openai/first"}}, "key": "${FIRST_KEY}"}},
 }
 
 AGENT = {
@@ -77,7 +77,10 @@ class SettingsStoreTest(unittest.TestCase):
 
         for key in ("${}", "${bad name}", "${1SECRET}", "${A-B}", "${A}${B}", "prefix${A}"):
             with self.subTest(key=key):
-                document = {**PROVIDERS, "providers": {"first": {"model": "openai/first", "key": key}}}
+                document = {**PROVIDERS, "providers": {"first": {
+                    "models": {"default": {"model": "openai/first"}},
+                    "key": key,
+                }}}
                 self.store.provider_path.write_text(json.dumps(document), encoding="utf-8")
                 self.assertEqual(self.store.snapshot()["providers"][0]["credential"], {
                     "source": "inline", "env_name": None, "configured": True,
@@ -101,23 +104,32 @@ class SettingsStoreTest(unittest.TestCase):
 
     def test_provider_save_is_validated_and_writes_secret_to_dotenv(self) -> None:
         snapshot = self.store.save_provider("second", {
-            "model": "openai/second",
+            "models": {"default": {"model": "openai/second", "max_context_tokens": 1000}},
             "url": "https://example.test/v1",
-            "max_context_tokens": 1000,
             "api_key": {"action": "set", "value": "new-secret"},
-            "set_default": True,
+            "default_model": "default",
         })
         document = json.loads((self.root / "provider_config.json").read_text())
-        self.assertEqual(document["main_agent"]["provider"], "second")
+        self.assertEqual(document["main_agent"]["model"], "second/default")
         self.assertEqual(document["providers"]["second"]["key"], "${NOSIS_SECOND_API_KEY}")
         self.assertIn("NOSIS_SECOND_API_KEY=new-secret", (self.root / ".env").read_text())
-        self.assertEqual(snapshot["default_provider"], "second")
+        self.assertEqual(snapshot["default_model"], "second/default")
 
     def test_invalid_agent_update_does_not_replace_file(self) -> None:
         before = (self.root / "agent_config.json").read_text()
         with self.assertRaises(ValueError):
             self.store.save_agent({"max_same_tool_calls": 0})
         self.assertEqual((self.root / "agent_config.json").read_text(), before)
+
+    def test_search_history_is_exposed_as_a_main_agent_tool_setting(self) -> None:
+        tools = self.store.snapshot()["agent"]["tools"]
+        self.assertFalse(tools["search_history"])
+        for enabled in (True, False):
+            with self.subTest(enabled=enabled):
+                tools["search_history"] = enabled
+                snapshot = self.store.save_agent({"tools": tools})
+                self.assertEqual(snapshot["agent"]["tools"]["search_history"], enabled)
+                self.assertEqual(self.store.snapshot()["agent"]["tools"]["search_history"], enabled)
 
     def test_saves_and_reads_default_permissions(self) -> None:
         for preset in ("workspace_access", "full_access", "ask_for_approval"):
@@ -138,7 +150,8 @@ class SettingsStoreTest(unittest.TestCase):
     def test_clearing_provider_secret_removes_its_dotenv_reference(self) -> None:
         (self.root / ".env").write_text("FIRST_KEY=secret\nOTHER=kept\n", encoding="utf-8")
         snapshot = self.store.save_provider("first", {
-            "model": "openai/first", "api_key": {"action": "clear"},
+            "models": {"default": {"model": "openai/first"}},
+            "api_key": {"action": "clear"},
         })
         self.assertEqual((self.root / ".env").read_text(), "OTHER=kept\n")
         self.assertEqual(snapshot["providers"][0]["credential"]["source"], "none")
@@ -192,22 +205,22 @@ class SettingsStoreTest(unittest.TestCase):
         for field in ("main_agent", "subagent", "fast_model"):
             document[field]["extra"] = []
         document["subagent_roles"] = {
-            "researcher": {"provider": "first", "extra": True},
+            "researcher": {"model": "first/default", "extra": True},
         }
         document["image_generation"] = {
             "provider": "first", "model": "image-model", "extra": {},
         }
         self.store.provider_path.write_text(json.dumps(document), encoding="utf-8")
 
-        snapshot = self.store.save_provider("first", {"model": "openai/updated"})
+        snapshot = self.store.save_provider("first", {"models": {"default": {"model": "openai/updated"}}})
 
-        self.assertEqual(snapshot["providers"][0]["model"], "openai/updated")
-        document["providers"]["first"]["model"] = "openai/updated"
+        self.assertEqual(snapshot["providers"][0]["models"]["default"]["model"], "openai/updated")
+        document["providers"]["first"]["models"]["default"]["model"] = "openai/updated"
         self.assertEqual(
             json.loads(self.store.provider_path.read_text(encoding="utf-8")), document,
         )
         routing = self.store.snapshot()["routing"]
-        routing["roles"] = {"researcher": {"provider": "first"}}
+        routing["roles"] = {"researcher": {"model": "first/default"}}
         self.store.save_routing(routing)
         self.assertEqual(
             json.loads(self.store.provider_path.read_text(encoding="utf-8")), document,
@@ -292,9 +305,8 @@ class SettingsStoreTest(unittest.TestCase):
     def test_rejects_secret_line_breaks(self) -> None:
         with self.assertRaisesRegex(ValueError, "line breaks"):
             self.store.save_provider("first", {
-                "model": "openai/first",
+                "models": {"default": {"model": "openai/first", "max_context_tokens": None}},
                 "url": None,
-                "max_context_tokens": None,
                 "api_key": {"action": "set", "value": "first\nSECOND=leak"},
             })
 
@@ -303,8 +315,7 @@ class SettingsStoreTest(unittest.TestCase):
 
         with self.assertRaisesRegex(ValueError, "unsupported field.*typo"):
             self.store.save_provider("first", {
-                "model": "openai/first",
-                "reasoning_parameters": {"typo": True},
+                "models": {"default": {"model": "openai/first", "reasoning_parameters": {"typo": True}}},
             })
 
         self.assertEqual(
@@ -312,13 +323,40 @@ class SettingsStoreTest(unittest.TestCase):
             before,
         )
 
+    def test_shared_connection_and_independent_profiles(self) -> None:
+        from agent_runtime.config import load_config, load_fast_config
+        models = {
+            "main": {"model": "vendor/large", "api": "responses", "reasoning_effort": "high"},
+            "fast": {"model": "vendor/small", "api": "chat_completions", "max_context_tokens": 4000},
+        }
+        snapshot = self.store.save_provider("relay", {
+            "url": "https://example.test", "api_key": {"action": "set", "value": "shared-secret"},
+            "models": models, "default_model": "main",
+        })
+        self.assertNotIn("shared-secret", json.dumps(snapshot))
+        self.store.save_routing({**snapshot["routing"], "fast_model": "relay/fast"})
+        main = load_config(self.store.provider_path)
+        fast = load_fast_config(self.store.provider_path)
+        self.assertEqual((main.key, fast.key), ("shared-secret", "shared-secret"))
+        self.assertEqual(main.url, fast.url)
+        self.assertEqual((main.model, main.api, main.reasoning_effort), ("vendor/large", "responses", "high"))
+        self.assertEqual((fast.model, fast.api, fast.max_context_tokens), ("vendor/small", "chat_completions", 4000))
+        before = self.store.provider_path.read_bytes()
+        for invalid in ({}, {"main": models["main"]}, {**models, "a/b": models["fast"]},
+                        {**models, "bad": {"model": "bad", "key": "secret"}}):
+            with self.subTest(invalid=invalid), self.assertRaises(ValueError):
+                self.store.save_provider("relay", {"models": invalid})
+            self.assertEqual(before, self.store.provider_path.read_bytes())
+
     def test_provider_protocol_round_trip(self) -> None:
         from agent_runtime.config import load_config
         for api in ("responses", "chat_completions", None):
-            snapshot = self.store.save_provider("relay", {"model": "custom-model", "api": api})
+            snapshot = self.store.save_provider("relay", {
+                "models": {"default": {"model": "custom-model", "api": api}},
+            })
             provider = next(p for p in snapshot["providers"] if p["id"] == "relay")
-            self.assertEqual(provider["api"], api)
-            self.assertEqual(load_config(self.store.provider_path, "relay").api, api)
+            self.assertEqual(provider["models"]["default"].get("api"), api)
+            self.assertEqual(load_config(self.store.provider_path, "relay/default").api, api)
 
     def test_invalid_protocol_and_nested_reasoning_do_not_replace_config(self) -> None:
         before = self.store.provider_path.read_text(encoding="utf-8")
@@ -326,7 +364,7 @@ class SettingsStoreTest(unittest.TestCase):
                          {"reasoning_parameters": {"thinking": True}},
                          {"reasoning_parameters": {"extra_body": {"reasoning": "high"}}}):
             with self.subTest(settings=settings), self.assertRaises(ValueError):
-                self.store.save_provider("first", {"model": "gpt-6-astra", **settings})
+                self.store.save_provider("first", {"models": {"default": {"model": "gpt-6-astra", **settings}}})
             self.assertEqual(self.store.provider_path.read_text(encoding="utf-8"), before)
 
     def test_invalid_provider_fields_do_not_write_config_or_credentials(self) -> None:
@@ -345,62 +383,55 @@ class SettingsStoreTest(unittest.TestCase):
         )
         for settings in invalid_settings:
             with self.subTest(settings=settings):
+                profile = {"model": "openai/first", **settings}
+                url = profile.pop("url", None)
                 with self.assertRaises(ValueError):
                     self.store.save_provider("first", {
-                        "model": "openai/first",
+                        "models": {"default": profile}, "url": url,
                         "api_key": {"action": "set", "value": "replacement"},
-                        **settings,
                     })
                 self.assertEqual(self.store.provider_path.read_bytes(), before_config)
                 self.assertEqual(self.store.env_path.read_bytes(), before_env)
 
     def test_provider_normalization_and_optional_field_update_semantics(self) -> None:
         payload = {
-            "model": " openai/first ", "url": " https://example.test/v1 ",
+            "model": " openai/first ",
             "max_context_tokens": 1000, "reasoning_effort": " HIGH ",
             "reasoning_parameters": {"thinking": {"budget_tokens": 1024}},
             "api": "responses",
         }
-        self.store.save_provider("first", payload)
+        self.store.save_provider("first", {"models": {"default": payload}, "url": " https://example.test/v1 "})
         saved = json.loads(self.store.provider_path.read_text(encoding="utf-8"))["providers"]["first"]
         self.assertEqual(saved, {
-            **payload, "model": "openai/first", "url": "https://example.test/v1",
-            "reasoning_effort": "high", "key": "${FIRST_KEY}",
+            "models": {"default": {**payload, "model": "openai/first", "reasoning_effort": "high"}},
+            "url": "https://example.test/v1", "key": "${FIRST_KEY}",
         })
         self.assertEqual(payload["reasoning_effort"], " HIGH ")
 
-        self.store.save_provider("first", {"model": "openai/updated"})
-        updated = json.loads(self.store.provider_path.read_text(encoding="utf-8"))["providers"]["first"]
-        self.assertEqual(updated, {
-            field: "openai/updated" if field == "model" else value
-            for field, value in saved.items() if field not in {"url", "max_context_tokens"}
-        })
-
-        self.store.save_provider("first", {
+        self.store.save_provider("first", {"models": {"default": {
             "model": "openai/updated", "reasoning_effort": None,
             "reasoning_parameters": None, "api": None,
-        })
+        }}})
         cleared = json.loads(self.store.provider_path.read_text(encoding="utf-8"))["providers"]["first"]
-        self.assertEqual(cleared, {"model": "openai/updated", "key": "${FIRST_KEY}"})
+        self.assertEqual(cleared, {"models": {"default": {"model": "openai/updated"}}, "key": "${FIRST_KEY}"})
 
     def test_provider_save_still_validates_other_entries_and_routes(self) -> None:
-        for settings in ({"providers": {"second": {"model": "openai/second", "url": []}}},
-                         {"fast_model": {"provider": "missing"}}):
+        for settings in ({"providers": {"second": {"models": {"default": {"model": "openai/second"}}, "url": []}}},
+                         {"fast_model": {"model": "missing/default"}}):
             with self.subTest(settings=settings):
                 document = {**PROVIDERS, **settings}
                 document["providers"] = {**PROVIDERS["providers"], **settings.get("providers", {})}
                 self.store.provider_path.write_text(json.dumps(document), encoding="utf-8")
                 before = self.store.provider_path.read_bytes()
                 with self.assertRaises(ValueError):
-                    self.store.save_provider("first", {"model": "openai/updated"})
+                    self.store.save_provider("first", {"models": {"default": {"model": "openai/updated"}}})
                 self.assertEqual(self.store.provider_path.read_bytes(), before)
 
     def test_preserves_dotenv_comments_and_unrelated_values(self) -> None:
         (self.root / ".env").write_text("# local values\nOTHER=value\nFIRST_KEY=old\n", encoding="utf-8")
         self.store.save_provider("first", {
-            "model": "openai/first",
+            "models": {"default": {"model": "openai/first", "max_context_tokens": None}},
             "url": None,
-            "max_context_tokens": None,
             "api_key": {"action": "set", "value": "new"},
         })
         content = (self.root / ".env").read_text()
@@ -422,7 +453,10 @@ class SettingsStoreTest(unittest.TestCase):
                         api_key = {"action": action}
                         if action == "set":
                             api_key["value"] = "new"
-                        store.save_provider("first", {"model": "openai/first", "api_key": api_key})
+                        store.save_provider("first", {
+                            "models": {"default": {"model": "openai/first"}},
+                            "api_key": api_key,
+                        })
                         expected = prefix + ("FIRST_KEY=new\n" if action == "set" else "")
                         self.assertEqual(path.read_bytes(), expected.encode("utf-8"))
                         self.assertEqual(os.environ["OTHER"], value)
@@ -430,26 +464,26 @@ class SettingsStoreTest(unittest.TestCase):
     def test_updates_provider_routing(self) -> None:
         snapshot = self.store.snapshot()
         updated = self.store.save_routing({
-            "main_agent": "first",
-            "vision_provider": None,
-            "subagent": "first",
-            "subagent_vision_provider": None,
+            "main_agent": "first/default",
+            "vision_model": None,
+            "subagent": "first/default",
+            "subagent_vision_model": None,
             "roles": {},
         }, snapshot["revision"])
-        self.assertEqual(updated["routing"]["subagent"], "first")
+        self.assertEqual(updated["routing"]["subagent"], "first/default")
 
     def test_updates_fast_model_routing(self) -> None:
         document = json.loads(self.store.provider_path.read_text(encoding="utf-8"))
-        document["providers"]["second"] = {"model": "openai/second"}
+        document["providers"]["second"] = {"models": {"default": {"model": "openai/second"}}}
         self.store.provider_path.write_text(json.dumps(document), encoding="utf-8")
         routing = self.store.snapshot()["routing"]
         self.assertIsNone(routing["fast_model"])
-        routing["fast_model"] = "second"
+        routing["fast_model"] = "second/default"
         snapshot = self.store.save_routing(routing)
-        self.assertEqual(snapshot["routing"]["fast_model"], "second")
-        self.assertEqual(json.loads(self.store.provider_path.read_text())["fast_model"], {"provider": "second"})
+        self.assertEqual(snapshot["routing"]["fast_model"], "second/default")
+        self.assertEqual(json.loads(self.store.provider_path.read_text())["fast_model"], {"model": "second/default"})
         routing["fast_model"] = "missing"
-        with self.assertRaisesRegex(ValueError, "fast_model.provider"):
+        with self.assertRaisesRegex(ValueError, "fast_model.model"):
             self.store.save_routing(routing)
 
     def test_provider_save_preserves_image_generation_config(self) -> None:
@@ -467,9 +501,8 @@ class SettingsStoreTest(unittest.TestCase):
         self.store.save_provider(
             "first",
             {
-                "model": "openai/first",
+                "models": {"default": {"model": "openai/first", "max_context_tokens": None}},
                 "url": None,
-                "max_context_tokens": None,
                 "api_key": {"action": "keep"},
             },
         )

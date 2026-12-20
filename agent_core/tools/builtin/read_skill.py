@@ -3,7 +3,7 @@
 from pathlib import Path
 
 from ..base import JSONValue, Tool, ToolDefinition
-from ..context import ToolExecutionContext
+from ..context import ToolCapabilityFacts, ToolExecutionContext
 from ...path_utils import relative_to_root
 from ..text import DEFAULT_READ_LIMIT, read_text_file
 
@@ -12,11 +12,11 @@ class ReadSkillTool(Tool):
     name = "read_skill"
     concurrent = True
 
-    def available(self, context: ToolExecutionContext) -> bool:
-        return context.skills is not None and bool(context.skills)
+    def available(self, facts: ToolCapabilityFacts) -> bool:
+        return bool(facts.skill_names)
 
-    def definition(self, context: ToolExecutionContext) -> ToolDefinition:
-        names = list(context.skills.names) if context.skills else []
+    def definition(self, facts: ToolCapabilityFacts) -> ToolDefinition:
+        names = list(facts.skill_names)
         return ToolDefinition(
             name=self.name,
             description=(
@@ -65,9 +65,9 @@ class ReadSkillTool(Tool):
         context: ToolExecutionContext,
     ) -> JSONValue:
         name, path, offset, limit = _parse_arguments(arguments)
-        if context.skills is None:
+        if context.services.skills is None:
             raise ValueError("this runtime has no registered skills")
-        skill = context.skills.get(name)
+        skill = context.services.skills.get(name)
         file_path = _resolve_skill_path(skill.directory, path)
         with file_path.open("r", encoding="utf-8") as file:
             return read_text_file(

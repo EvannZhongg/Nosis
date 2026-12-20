@@ -8,14 +8,17 @@ import importlib.util
 import json
 import os
 from pathlib import Path
-from queue import Queue
+from queue import Empty, Queue
 import shutil
 import subprocess
 import sys
 import tempfile
+from time import monotonic
 from threading import Event, Thread
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import unittest
+
+import pytest
 
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -60,8 +63,12 @@ class Peer:
         self.process.stdin.flush()
 
     def until(self, kind):
-        while True:
-            event = self.events.get(timeout=20)
+        deadline = monotonic() + 20
+        while (remaining := deadline - monotonic()) > 0:
+            try:
+                event = self.events.get(timeout=remaining)
+            except Empty:
+                break
             if event is None:
                 raise AssertionError(f"Bridge closed before {kind}: {self.messages}; {self.stderr}")
             if isinstance(event, Exception):
@@ -71,6 +78,7 @@ class Peer:
                 return event
             if event["type"] == "fatal":
                 raise AssertionError(event)
+        raise AssertionError(f"Timed out waiting for {kind}: {self.messages}; {self.stderr}")
 
     def close(self):
         if self.process.poll() is None:
@@ -91,6 +99,7 @@ class Peer:
 
 @unittest.skipUnless(NPM and shutil.which("node") and importlib.util.find_spec("setuptools"),
                      "external tests require Node/npm and Python setuptools")
+@pytest.mark.xdist_group("installed-client")
 class ExternalBridgeClientTest(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
@@ -115,6 +124,8 @@ class ExternalBridgeClientTest(unittest.TestCase):
                                     encoding="utf-8", timeout=timeout, env={
                                         **os.environ,
                                         "PATH": str(ROOT / "node_modules/.bin") + os.pathsep + os.environ["PATH"],
+                                        # Cargo validates the copied crate while reusing compiled dependencies.
+                                        "CARGO_TARGET_DIR": str(ROOT / "nosis-sandbox/target"),
                                     })
             if result.returncode:
                 raise AssertionError(f"{args}:\n{result.stdout}\n{result.stderr}")
@@ -164,7 +175,7 @@ class ExternalBridgeClientTest(unittest.TestCase):
     def open(self, peer, session_id=None):
         peer.send({"type": "open_session", "workspace": str(self.external), "session_id": session_id})
         ready = peer.until("session_ready")
-        self.assertEqual(ready["protocol_version"], 10)
+        self.assertEqual(ready["protocol_version"], 12)
         self.assertEqual(peer.until("runtime_state")["phase"], "inactive")
         return ready
 
@@ -184,7 +195,7 @@ counts = [OpenAIProvider(model).count_input_tokens(LLMRequest('Hello 世界', ()
 assert 'litellm' not in sys.modules
 print(json.dumps({'file': str(Path(local_tokens.__file__).resolve()), 'counts': counts}))
 """],
-            cwd=self.external, env=self.env, capture_output=True, text=True, timeout=15,
+            cwd=self.external, env=self.env, capture_output=True, text=True, timeout=30,
         )
         self.assertEqual(result.returncode, 0, result.stderr)
         report = json.loads(result.stdout)
@@ -255,7 +266,7 @@ print(json.dumps({'helper': str(_sandbox_executable()), 'exit_code': result.exit
 
     def test_installed_cli_protocol_errors(self):
         for line in (
-            '[]\n', '{broken\n', '{"type":"unknown_command"}\n', '{"type":"load_session"}\n',
+            '{broken\n',
             '{"type":"channel_command","channel_id":"unopened","command":{"type":"user_turn","turn_id":"t","text":"ignored"}}\n',
         ):
             with self.subTest(line=line):
@@ -309,16 +320,18 @@ print(json.dumps({'helper': str(_sandbox_executable()), 'exit_code': result.exit
         config = self.home / ".nosis"
         provider_path = config / "provider_config.json"
         provider = json.loads(provider_path.read_text(encoding="utf-8"))
-        provider["main_agent"] = {"provider": "fixture", "vision_provider": ""}
+        provider["main_agent"] = {"model": "fixture/default", "vision_model": ""}
         provider["providers"] = {"fixture": {
-            "model": "gpt-4o", "url": f"http://127.0.0.1:{server.server_port}/v1",
-            "key": "fixture-key", "api": "responses", "max_context_tokens": 128000,
+            "models": {"default": {"model": "gpt-4o", "api": "responses", "max_context_tokens": 128000}},
+            "url": f"http://127.0.0.1:{server.server_port}/v1",
+            "key": "fixture-key",
         }}
         provider_path.write_text(json.dumps(provider), encoding="utf-8")
         agent_path = config / "agent_config.json"
         agent = json.loads(agent_path.read_text(encoding="utf-8"))
         agent["memory"]["enabled"] = False
         agent["generate_session_title"] = False
+        agent["generate_session_summary"] = False
         agent["mcp"]["enabled"] = False
         agent["provider"]["max_retries"] = 0
         agent["skills"] = {"global_paths": [], "workspace_paths": []}
@@ -398,15 +411,17 @@ print(json.dumps({'helper': str(_sandbox_executable()), 'exit_code': result.exit
             (self.external / name).mkdir(exist_ok=True)
         config = self.home / ".nosis"
         (config / "provider_config.json").write_text(json.dumps({
-            "main_agent": {"provider": "fixture"}, "subagent": {"provider": "fixture"},
-            "fast_model": {"provider": "fixture"}, "providers": {"fixture": {
-                "model": "gpt-5", "api": "chat_completions", "key": "fixture-key",
+            "main_agent": {"model": "fixture/default"}, "subagent": {"model": "fixture/default"},
+            "fast_model": {"model": "fixture/default"}, "providers": {"fixture": {
+                "models": {"default": {"model": "gpt-5", "api": "chat_completions"}},
+                "key": "fixture-key",
                 "url": f"http://127.0.0.1:{http.server_port}/v1",
             }},
         }), encoding="utf-8")
         path = config / "agent_config.json"
         agent = json.loads(path.read_text(encoding="utf-8"))
         agent["generate_session_title"] = False
+        agent["generate_session_summary"] = False
         agent["memory"]["enabled"] = False
         agent["mcp"]["enabled"] = False
         agent["provider"]["max_retries"] = 0

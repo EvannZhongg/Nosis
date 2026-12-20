@@ -17,7 +17,7 @@ from unittest.mock import Mock
 from agent_core import (
     Agent, AgentCancelled, ExecutionRouter, FULL_ACCESS_AUTHORITY, HostCommandExecutor,
     JsonlSessionStore, LLMResponse, PermissionController, PermissionPreset, Session,
-    ShellApprovalPolicy, ToolCall, ToolCatalog, ToolExecutionContext, TurnControl, Workspace,
+    ShellApprovalPolicy, ToolCall, ToolCatalog, ToolExecutionContext, ToolRuntimeServices, TurnControl, Workspace,
     WORKSPACE_ONLY_AUTHORITY, ExecutionScope, SandboxedCommandExecutor, WindowsSandboxBackend,
     JobManager, JobControlTool,
 )
@@ -53,10 +53,10 @@ class HookTest(unittest.TestCase):
         executor = HostCommandExecutor(self.workspace)
         self.router = ExecutionRouter(executor, executor, authority=lambda: self.policy.authority)
         self.events = []
-        self.context = ToolExecutionContext(
+        self.context = ToolExecutionContext(ToolRuntimeServices(
             Workspace(self.workspace), self.session, sessions_directory=self.root / "sessions",
             hooks=self.hooks, execution_router=self.router, on_hook_event=lambda event, context: self.events.append(event),
-        )
+        ))
         self.catalog = ToolCatalog((ReadFileTool(), WriteFileTool(), ShellTool()))
 
     def approve(self, command, **kwargs):
@@ -75,8 +75,8 @@ class HookTest(unittest.TestCase):
     def agent(self, responses, context=None):
         context = context or self.context
         provider = MockProvider(responses)
-        agent = Agent(provider, context.session, "System", "Compress", AGENT_CONFIG,
-                      self.catalog.select(self.catalog.names, context, policy=self.policy), context)
+        agent = Agent(provider, "System", "Compress", AGENT_CONFIG,
+                      self.catalog.select(self.catalog.names, context, policy=self.policy))
         return agent, provider
 
     def test_pre_deny_prevents_side_effect_and_preserves_tool_pair(self):
@@ -116,7 +116,7 @@ class HookTest(unittest.TestCase):
     def test_mcp_call_is_checked_before_reaching_the_manager(self):
         tool = McpTool("example", "write", "write", {"type": "object"})
         manager = Mock()
-        context = replace(self.context, mcp=manager)
+        context = ToolExecutionContext(replace(self.context.services, mcp=manager))
         self.rule("PreToolUse", tools=[tool.name], conditions=[
             {"field": "tool_call.name", "operator": "equals", "value": tool.name},
         ])
@@ -143,7 +143,7 @@ class HookTest(unittest.TestCase):
 
     def test_post_failure_keeps_committed_tool_side_effect_and_result(self):
         definition = replace(self.hooks.definitions[2], command=sys.executable, args=("-c", "print('invalid')"))
-        context = replace(self.context, hooks=HookRunner((definition,)))
+        context = ToolExecutionContext(replace(self.context.services, hooks=HookRunner((definition,))))
         call = ToolCall("write", "write_file", {"path": "written", "content": "saved"})
         agent, _ = self.agent([LLMResponse(content=None, tool_calls=(call,))], context)
         with self.assertRaises(HookExecutionError):
@@ -158,7 +158,7 @@ class HookTest(unittest.TestCase):
             "import time, unittest\nclass Sample(unittest.TestCase):\n    def test_ok(self): time.sleep(.3)\n")
         jobs = JobManager(self.session)
         self.addCleanup(jobs.close)
-        context = replace(self.context, jobs=jobs)
+        context = ToolExecutionContext(replace(self.context.services, jobs=jobs))
         call = ToolCall("tests", "shell", {"command": "python -m unittest", "background": True})
         self.catalog = self.catalog.extend((JobControlTool(),))
         get = ToolCall("get", "job_control", {"action": "get", "job_id": "job_test", "timeout_ms": 10_000})
@@ -173,7 +173,7 @@ class HookTest(unittest.TestCase):
         definition = replace(self.hooks.definitions[0], command=sys.executable, args=(
             "-c", "import sys; sys.stderr.write('x' * 70000); print('{}')",
         ))
-        context = replace(self.context, hooks=HookRunner((definition,)))
+        context = ToolExecutionContext(replace(self.context.services, hooks=HookRunner((definition,))))
         agent, _ = self.agent(["done"], context)
         self.assertEqual(agent.run("work").content, "done")
         self.assertTrue(list((self.root / "sessions").rglob("*.txt")))
@@ -206,7 +206,7 @@ class HookTest(unittest.TestCase):
             self.events.append(event)
             if event.event == "Stop" and event.decision == "continue":
                 self.assertTrue(control.steer("extra", "please fix"))
-        context = replace(self.context, on_hook_event=notify)
+        context = ToolExecutionContext(replace(self.context.services, on_hook_event=notify))
         agent, provider = self.agent(["bad", "good"], context)
         self.assertEqual(agent.run("work", turn_control=control).content, "good")
         self.assertFalse(control.steer("late", "late"))
@@ -222,7 +222,10 @@ class HookTest(unittest.TestCase):
 
     def test_cancel_during_stop_wins_over_completion(self):
         control = TurnControl()
-        context = replace(self.context, on_hook_event=lambda event, context: control.cancel() if event.event == "Stop" else None)
+        context = ToolExecutionContext(replace(
+            self.context.services,
+            on_hook_event=lambda event, context: control.cancel() if event.event == "Stop" else None,
+        ))
         agent, _ = self.agent(["done"], context)
         with self.assertRaises(AgentCancelled):
             agent.run("work", turn_control=control)
@@ -235,14 +238,15 @@ class HookTest(unittest.TestCase):
             if event.event == "Stop" and not seen:
                 seen.append(event)
                 self.assertTrue(control.steer("extra", "more work"))
-        agent, provider = self.agent(["candidate", "finished"], replace(self.context, on_hook_event=notify))
+        context = ToolExecutionContext(replace(self.context.services, on_hook_event=notify))
+        agent, provider = self.agent(["candidate", "finished"], context)
         self.assertEqual(agent.run("work", turn_control=control).content, "finished")
         self.assertEqual(len(provider.requests), 2)
 
     def test_hook_and_original_command_have_separate_approvals(self):
         self.session.set_permission_preset(PermissionPreset.ASK_FOR_APPROVAL)
         self.hooks = HookRunner(tuple(hook for hook in self.hooks.definitions if hook.event == "PreToolUse"))
-        context = replace(self.context, hooks=self.hooks)
+        context = ToolExecutionContext(replace(self.context.services, hooks=self.hooks))
         tools = self.catalog.select(("shell",), context, policy=self.policy)
         result = tools.execute(ToolCall("shell", "shell", {"command": "echo hello"}))
         self.assertIsNone(result.error)
@@ -265,7 +269,9 @@ class HookTest(unittest.TestCase):
     def test_host_hook_cannot_exceed_runtime_authority(self):
         definition = replace(self.hooks.definitions[0], scope=ExecutionScope.HOST)
         router = ExecutionRouter(HostCommandExecutor(self.workspace), HostCommandExecutor(self.workspace), authority=WORKSPACE_ONLY_AUTHORITY)
-        context = replace(self.context, hooks=HookRunner((definition,)), execution_router=router)
+        context = ToolExecutionContext(replace(
+            self.context.services, hooks=HookRunner((definition,)), execution_router=router,
+        ))
         agent, provider = self.agent([], context)
         with self.assertRaisesRegex(HookExecutionError, "exceeds authority"):
             agent.run("work")
@@ -280,8 +286,10 @@ class HookTest(unittest.TestCase):
             ("print('x' * 70000)", "output budget"),
         ):
             with self.subTest(script=script):
-                definition = replace(self.hooks.definitions[1], command=sys.executable, args=("-c", script), timeout_seconds=1)
-                context = replace(self.context, hooks=HookRunner((definition,)))
+                base = self.hooks.definitions[1]
+                definition = replace(base, command=sys.executable, args=("-c", script),
+                                     timeout_seconds=1 if pattern == "timed out" else base.timeout_seconds)
+                context = ToolExecutionContext(replace(self.context.services, hooks=HookRunner((definition,))))
                 tools = self.catalog.select(("write_file",), context, policy=self.policy)
                 with self.assertRaisesRegex(HookExecutionError, pattern):
                     tools.execute(ToolCall("write", "write_file", {"path": "x", "content": "x"}))
@@ -293,7 +301,7 @@ class HookTest(unittest.TestCase):
     def test_running_hook_process_observes_cancellation(self):
         definition = replace(self.hooks.definitions[0], command=sys.executable, args=("-c", "import time; time.sleep(30)"))
         control = TurnControl()
-        context = replace(self.context, hooks=HookRunner((definition,)))
+        context = ToolExecutionContext(replace(self.context.services, hooks=HookRunner((definition,))))
         agent, provider = self.agent([], context)
         timer = threading.Timer(.2, control.cancel)
         timer.start()
@@ -321,12 +329,13 @@ class HookTest(unittest.TestCase):
     def test_windows_workspace_hook_reads_json_stdin(self):
         user = "*" + subprocess.run(
             ["whoami", "/user", "/fo", "csv", "/nh"], capture_output=True, check=True,
+            timeout=30,
         ).stdout.split(b",")[-1].strip(b'"\r\n ').decode("ascii")
-        subprocess.run(["icacls", str(self.plugin), "/grant", f"{user}:(OI)(CI)RX"], capture_output=True, check=True)
+        subprocess.run(["icacls", str(self.plugin), "/grant", f"{user}:(OI)(CI)RX"], capture_output=True, check=True, timeout=30)
         executor = SandboxedCommandExecutor(self.workspace, WindowsSandboxBackend())
         self.addCleanup(executor.close)
         router = ExecutionRouter(executor, HostCommandExecutor(self.workspace), authority=FULL_ACCESS_AUTHORITY)
-        context = replace(self.context, execution_router=router)
+        context = ToolExecutionContext(replace(self.context.services, execution_router=router))
         agent, _ = self.agent(["done"], context)
         self.assertEqual(agent.run("中文输入").content, "done")
         self.assertEqual([event.event for event in self.events], ["InputSubmitted", "Stop"])

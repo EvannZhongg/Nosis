@@ -14,15 +14,12 @@ from dotenv import dotenv_values
 from agent_core import SkillLoader
 from agent_core.atomic import atomic_write_text
 from agent_core.config import parse_agent_config
-from agent_core.providers import (
-    OPENAI_APIS,
-    normalize_semantic_effort,
-    validate_reasoning_parameters,
-)
 from agent_core.tools import ROLE_TOOL_NAMES, TOOL_NAMES
 
 from .config import (
+    CONFIG_ID,
     EXECUTION_CONFIG_FILENAMES,
+    model_settings,
     configured_skill_sources,
     environment_reference,
     load_model_options,
@@ -31,9 +28,6 @@ from .config import (
     parse_scratch_workspace_root,
 )
 from .plugins import PluginManager
-
-
-_PROVIDER_NAME = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]*$")
 
 
 def _read_json(path: Path) -> dict[str, object]:
@@ -151,26 +145,21 @@ class SettingsStore:
         self._environment.reload()
         provider_document = _read_json(self.provider_path)
         agent_document = _read_json(self.agent_path)
-        default_provider, models = parse_model_options(provider_document)
+        default_model, _ = parse_model_options(provider_document)
         agent_config = parse_agent_config(agent_document)
         env = load_environment(self.directory)
         providers_value = provider_document.get("providers")
         assert isinstance(providers_value, dict)
 
         providers = []
-        for name, model in models.items():
-            raw = providers_value[name]
+        for name, raw in providers_value.items():
             assert isinstance(raw, dict)
             key_value = raw.get("key")
             reference = environment_reference(key_value)
             providers.append({
                 "id": name,
-                "model": model,
                 "url": raw.get("url"),
-                "max_context_tokens": raw.get("max_context_tokens"),
-                "reasoning_effort": raw.get("reasoning_effort"),
-                "reasoning_parameters": raw.get("reasoning_parameters", {}),
-                "api": raw.get("api"),
+                "models": raw["models"],
                 "credential": {
                     "source": "env" if reference else "inline" if key_value else "none",
                     "env_name": reference,
@@ -193,6 +182,7 @@ class SettingsStore:
         plugin_mcp, plugin_mcp_warnings = plugins.load_mcp_servers()
         plugin_agents, plugin_agent_warnings = plugins.load_agents()
         _, plugin_hook_warnings = plugins.load_hooks()
+        _, plugin_tool_warnings = plugins.load_tools()
 
         skill_items = []
         for skill in skills:
@@ -241,14 +231,14 @@ class SettingsStore:
         return {
             "revision": configuration_fingerprint(self.directory),
             "config_directory": str(self.directory),
-            "default_provider": default_provider,
+            "default_model": default_model,
             "providers": providers,
             "routing": {
-                "main_agent": main_agent.get("provider"),
-                "fast_model": fast_model.get("provider") or None,
-                "vision_provider": main_agent.get("vision_provider") or None,
-                "subagent": subagent.get("provider") or None,
-                "subagent_vision_provider": subagent.get("vision_provider") or None,
+                "main_agent": main_agent.get("model"),
+                "fast_model": fast_model.get("model") or None,
+                "vision_model": main_agent.get("vision_model") or None,
+                "subagent": subagent.get("model") or None,
+                "subagent_vision_model": subagent.get("vision_model") or None,
                 "roles": roles,
             },
             "agent": {
@@ -292,7 +282,10 @@ class SettingsStore:
                 "model": agent.model,
                 "source": str(agent.source),
             } for agent in plugin_agents],
-            "warnings": list(skills.warnings) + list(plugin_mcp_warnings) + list(plugin_agent_warnings) + list(plugin_hook_warnings),
+            "warnings": [
+                *skills.warnings, *plugin_mcp_warnings, *plugin_agent_warnings,
+                *plugin_hook_warnings, *plugin_tool_warnings,
+            ],
         }
 
     @staticmethod
@@ -323,14 +316,11 @@ class SettingsStore:
             return self._save_provider(provider_id, payload)
 
     def _save_provider(self, provider_id: str, payload: object) -> dict[str, object]:
-        if not _PROVIDER_NAME.fullmatch(provider_id):
+        if not CONFIG_ID.fullmatch(provider_id):
             raise ValueError("provider id may contain letters, numbers, '.', '_' and '-'")
         if not isinstance(payload, dict):
             raise ValueError("provider settings must be an object")
-        allowed = {
-            "model", "url", "max_context_tokens", "reasoning_effort",
-            "reasoning_parameters", "api", "api_key", "set_default",
-        }
+        allowed = {"models", "url", "api_key", "default_model"}
         unknown = set(payload) - allowed
         if unknown:
             raise ValueError(f"unknown provider setting(s): {', '.join(sorted(unknown))}")
@@ -346,14 +336,17 @@ class SettingsStore:
         if existing is not None and not isinstance(existing, dict):
             raise ValueError(f"provider '{provider_id}' must be an object")
         entry: dict[str, object] = dict(existing or {})
-        entry["model"] = payload.get("model")
-        for field in ("url", "max_context_tokens", "reasoning_effort", "reasoning_parameters", "api"):
-            if field in payload or field in {"url", "max_context_tokens"}:
-                value = payload.get(field)
-                if value is None:
-                    entry.pop(field, None)
-                else:
-                    entry[field] = value
+        models = payload.get("models")
+        if not isinstance(models, dict) or not models:
+            raise ValueError("models must be a non-empty object")
+        entry["models"] = {
+            alias: model_settings(settings, f"{provider_id}/{alias}")
+            for alias, settings in models.items()
+        }
+        if payload.get("url") is None:
+            entry.pop("url", None)
+        else:
+            entry["url"] = payload["url"]
 
         action = api_key["action"]
         old_key = entry.get("key")
@@ -370,18 +363,18 @@ class SettingsStore:
             entry.pop("key", None)
 
         providers[provider_id] = entry
-        if payload.get("set_default") is True:
-            main_agent = document.get("main_agent")
-            if not isinstance(main_agent, dict):
+        default = payload.get("default_model")
+        if default is not None:
+            if not isinstance(default, str) or default not in models:
+                raise ValueError("default_model must name a model in this provider")
+            main = document.get("main_agent")
+            if not isinstance(main, dict):
                 raise ValueError("config field 'main_agent' must be an object")
-            main_agent["provider"] = provider_id
+            main["model"] = f"{provider_id}/{default}"
 
         self._validate_provider_document(document)
-        entry["model"] = entry["model"].strip()
         if "url" in entry:
             entry["url"] = entry["url"].strip()
-        if payload.get("reasoning_effort") is not None:
-            entry["reasoning_effort"] = normalize_semantic_effort(entry["reasoning_effort"])
         if action == "set":
             _update_dotenv(self.env_path, env_name, value)
         elif action == "clear" and old_reference:
@@ -409,27 +402,27 @@ class SettingsStore:
             if not isinstance(payload, dict):
                 raise ValueError("routing settings must be an object")
             allowed = {
-                "main_agent", "fast_model", "vision_provider", "subagent",
-                "subagent_vision_provider", "roles",
+                "main_agent", "fast_model", "vision_model", "subagent",
+                "subagent_vision_model", "roles",
             }
             unknown = set(payload) - allowed
             if unknown:
                 raise ValueError(f"unknown routing setting(s): {', '.join(sorted(unknown))}")
             document = _read_json(self.provider_path)
             main = document.get("main_agent")
-            subagent = document.get("subagent")
+            subagent = document.setdefault("subagent", {})
             if not isinstance(main, dict) or not isinstance(subagent, dict):
                 raise ValueError("provider routing blocks must be objects")
-            main["provider"] = payload.get("main_agent")
+            main["model"] = payload.get("main_agent")
             fast_model = document.get("fast_model")
             document["fast_model"] = (
-                {**fast_model, "provider": payload.get("fast_model") or ""}
+                {**fast_model, "model": payload.get("fast_model") or ""}
                 if isinstance(fast_model, dict)
-                else {"provider": payload.get("fast_model") or ""}
+                else {"model": payload.get("fast_model") or ""}
             )
-            main["vision_provider"] = payload.get("vision_provider") or ""
-            subagent["provider"] = payload.get("subagent") or ""
-            subagent["vision_provider"] = payload.get("subagent_vision_provider") or ""
+            main["vision_model"] = payload.get("vision_model") or ""
+            subagent["model"] = payload.get("subagent") or ""
+            subagent["vision_model"] = payload.get("subagent_vision_model") or ""
             roles = payload.get("roles", {})
             if not isinstance(roles, dict):
                 raise ValueError("routing roles must be an object")
@@ -534,50 +527,27 @@ class SettingsStore:
             raise ValueError("configuration changed; reload settings before saving")
 
     def _validate_provider_document(self, document: dict[str, object]) -> None:
-        default, models = parse_model_options(document)
-        if default not in models:
-            raise ValueError("default provider is not configured")
-        providers = document.get("providers")
-        assert isinstance(providers, dict)
+        _, models = parse_model_options(document)
+        providers = document["providers"]
         for provider, value in providers.items():
-            if not isinstance(provider, str) or not _PROVIDER_NAME.fullmatch(provider):
-                raise ValueError(f"invalid provider id: {provider}")
-            if not isinstance(value, dict):
-                raise ValueError(f"provider '{provider}' must be an object")
             url = value.get("url")
             key = value.get("key")
-            limit = value.get("max_context_tokens")
             if url is not None and (not isinstance(url, str) or not url.strip()):
                 raise ValueError(f"provider '{provider}' url must be a non-empty string")
             if key is not None and (not isinstance(key, str) or not key.strip()):
                 raise ValueError(f"provider '{provider}' key must be a non-empty string")
-            if limit is not None and (isinstance(limit, bool) or not isinstance(limit, int) or limit < 1):
-                raise ValueError(f"provider '{provider}' max_context_tokens must be positive")
-            effort = value.get("reasoning_effort")
-            if effort is not None:
-                normalize_semantic_effort(effort)
-            parameters = value.get("reasoning_parameters")
-            if parameters is not None and not isinstance(parameters, dict):
-                raise ValueError(
-                    f"provider '{provider}' reasoning_parameters must be an object"
-                )
-            if parameters is not None:
-                validate_reasoning_parameters(parameters)
-            api = value.get("api")
-            if api is not None and (not isinstance(api, str) or api not in OPENAI_APIS):
-                raise ValueError("provider api must be responses or chat_completions")
         for label in ("main_agent", "subagent", "fast_model"):
             route = document.get(label, {})
             if not isinstance(route, dict):
                 raise ValueError(f"config field '{label}' must be an object")
-            self._validate_routes(route, providers, label)
+            self._validate_routes(route, models, label)
         roles = document.get("subagent_roles", {})
         if not isinstance(roles, dict):
             raise ValueError("config field 'subagent_roles' must be an object")
         for role, route in roles.items():
             if not isinstance(route, dict):
                 raise ValueError(f"config field 'subagent_roles.{role}' must be an object")
-            self._validate_routes(route, providers, f"subagent_roles.{role}")
+            self._validate_routes(route, models, f"subagent_roles.{role}")
         image_generation = document.get("image_generation")
         if image_generation is not None:
             if not isinstance(image_generation, dict):
@@ -622,12 +592,12 @@ class SettingsStore:
     @staticmethod
     def _validate_routes(
         route: dict[str, object],
-        providers: dict[str, object],
+        models: dict[str, str],
         path: str,
     ) -> None:
-        for field in ("provider", "vision_provider"):
+        for field in ("model", "vision_model"):
             value = route.get(field)
             if value in (None, ""):
                 continue
-            if not isinstance(value, str) or value not in providers:
-                raise ValueError(f"config field '{path}.{field}' must name a configured provider")
+            if not isinstance(value, str) or value not in models:
+                raise ValueError(f"config field '{path}.{field}' must name a configured model")

@@ -15,6 +15,7 @@ from agent_core import (
     ToolCall,
     ToolCatalog,
     ToolExecutionContext,
+    ToolRuntimeServices,
     ToolResult,
     ToolResultNormalizer,
     Workspace,
@@ -344,10 +345,10 @@ class ShellArtifactTest(unittest.TestCase):
         if jobs is not None:
             self.addCleanup(jobs.close)
             jobs.set_result_normalizer(self.normalizer)
-        context = ToolExecutionContext(
+        context = ToolExecutionContext(ToolRuntimeServices(
             workspace=self.workspace, session=session, sessions_directory=self.sessions,
             execution_router=ExecutionRouter(executor, executor), jobs=jobs,
-        )
+        ))
         tools = ToolCatalog((ShellTool(),)).select(("shell",), context)
         result = tools.execute(ToolCall(
             "shell-call", "shell", {"command": command, "background": background}
@@ -396,9 +397,9 @@ class ShellArtifactTest(unittest.TestCase):
 
         from agent_core.tools.builtin.read_file import ReadFileTool
 
-        context = ToolExecutionContext(
+        context = ToolExecutionContext(ToolRuntimeServices(
             workspace=self.workspace, session=Session(), sessions_directory=self.sessions
-        )
+        ))
         offset = 1
         recovered = []
         for _ in range(20):
@@ -497,11 +498,11 @@ class ArtifactRoundTripTest(unittest.TestCase):
         from agent_core.session import Session
         from agent_core.tools.context import ToolExecutionContext
 
-        return ToolExecutionContext(
+        return ToolExecutionContext(ToolRuntimeServices(
             workspace=workspace,
             session=Session(),
             sessions_directory=sessions,
-        )
+        ))
 
     def _read_all(self, normalizer, artifact_path, context):
         from agent_core.tools.builtin.read_file import ReadFileTool
@@ -552,10 +553,10 @@ class ArtifactRoundTripTest(unittest.TestCase):
             client.call_tool.return_value = payload
             tool = McpTool("test", "report", None, {"type": "object"})
             tools = ToolCatalog((tool,)).select(
-                (tool.name,), ToolExecutionContext(
+                (tool.name,), ToolExecutionContext(ToolRuntimeServices(
                     workspace=workspace, session=Session(),
                     sessions_directory=sessions, mcp=client,
-                )
+                ))
             )
             result = tools.execute(ToolCall("report", tool.name, {}))
             self.assertIsNone(result.error)

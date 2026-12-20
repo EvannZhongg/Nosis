@@ -49,9 +49,9 @@ class HookInteropTest(BridgeTestCase):
             "workspace_instruction_files": [], "memory": {"enabled": False},
             "main_agent": {"tools": {"subagent": True, "shell": True, "read_file": True, "write_file": True}},
         }, provider_config={
-            "main_agent": {"provider": "main"}, "subagent": {"provider": "child"},
-            "providers": {"main": {"model": "main", "max_context_tokens": 1000},
-                          "child": {"model": "child", "max_context_tokens": 1000}},
+            "main_agent": {"model": "main/default"}, "subagent": {"model": "child/default"},
+            "providers": {"main": {"models": {"default": {"model": "main", "max_context_tokens": 1000}}},
+                          "child": {"models": {"default": {"model": "child", "max_context_tokens": 1000}}}},
         }))
         bridge.host.set_permission_preset(PermissionPreset.FULL_ACCESS)
         return bridge, stdout

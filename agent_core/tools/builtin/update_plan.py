@@ -4,16 +4,16 @@ from ...plan import (
     plan_snapshot_to_dict,
 )
 from ..base import JSONValue, Tool, ToolDefinition
-from ..context import ToolExecutionContext
+from ..context import ToolCapabilityFacts, ToolExecutionContext
 
 
 class UpdatePlanTool(Tool):
     name = "update_plan"
 
-    def available(self, context: ToolExecutionContext) -> bool:
-        return context.plan is not None
+    def available(self, facts: ToolCapabilityFacts) -> bool:
+        return facts.plan
 
-    def definition(self, context: ToolExecutionContext) -> ToolDefinition:
+    def definition(self, facts: ToolCapabilityFacts) -> ToolDefinition:
         return ToolDefinition(
             name=self.name,
             description=(
@@ -21,7 +21,9 @@ class UpdatePlanTool(Tool):
                 "the complete plan whenever progress changes, including after "
                 "finishing a step. Keep at most one step in_progress. After "
                 "each step finishes, update the plan before continuing or "
-                "replying, and mark that step completed."
+                "replying, and mark that step completed. Mark a step blocked "
+                "only when it cannot proceed; a plan whose steps are all "
+                "completed or blocked is finished."
             ),
             parameters={
                 "type": "object",
@@ -73,7 +75,7 @@ class UpdatePlanTool(Tool):
         arguments: dict[str, JSONValue],
         context: ToolExecutionContext,
     ) -> JSONValue:
-        if context.plan is None:
+        if context.services.plan is None:
             raise RuntimeError("plan manager is unavailable")
         unknown = set(arguments) - {"goal", "steps"}
         if unknown:
@@ -120,5 +122,5 @@ class UpdatePlanTool(Tool):
         if in_progress > 1:
             raise ValueError("plan may contain at most one in_progress step")
 
-        snapshot = context.plan.update(goal.strip(), tuple(steps))
+        snapshot = context.services.plan.update(goal.strip(), tuple(steps))
         return plan_snapshot_to_dict(snapshot)

@@ -17,7 +17,7 @@ from unittest.mock import patch
 from agent_core import (
     ApplyPatchTool, EditFileTool, ReadFileTool, WriteFileTool,
     SearchFilesTool, ListDirectoryTool, Session, ToolCatalog, ToolCall,
-    ToolExecutionContext, Workspace,
+    ToolExecutionContext, ToolRuntimeServices, Workspace,
     CancellationToken,
     CommandCancelled,
     CommandExecutionResult,
@@ -150,7 +150,7 @@ class LinuxSandboxIntegrationTest(unittest.TestCase):
         thread = threading.Thread(target=exchange)
         thread.start()
         tools = [ReadFileTool(), WriteFileTool(), EditFileTool(), ApplyPatchTool(), SearchFilesTool(), ListDirectoryTool()]
-        context = ToolExecutionContext(Workspace(self.workspace), Session())
+        context = ToolExecutionContext(ToolRuntimeServices(Workspace(self.workspace), Session()))
         catalog = ToolCatalog(tools).select([tool.name for tool in tools], context)
         calls = [
             ToolCall("read", "read_file", {"path": "d/file.txt"}),

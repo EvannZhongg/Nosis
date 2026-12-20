@@ -41,7 +41,7 @@ class ApplicationHost:
         self.workspace = workspace
         self.store = store
         self.settings = settings
-        self.active_sessions = ActiveSessionRegistry(store, workspace, settings.directory)
+        self.active_sessions = ActiveSessionRegistry(workspace, settings.directory)
         self.local_bridge = LocalBridge(settings.directory, self.active_sessions)
 
     async def _serve_mobile(self) -> None:

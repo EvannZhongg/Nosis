@@ -25,8 +25,8 @@ from agent_core import (
     builtin_catalog,
     load_agent_config,
     merge_mcp_servers,
-    vision_aware_tool_names,
-    skill_aware_tool_names,
+    ToolRuntimeServices,
+    compose_tool_names,
     platform_workspace_sandbox_backend,
     SchedulerService,
     Session,
@@ -39,7 +39,7 @@ from agent_core.hooks import HookRunner
 from .config import (
     configured_skill_sources,
     configured_role_names,
-    load_config_with_name,
+    load_config,
     load_fast_config,
     load_image_generation_config,
     load_model_options,
@@ -56,7 +56,7 @@ from .settings import EnvironmentReloader, configuration_fingerprint
 from .callbacks import RuntimeCallbacks
 from .desktop import DesktopCapability
 from .session_controller import SessionRuntimeController
-from .session_title import SessionTitleTask
+from .session_metadata import SessionSummaryTask, SessionTitleTask
 
 
 class ExecutionPlaneManager:
@@ -83,7 +83,7 @@ class ExecutionPlaneManager:
             or session.store is None
             or session.workspace is None
             or session.sessions_directory is None
-            or session.provider_name is None
+            or session.model_ref is None
         ):
             raise RuntimeError("received 'user_turn' before 'open_session'")
 
@@ -111,7 +111,7 @@ class ExecutionPlaneManager:
             not force and plane is not None and plane.mcp.config == mcp_config
             and plane.matches(
                 workspace=session.workspace,
-                provider_name=session.provider_name,
+                model_ref=session.model_ref,
                 agent_config=agent_config,
                 configuration_fingerprint=config_fingerprint,
                 instructions=instructions,
@@ -126,7 +126,7 @@ class ExecutionPlaneManager:
         self.callbacks.on_phase("starting", ())
         config_path = self._config_path
         workspace = session.workspace
-        _, config = load_config_with_name(config_path, session.provider_name)
+        config = load_config(config_path, session.model_ref)
         plugin_agents, agent_warnings = plugins.load_agents()
         hook_definitions, hook_warnings = plugins.load_hooks()
         if agent_config.tools.is_enabled("subagent"):
@@ -214,8 +214,9 @@ class ExecutionPlaneManager:
             )
             # One catalog of stateless Tool instances is shared by the main
             # Agent and by every sub-agent role.
-            catalog = builtin_catalog()
-            catalog = catalog.extend(mcp.wait_ready(cancellation))
+            plugin_tools, plugin_tool_warnings = plugins.load_tools()
+            dynamic_tools = (*mcp.wait_ready(cancellation), *plugin_tools)
+            catalog = builtin_catalog().extend(dynamic_tools)
             role_tools = {}
             if agent_config.tools.is_enabled("subagent"):
                 for name, role in agent_config.subagent_roles.items():
@@ -237,8 +238,8 @@ class ExecutionPlaneManager:
                 except ValueError as error:
                     tool_warnings.append(
                         f"Skipping Agent '{agent.name}' at '{agent.source}': "
-                        f"{error}. Check MCP enablement, "
-                        "server status, tools.enabled and the qualified tool name."
+                        f"{error}. Check the qualified tool name, enabled plugins "
+                        "and MCP server configuration."
                     )
                     continue
                 role_tools[agent.name] = tools
@@ -258,7 +259,7 @@ class ExecutionPlaneManager:
             )
             plane = ExecutionPlane(
                 workspace=workspace,
-                provider_name=session.provider_name,
+                model_ref=session.model_ref,
                 agent_config=agent_config,
                 tool_settings=tool_settings,
                 configuration_fingerprint=config_fingerprint,
@@ -268,6 +269,7 @@ class ExecutionPlaneManager:
                 vision_provider=vision_provider,
                 image_generator=image_generator,
                 catalog=catalog,
+                dynamic_tool_names=tuple(tool.name for tool in dynamic_tools),
                 skills=skills,
                 prompts=prompts,
                 plugin_agents=tuple(resolved_agents),
@@ -280,6 +282,7 @@ class ExecutionPlaneManager:
                 runtime_warnings=(
                     *plugins.warnings,
                     *mcp_warnings,
+                    *plugin_tool_warnings,
                     *agent_warnings,
                     *hook_warnings,
                     *tool_warnings,
@@ -379,6 +382,7 @@ class ExecutionPlaneManager:
                 agent_config,
                 catalog,
                 config_path,
+                plane.model_ref,
                 workspace,
                 session.permissions,
                 prompts.subagent,
@@ -388,15 +392,14 @@ class ExecutionPlaneManager:
                 plane.role_tools,
                 create_memory if store is not None else None,
             )
-            context = ToolExecutionContext(
+            services = ToolRuntimeServices(
+                is_main=True,
                 workspace=workspace,
                 session=session.session,
                 sessions_directory=session.sessions_directory,
                 execution_router=execution_router,
                 max_generation_tokens=agent_config.max_generation_tokens,
-                vision_input=(
-                    "image" in main_provider.capabilities.input_modalities
-                ),
+                input_modalities=main_provider.capabilities.input_modalities,
                 vision_provider=vision_provider,
                 image_generator=image_generator,
                 mcp=mcp,
@@ -404,15 +407,13 @@ class ExecutionPlaneManager:
                 jobs=jobs,
                 skills=skills,
                 plan=session.plan,
-                ask_user=(
-                    self.callbacks.ask_user
-                ),
+                ask_user=self.callbacks.ask_user,
                 scheduler=self.scheduler,
                 session_permissions=self.session_permissions,
                 memory=memory,
                 hooks=plane.hooks,
                 on_hook_event=lambda event, context: self.callbacks.on_event(
-                    event, context.origin_turn_id or context.session.current_turn_id,
+                    event, context.invocation.origin_turn_id or context.services.session.current_turn_id,
                 ),
                 tool_settings=plane.tool_settings,
                 screenshot=(
@@ -428,28 +429,16 @@ class ExecutionPlaneManager:
                     else None
                 ),
             )
+            context = ToolExecutionContext(services)
             tools = catalog.select(
-                (
-                    *skill_aware_tool_names(
-                        vision_aware_tool_names(
-                            agent_config.tools.enabled,
-                            main_provider,
-                            vision_provider,
-                        ),
-                        skills,
-                    ),
-                    "ask_user",
-                    "present_file",
-                    "update_plan",
-                    *mcp.tool_names,
-                    *(("remember",) if memory is not None else ()),
+                compose_tool_names(
+                    context.facts, agent_config.tools.enabled, dynamic_tools=plane.dynamic_tool_names,
                 ),
                 context,
                 policy=session.permissions,
             )
             agent = Agent(
                 provider=main_provider,
-                session=session.session,
                 system_prompt=render_system_prompt(
                     prompts.system,
                     workspace,
@@ -463,13 +452,16 @@ class ExecutionPlaneManager:
                 memory_context=memory_context,
                 config=agent_config,
                 tools=tools,
-                context=context,
             )
             plane.memory = memory
             if agent_config.generate_session_title:
                 plane.title_task = SessionTitleTask(
                     session.session, session.store, fast_provider, prompts.session_title,
                     self.callbacks.on_session_title,
+                )
+            if agent_config.generate_session_summary:
+                plane.summary_task = SessionSummaryTask(
+                    session.session, session.store, main_provider, prompts.session_summary,
                 )
             plane.agent = agent
             plane.context_window = agent.context_window(turn_control)
@@ -514,6 +506,7 @@ class ExecutionPlaneManager:
         agent_config,
         catalog,
         config_path: Path,
+        model_ref: str,
         workspace: Workspace,
         permission_controller: PermissionController,
         subagent_prompt_template: str,
@@ -532,7 +525,7 @@ class ExecutionPlaneManager:
                 description=role.description,
                 tools=role_tools[name],
                 provider=self._provider_for(
-                    load_config_with_name(config_path, role=name)[1],
+                    load_config(config_path, model_ref, role=name),
                     workspace,
                     agent_config,
                 ),
@@ -545,18 +538,18 @@ class ExecutionPlaneManager:
             for name, role in agent_config.subagent_roles.items()
             if role.enabled
         ]
-        provider_names = set(load_model_options(config_path)[1])
+        model_refs = set(load_model_options(config_path)[1])
         for agent in plugin_agents:
-            declared_provider = (
+            declared_model = (
                 agent.model
                 if agent.model not in {None, "inherit"}
-                and agent.model in provider_names
+                and agent.model in model_refs
                 else None
             )
             provider_config = (
-                load_config_with_name(config_path, declared_provider)[1]
-                if declared_provider is not None
-                else load_config_with_name(config_path, role=agent.name)[1]
+                load_config(config_path, declared_model)
+                if declared_model is not None
+                else load_config(config_path, model_ref, role=agent.name)
             )
             roles.append(
                 SubagentRole(

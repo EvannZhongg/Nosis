@@ -482,11 +482,27 @@ export function NavigationPicker({ picker }: { picker: NavigationPickerState }):
   );
 }
 
-export function ModelPicker({ settings, selectedIndex }: { settings: SettingsSnapshot; selectedIndex: number }): React.ReactElement {
+export function ModelPicker({ settings, current, providerIndex, selectedIndex }: {
+  settings: SettingsSnapshot;
+  current: string;
+  providerIndex: number | null;
+  selectedIndex: number;
+}): React.ReactElement {
+  const provider = providerIndex === null ? null : settings.providers[providerIndex];
+  const rows = provider
+    ? Object.entries(provider.models).map(([alias, entry]) => {
+        const ref = `${provider.id}/${alias}`;
+        const label = alias === entry.model ? alias : `${alias} · ${entry.model}`;
+        return { id: ref, label: label + (current === ref ? ' · current' : '') + (settings.default_model === ref ? ' · default' : '') };
+      })
+    : settings.providers.map(({ id, models }) => ({ id, label: `${id} · ${Object.keys(models).length} ›` }));
   return <Box marginTop={1} flexDirection="column" borderStyle="round" borderColor="cyan" paddingX={1}>
-    <Text color="cyan" bold>Models</Text>
-    <Box marginTop={1} flexDirection="column">{settings.providers.map((provider, index) => <Text key={provider.id} color={index === selectedIndex ? 'cyan' : undefined} dimColor={index !== selectedIndex} bold={index === selectedIndex}>{index === selectedIndex ? '❯ ' : '  '}{provider.id} · {provider.model}{provider.id === settings.default_provider ? ' · default' : ''}</Text>)}</Box>
-    <Text dimColor>↑/↓ select · enter switch · esc close</Text>
+    <Text color="cyan" bold>{provider ? `Models / ${provider.id}` : 'Providers'}</Text>
+    <Box marginTop={1} flexDirection="column">{rows.map((row, index) =>
+      <Text key={row.id} color={index === selectedIndex ? 'cyan' : undefined} dimColor={index !== selectedIndex} bold={index === selectedIndex}>
+        {index === selectedIndex ? '❯ ' : '  '}{row.label}
+      </Text>)}</Box>
+    <Text dimColor>↑/↓ select · {provider ? 'enter switch · esc back' : 'enter expand · esc close'}</Text>
   </Box>;
 }
 
@@ -495,7 +511,7 @@ export function ProviderOverview({ settings }: { settings: SettingsSnapshot }): 
     <Text color="cyan" bold>Configuration · {settings.config_directory}</Text>
     <Box marginTop={1} flexDirection="column">
       <Text bold>Providers</Text>
-      {settings.providers.map((provider) => <Text key={provider.id}>{provider.id === settings.default_provider ? '●' : '○'} {provider.id} · {provider.model} · key {provider.credential.configured ? 'configured' : 'missing'}</Text>)}
+      {settings.providers.map((provider) => <Text key={provider.id}>{settings.default_model.startsWith(provider.id + '/') ? '●' : '○'} {provider.id} · {Object.keys(provider.models).join(', ')} · key {provider.credential.configured ? 'configured' : 'missing'}</Text>)}
       <Text bold>Skills</Text><Text>{settings.skills.length ? settings.skills.map((skill) => skill.id).join(', ') : 'none'}</Text>
       <Text bold>Plugins</Text><Text>{settings.plugins.length ? settings.plugins.map((plugin) => `${plugin.name} (${plugin.enabled ? 'enabled' : 'disabled'})`).join(', ') : 'none'}</Text>
       <Text bold>MCP</Text><Text>{settings.agent.mcp_enabled ? settings.mcp_servers.map((server) => server.id).join(', ') || 'enabled, no servers' : 'disabled'}</Text>

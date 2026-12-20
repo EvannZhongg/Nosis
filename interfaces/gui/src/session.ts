@@ -2,21 +2,21 @@ import { initialRuntimeState, runtimeIsActive, type Incoming, type Outgoing, typ
 
 export type SessionSocketOptions = {
   sessionId: string | null;
-  provider?: string;
+  model_ref?: string;
   workspace?: string | null;
   attachmentId: string;
   attachOnly?: boolean;
   afterEvent?: number;
   takeover?: boolean;
   onMessage: (message: Incoming) => void;
-  onConfigurationRejected?: (type: "provider_set" | "workspace_set" | "runtime_refresh") => void;
+  onConfigurationRejected?: (type: "model_set" | "workspace_set" | "runtime_refresh") => void;
   onClose: () => void;
   onError: () => void;
 };
 
 /** What the browser may send: relayed bridge messages plus 'cancel'. */
 type Sendable =
-  Extract<Outgoing, { type: "user_turn" | "user_steer" | "approval_response" | "permission_set" | "provider_set" | "workspace_set" | "runtime_refresh" | "user_question_response" | "user_question_cancel" | "cancel" }>;
+  Extract<Outgoing, { type: "user_turn" | "user_steer" | "approval_response" | "permission_set" | "model_set" | "workspace_set" | "runtime_refresh" | "user_question_response" | "user_question_cancel" | "cancel" }>;
 type UserTurn = Extract<Sendable, { type: "user_turn" }>;
 type QueuedCommand = {
   message: Sendable;
@@ -30,7 +30,7 @@ type QueuedCommand = {
  * Owns one WebSocket to the agent bridge for the lifetime of a session.
  *
  * The server builds the bridge's `open_session` message, so the opening frame
- * only carries the session and provider choice.
+ * only carries the session and model_ref choice.
  */
 export class SessionSocket {
   private socket: WebSocket;
@@ -47,7 +47,7 @@ export class SessionSocket {
       this.write({
         type: "open_session",
         session_id: options.sessionId,
-        provider: options.provider,
+        model_ref: options.model_ref,
         workspace: options.workspace ?? undefined,
         attachment_id: options.attachmentId,
         ...(options.attachOnly ? { attach_only: true } : {}),
@@ -139,7 +139,7 @@ export class SessionSocket {
   ): void {
     // Configuration selected before attachment is conditional on the current
     // snapshot, never on a replayed phase or React's next render.
-    if ((message.type === "provider_set" || message.type === "workspace_set" || message.type === "runtime_refresh")
+    if ((message.type === "model_set" || message.type === "workspace_set" || message.type === "runtime_refresh")
       && runtimeIsActive(this.phase)) {
       this.options.onConfigurationRejected?.(message.type);
       return;

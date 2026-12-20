@@ -4,7 +4,7 @@ from urllib.parse import urlsplit
 import httpx
 
 from ..base import JSONValue, Tool, ToolDefinition
-from ..context import ToolExecutionContext
+from ..context import ToolCapabilityFacts, ToolExecutionContext
 
 
 DEFAULT_NUM_RESULTS = 5
@@ -30,8 +30,8 @@ KEENABLE_OBJECTIVE_DESCRIPTION = (
 class WebSearchTool(Tool):
     name = "web_search"
 
-    def definition(self, context: ToolExecutionContext) -> ToolDefinition:
-        provider = context.tool_settings.web_search.provider
+    def definition(self, facts: ToolCapabilityFacts) -> ToolDefinition:
+        provider = facts.web_search_provider
         query_description = (
             "Web search query. Use site:domain to search a specific "
             "site, for example 'python site:docs.python.org'."
@@ -109,7 +109,7 @@ class WebSearchTool(Tool):
         query = arguments.get("query")
         num_results = arguments.get("num_results", DEFAULT_NUM_RESULTS)
         properties = cast(
-            dict[str, JSONValue], self.definition(context).parameters["properties"],
+            dict[str, JSONValue], self.definition(context.facts).parameters["properties"],
         )
 
         if not isinstance(query, str) or not query:
@@ -128,7 +128,7 @@ class WebSearchTool(Tool):
             allowed = ", ".join(repr(name) for name in properties)
             raise ValueError(f"web_search accepts only {allowed}")
 
-        config = context.tool_settings.web_search
+        config = context.services.tool_settings.web_search
         provider = config.provider
         include_domains = exclude_domains = None
         objective = None

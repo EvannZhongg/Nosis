@@ -245,15 +245,14 @@ class AgentConfigTest(unittest.TestCase):
                     payload["provider"] = provider
                 self.assertEqual(self.load_json(payload).provider, expected)
 
-    def test_session_title_generation_switch_requires_a_boolean(self) -> None:
-        for enabled in (True, False):
-            self.assertIs(self.load({
-                "generate_session_title": enabled,
-                "main_agent": {"tools": ENABLED_TOOLS},
-            }).generate_session_title, enabled)
-        for value in (None, "false", 0, 1, [], {}):
-            with self.subTest(value=value), self.assertRaisesRegex(ValueError, "generate_session_title"):
-                self.load({"generate_session_title": value, "main_agent": {"tools": ENABLED_TOOLS}})
+    def test_session_generation_switches_require_booleans(self) -> None:
+        for key in ("generate_session_title", "generate_session_summary"):
+            for enabled in (True, False):
+                config = self.load({key: enabled, "main_agent": {"tools": ENABLED_TOOLS}})
+                self.assertIs(getattr(config, key), enabled)
+            for value in (None, "false", 0, 1, [], {}):
+                with self.subTest(key=key, value=value), self.assertRaisesRegex(ValueError, key):
+                    self.load({key: value, "main_agent": {"tools": ENABLED_TOOLS}})
 
     def test_rejects_invalid_provider_request_policy(self) -> None:
         for provider in (
@@ -446,6 +445,14 @@ class AgentConfigTest(unittest.TestCase):
         self.assertNotIn("computer_screenshot", ROLE_TOOL_NAMES)
         self.assertNotIn("computer_action", ROLE_TOOL_NAMES)
 
+    def test_main_agent_can_configure_search_history(self) -> None:
+        self.assertIn("search_history", TOOL_NAMES)
+        self.assertNotIn("search_history", ROLE_TOOL_NAMES)
+        for settings, enabled in (({}, False), ({"search_history": False}, False), ({"search_history": True}, True)):
+            with self.subTest(settings=settings):
+                config = self.load({"main_agent": {"tools": settings}})
+                self.assertEqual(config.tools.is_enabled("search_history"), enabled)
+
     def test_main_agent_can_configure_computer_tools(self) -> None:
         config = self.load(
             {
@@ -582,6 +589,10 @@ class SubagentRoleConfigTest(unittest.TestCase):
                     }
                 }
             )
+
+    def test_rejects_search_history_for_a_role(self) -> None:
+        with self.assertRaisesRegex(ValueError, "search_history"):
+            self.load({"researcher": {"description": "Reads.", "tools": {"search_history": True}}})
 
 
 if __name__ == "__main__":

@@ -27,7 +27,9 @@ export function updateBackgroundJobs(
 }
 
 export function shouldShowPlan(plan: PlanSnapshot | null): plan is PlanSnapshot {
-  return plan !== null && plan.steps.some((step) => step.status !== "completed");
+  return plan !== null && plan.steps.some(
+    (step) => step.status === "pending" || step.status === "in_progress",
+  );
 }
 
 export function updateRuntimeIndicatorOrder(

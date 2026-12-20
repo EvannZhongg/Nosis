@@ -1603,12 +1603,13 @@ wheels = [
 
 [[package]]
 name = "nosis-agent"
-version = "0.1.1"
+version = "0.1.2"
 source = { editable = "." }
 dependencies = [
     { name = "ddgs" },
     { name = "httpx" },
     { name = "httpx2" },
+    { name = "jsonschema" },
     { name = "litellm" },
     { name = "mcp" },
     { name = "mss" },
@@ -1618,7 +1619,10 @@ dependencies = [
     { name = "pyobjc-framework-cocoa", marker = "sys_platform == 'darwin'" },
     { name = "pyperclip" },
     { name = "python-dotenv" },
+    { name = "pywin32", marker = "sys_platform == 'win32'" },
     { name = "pyyaml" },
+    { name = "referencing" },
+    { name = "regex" },
     { name = "tiktoken" },
     { name = "tzdata" },
 ]
@@ -1627,7 +1631,6 @@ dependencies = [
 server = [
     { name = "fastapi" },
     { name = "python-multipart" },
-    { name = "pywin32", marker = "sys_platform == 'win32'" },
     { name = "uvicorn" },
     { name = "websockets" },
 ]
@@ -1651,6 +1654,7 @@ requires-dist = [
     { name = "fastapi", marker = "extra == 'server'", specifier = ">=0.115" },
     { name = "httpx", specifier = ">=0.27" },
     { name = "httpx2", specifier = ">=2.5" },
+    { name = "jsonschema", specifier = ">=4.18" },
     { name = "litellm", specifier = ">=1.105" },
     { name = "mcp", specifier = ">=2.0,<3" },
     { name = "mss", specifier = ">=10.2" },
@@ -1661,8 +1665,10 @@ requires-dist = [
     { name = "pyperclip", specifier = ">=1.11.0" },
     { name = "python-dotenv", specifier = ">=1.0" },
     { name = "python-multipart", marker = "extra == 'server'", specifier = ">=0.0.9" },
-    { name = "pywin32", marker = "sys_platform == 'win32' and extra == 'server'", specifier = ">=306" },
+    { name = "pywin32", marker = "sys_platform == 'win32'", specifier = ">=306" },
     { name = "pyyaml", specifier = ">=6.0" },
+    { name = "referencing", specifier = ">=0.28.4" },
+    { name = "regex", specifier = ">=2026.9.10" },
     { name = "tiktoken", specifier = ">=0.14.0" },
     { name = "tzdata", specifier = ">=2022.1" },
     { name = "uvicorn", marker = "extra == 'server'", specifier = ">=0.30" },

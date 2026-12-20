@@ -1,4 +1,4 @@
-import { useMemo, useRef } from "react";
+import { memo, useCallback, useMemo, useRef } from "react";
 import { AssistantRuntimeProvider, ThreadPrimitive } from "@assistant-ui/react";
 import type { ContextWindow } from "@nosis/protocol";
 import type { ModelOption, Session, WorkspaceOption } from "./api";
@@ -7,7 +7,7 @@ import { SessionIdContext, UserMessageEditContext } from "./chat/Messages";
 import { Transcript } from "./chat/Transcript";
 import { useSessionRuntime } from "./chat/useSessionRuntime";
 
-export function Chat({
+export const Chat = memo(function Chat({
   session,
   selected,
   searchTarget,
@@ -16,8 +16,8 @@ export function Chat({
   workspaceOptions = [],
   backgroundActive = false,
   providers,
-  provider,
-  onProviderChange,
+  model_ref,
+  onModelChange,
   onBusyChange,
   onContextWindowChange,
   onSessionAvailable,
@@ -36,19 +36,29 @@ export function Chat({
   workspaceOptions?: WorkspaceOption[];
   backgroundActive?: boolean;
   providers: ModelOption[];
-  provider?: string;
-  onProviderChange: (provider: string) => void;
-  onBusyChange: (busy: boolean) => void;
-  onContextWindowChange: (window: ContextWindow | null) => void;
+  model_ref?: string;
+  onModelChange: (sessionId: string, model_ref: string) => void;
+  onBusyChange: (sessionId: string, busy: boolean) => void;
+  onContextWindowChange: (sessionId: string, window: ContextWindow | null) => void;
   onSessionAvailable: () => void;
   onTitleChange?: (sessionId: string, title: string) => void;
-  onTurnEnd: () => void;
-  onWorkspaceChange?: (workspace: string) => void;
-  onEditMessage: (anchorId: string, content: string) => Promise<void>;
+  onTurnEnd: (sessionId: string) => void;
+  onWorkspaceChange?: (sessionId: string, workspace: string) => void;
+  onEditMessage: (session: Session, anchorId: string, content: string) => Promise<void>;
   initialPrompt?: string;
-  onInitialPromptConsumed: () => void;
+  onInitialPromptConsumed: (sessionId: string) => void;
 }) {
   const viewportRef = useRef<HTMLDivElement | null>(null);
+  const sessionId = session.session_id;
+  const callbacks = useMemo(() => ({
+    onModelChange: (value: string) => onModelChange(sessionId, value),
+    onBusyChange: (value: boolean) => onBusyChange(sessionId, value),
+    onContextWindowChange: (value: ContextWindow | null) => onContextWindowChange(sessionId, value),
+    onTurnEnd: () => onTurnEnd(sessionId),
+    onWorkspaceChange: onWorkspaceChange && ((value: string) => onWorkspaceChange(sessionId, value)),
+    onInitialPromptConsumed: () => onInitialPromptConsumed(sessionId),
+  }), [sessionId, onModelChange, onBusyChange, onContextWindowChange, onTurnEnd, onWorkspaceChange, onInitialPromptConsumed]);
+  const editMessage = useCallback((anchorId: string, content: string) => onEditMessage(session, anchorId, content), [onEditMessage, session]);
   const runtime = useSessionRuntime({
     session,
     selected,
@@ -57,16 +67,11 @@ export function Chat({
     workspaceOptions,
     backgroundActive,
     providers,
-    provider,
-    onProviderChange,
-    onBusyChange,
-    onContextWindowChange,
+    model_ref,
+    ...callbacks,
     onSessionAvailable,
     onTitleChange,
-    onTurnEnd,
-    onWorkspaceChange,
     initialPrompt,
-    onInitialPromptConsumed,
   });
   const editContext = useMemo(() => ({
     anchors: new Map(
@@ -74,8 +79,8 @@ export function Chat({
     ),
     disabled: runtime.sessionRunning,
     previewing: Boolean(forkPreview),
-    submit: onEditMessage,
-  }), [forkPreview, onEditMessage, runtime.sessionRunning, session.editable_user_messages]);
+    submit: editMessage,
+  }), [forkPreview, editMessage, runtime.sessionRunning, session.editable_user_messages]);
   const targetMessage = searchTarget && runtime.messages.find((message) => {
     const indexes = message.metadata?.custom?.itemIndexes;
     return Array.isArray(indexes) && indexes.includes(searchTarget.itemIndex);
@@ -91,4 +96,4 @@ export function Chat({
       </AssistantRuntimeProvider>
     </UserMessageEditContext.Provider>
   </SessionIdContext.Provider>;
-}
+});

@@ -160,12 +160,27 @@ describe("plan visibility", () => {
     })).toBe(false);
   });
 
-  it("keeps a blocked plan visible", () => {
+  it("removes a plan from the GUI once every step is completed or blocked", () => {
+    expect(shouldShowPlan({
+      plan_id: "plan-1",
+      goal: "Ship",
+      revision: 3,
+      steps: [
+        { id: "done", title: "Done", status: "completed" },
+        { id: "blocked", title: "Blocked", status: "blocked" },
+      ],
+    })).toBe(false);
+  });
+
+  it("keeps a plan with a blocked step and remaining work visible", () => {
     expect(shouldShowPlan({
       plan_id: "plan-1",
       goal: "Ship",
       revision: 2,
-      steps: [{ id: "blocked", title: "Blocked", status: "blocked" }],
+      steps: [
+        { id: "blocked", title: "Blocked", status: "blocked" },
+        { id: "next", title: "Next", status: "pending" },
+      ],
     })).toBe(true);
   });
 });

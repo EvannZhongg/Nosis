@@ -52,7 +52,7 @@ class InputAnchorTest(unittest.TestCase):
         self.anchor()
         with tempfile.TemporaryDirectory() as directory:
             from pathlib import Path
-            store = JsonlSessionStore(Path(directory))
+            store = JsonlSessionStore(Path(directory) / "sessions")
             store.append_events(self.session.session_id, self.session.journal, workspace=Path(directory))
             restored = store.load(self.session.session_id, recover=False)
         context = self.context_for(OpenAIProvider("gpt-5", base_url="https://one.example/v1"), restored)

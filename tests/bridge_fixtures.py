@@ -9,7 +9,7 @@ from pathlib import Path
 from typing import TextIO
 from unittest.mock import patch
 
-from agent_core import SchedulerService, Session, Workspace, ToolExecutionContext
+from agent_core import SchedulerService, Session, Workspace, ToolExecutionContext, ToolRuntimeServices, ToolInvocation
 from agent_core.tools.config import TOOL_NAMES
 from threading import Lock, Thread
 from interfaces.bridge.bridge import Bridge as SessionBridge
@@ -106,12 +106,10 @@ class BridgeTestCase(unittest.TestCase):
 
 
 def interaction_context(bridge):
-    return ToolExecutionContext(
+    return ToolExecutionContext(ToolRuntimeServices(
         workspace=bridge.host.sessions.workspace or Workspace(Path.cwd()),
         session=bridge.host.sessions.session or Session("interaction"),
-        cancellation=bridge.host.turns.control,
-        origin_turn_id=bridge.host.turns.turn_id,
-    )
+    ), ToolInvocation(cancellation=bridge.host.turns.control, origin_turn_id=bridge.host.turns.turn_id))
 
 
 def emitted(stdout: io.StringIO) -> list[dict]:
@@ -148,6 +146,7 @@ def open_session_message(
         "GlobalMemory.md": "Reconcile global memory as JSON.",
         "WorkspaceMemory.md": "Reconcile workspace memory as JSON.",
         "SessionTitle.md": "Name this conversation: {{conversation}}",
+        "SessionSummary.md": "Summarize this session for routing.",
     }.items():
         path = prompts / filename
         if not path.exists():
@@ -157,17 +156,11 @@ def open_session_message(
             provider_config
             if provider_config is not None
             else {
-                "main_agent": {"provider": "first"},
-                "subagent": {"provider": ""},
+                "main_agent": {"model": "first/default"},
+                "subagent": {"model": ""},
                 "providers": {
-                    "first": {
-                        "model": "openai/first",
-                        "max_context_tokens": 1000,
-                    },
-                    "second": {
-                        "model": "openai/second",
-                        "max_context_tokens": 1000,
-                    },
+                    "first": {"models": {"default": {"model": "openai/first", "max_context_tokens": 1000}}},
+                    "second": {"models": {"default": {"model": "openai/second", "max_context_tokens": 1000}}},
                 },
             }
         ),
@@ -182,6 +175,7 @@ def open_session_message(
     resolved_agent_config = {
         "default_permission_preset": "ask_for_approval",
         "generate_session_title": False,
+        "generate_session_summary": False,
         "provider": {
             "request_timeout_seconds": 300,
             "max_retries": 2,

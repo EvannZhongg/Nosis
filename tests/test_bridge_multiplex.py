@@ -14,7 +14,7 @@ from threading import Event, Thread
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, patch
 
-from agent_core import IntervalTrigger, JsonlSessionStore, OneShotTrigger, SchedulerService, Workspace
+from agent_core import IntervalTrigger, JsonlSessionStore, OneShotTrigger, SchedulerService, Session, Workspace
 from interfaces.application_host import application_lock
 from interfaces.bridge_process import BridgeProcess
 from interfaces.local_bridge import ENDPOINT_FILENAME, LocalBridge
@@ -46,6 +46,7 @@ class ModelPeer(BaseHTTPRequestHandler):
 
     def do_POST(self):
         body = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
+        self.server.models.append((body["model"], self.headers.get("Authorization")))
         messages = body["messages"]
         text = next(message["content"] for message in reversed(messages) if message["role"] == "user")
         if isinstance(text, list):
@@ -100,14 +101,19 @@ class MultiplexBridgeTest(unittest.IsolatedAsyncioTestCase):
         self.http.entered = Event()
         self.http.release = Event()
         self.http.requests = []
+        self.http.models = []
         self.http_thread = Thread(target=self.http.serve_forever, daemon=True)
         self.http_thread.start()
         self.opening = open_session_message(self.root, provider_config={
-            "main_agent": {"provider": "native"},
-            "fast_model": {"provider": "native"},
-            "subagent": {"provider": "native"},
+            "main_agent": {"model": "native/default"},
+            "fast_model": {"model": "native/default"},
+            "subagent": {"model": "native/default"},
             "providers": {"native": {
-                "model": "gpt-5", "api": "chat_completions", "key": "test-key",
+                "models": {
+                    "default": {"model": "gpt-5", "api": "chat_completions"},
+                    "fast": {"model": "gpt-5-mini", "api": "chat_completions"},
+                },
+                "key": "test-key",
                 "url": f"http://127.0.0.1:{self.http.server_port}/v1",
             }},
         })
@@ -142,7 +148,7 @@ class MultiplexBridgeTest(unittest.IsolatedAsyncioTestCase):
         channel = self.bridge.open_channel(session_id)
         channel.send({**self.opening, "session_id": session_id})
         ready, _ = await self.until(channel, "session_ready")
-        self.assertEqual(ready["protocol_version"], 10)
+        self.assertEqual(ready["protocol_version"], 12)
         await self.until(channel, "runtime_state")
         return channel
 
@@ -164,6 +170,97 @@ class MultiplexBridgeTest(unittest.IsolatedAsyncioTestCase):
                     if run.schedule_id == schedule.schedule_id and run.status == status:
                         return run
                 await asyncio.sleep(0.025)
+
+    async def test_model_switch_changes_wire_model_and_reuses_credentials(self):
+        channel = await self.open("shared")
+        channel.send({"type": "user_turn", "turn_id": "one", "text": "first"})
+        await self.until(channel, "turn_completed")
+        channel.send({"type": "model_set", "model_ref": "native/fast"})
+        changed, _ = await self.until(channel, "model_changed")
+        self.assertEqual(changed["runtime"]["model_ref"], "native/fast")
+        self.assertEqual(changed["model"], "gpt-5-mini")
+        channel.send({"type": "user_turn", "turn_id": "two", "text": "second"})
+        await self.until(channel, "turn_completed")
+        self.assertEqual(self.http.models, [
+            ("gpt-5", "Bearer test-key"), ("gpt-5-mini", "Bearer test-key"),
+        ])
+
+    async def test_fork_opens_an_independent_runtime_in_the_existing_process(self):
+        store = JsonlSessionStore(self.root / "sessions")
+        session = Session("source")
+        for turn_id in ("retained", "discarded"):
+            session.begin_turn(turn_id)
+            session.add_item("user", turn_id)
+            session.add_item("assistant", f"reply:{turn_id}")
+            session.finish_turn("completed")
+        store.bind_workspace("source", self.root)
+        store.append_events("source", session.journal, self.root)
+        source = await self.open("source")
+        process_id = self.bridge._process.pid
+        anchor = store.editable_user_messages(session)[0]["anchor_id"]
+        await asyncio.to_thread(store.fork_session, "source", "forked", anchor)
+        forked = self.bridge.open_channel("forked")
+        forked.send({**self.opening, "session_id": "forked"})
+        ready, _ = await self.until(forked, "session_ready")
+        self.assertEqual(
+            [item["content"] for item in ready["transcript"]["items"]],
+            ["retained", "reply:retained"],
+        )
+        await self.until(forked, "runtime_state")
+        self.assertIs(forked.owner, source.owner)
+        self.assertEqual(self.bridge._process.pid, process_id)
+        forked.send({"type": "user_turn", "turn_id": "edited", "text": "replacement"})
+        await self.until(forked, "turn_completed")
+        self.assertEqual(
+            [item.content for item in store.load("forked").items if item.role == "user"],
+            ["retained", "replacement"],
+        )
+        self.assertEqual(
+            [item.content for item in store.load("source").items if item.role == "user"],
+            ["retained", "discarded"],
+        )
+
+    async def test_open_recovers_pending_results_in_one_unattended_turn(self):
+        store = JsonlSessionStore(self.root / "sessions")
+        session = Session("resumed")
+        session.begin_turn("user")
+        session.job_submitted("answer", "ask_user", "user", details={})
+        session.job_started("answer", "ask_user", "user")
+        session.finish_turn("completed")
+        session.job_result_available("answer", "q1", {
+            "questions": [{"id": "q1", "question": "Store?"}],
+            "answers": [{"question_id": "q1", "text": "Redis"}],
+        }, "user")
+        session.job_finished(
+            "answer", "ask_user", "completed", turn_id="user", result_content=None,
+            progress=None, elapsed_seconds=1, result_summary={"answered": 1},
+        )
+        session.begin_turn("scheduled", source="scheduled", interactive=False)
+        session.job_submitted("lost", "shell", "scheduled", details={})
+        store.append_events(session.session_id, session.journal, workspace=self.root)
+
+        channel = await self.open(session.session_id)
+        done, events = await self.until(channel, "turn_completed")
+        starts = [e["turn_id"] for e in events if e["type"] == "job_result_turn_started"]
+        self.assertEqual(starts, [done["turn_id"]])
+        self.assertEqual(len(self.http.requests), 1)
+        self.assertIn("User answer: Redis", self.http.requests[0][0])
+        await channel.close()
+
+        restored = store.load(session.session_id, recover=False)
+        turn = restored.turns[done["turn_id"]]
+        self.assertEqual(turn.source, "job_result")
+        self.assertFalse(turn.interactive)
+        self.assertEqual(restored.turns["scheduled"].status, "unknown")
+        self.assertEqual(restored.jobs["lost"].status, "interrupted")
+        self.assertTrue(all(job.delivered_turn_id == turn.turn_id for job in restored.jobs.values()))
+        self.assertFalse(restored.pending_job_results())
+
+        reopened = await self.open(session.session_id)
+        reopened.send({"type": "session_snapshot"})
+        _, events = await self.until(reopened, "session_ready")
+        self.assertFalse(any(e["type"] == "job_result_turn_started" for e in events))
+        self.assertEqual(len(self.http.requests), 1)
 
     async def test_each_idle_question_outcome_starts_a_turn_before_group_completion(self):
         channel = await self.open("questions")
@@ -278,7 +375,7 @@ class MultiplexBridgeTest(unittest.IsolatedAsyncioTestCase):
         await self.bridge.close()
         workspace = Workspace(self.root)
         store = JsonlSessionStore(self.root / "sessions")
-        registry = ActiveSessionRegistry(store, workspace, self.root)
+        registry = ActiveSessionRegistry(workspace, self.root)
         local = LocalBridge(self.root, registry)
         with application_lock(self.root):
             await registry.start()
@@ -316,7 +413,7 @@ class MultiplexBridgeTest(unittest.IsolatedAsyncioTestCase):
                     state = (await read())["event"]
                     self.assertEqual(state["phase"], "idle")
                     self.assertIs(await registry.get("scheduled"), runtime)
-                    self.assertEqual(state["provider"], "native")
+                    self.assertEqual(state["model_ref"], "native/default")
                     terminal.stdin.write((json.dumps({
                         "type": "channel_command", "channel_id": "scheduled",
                         "command": {**self.opening, "session_id": "scheduled"},
@@ -473,7 +570,7 @@ class MultiplexBridgeTest(unittest.IsolatedAsyncioTestCase):
 
     async def test_channel_fatal_does_not_close_its_peers(self):
         first, second = await asyncio.gather(self.open("one"), self.open("two"))
-        first.send({"type": "provider_set", "provider": "not-configured"})
+        first.send({"type": "model_set", "model_ref": "not-configured/default"})
         failed = await asyncio.wait_for(first.read(), 10)
         self.assertEqual(failed["type"], "fatal")
         await first.close()

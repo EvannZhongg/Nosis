@@ -96,22 +96,6 @@ class SkillRegistry:
             )
         return skill
 
-    def prompt_section(self) -> str:
-        """Return the compact skill catalog placed in model context."""
-        if not self._skills:
-            return ""
-        entries = "\n".join(
-            f"- {skill.identifier}: {skill.description}"
-            for skill in self._skills.values()
-        )
-        return (
-            "## Available Skills\n\n"
-            "Load a skill's instructions with `read_skill` when it is "
-            "relevant. Only the catalog is provided initially; skill files "
-            "are loaded progressively.\n\n"
-            f"{entries}"
-        )
-
 
 class SkillLoader:
     """Parse Skill locations from any source into one registry."""

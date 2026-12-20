@@ -2,16 +2,16 @@
 
 from ...memory import MemoryCandidate
 from ..base import JSONValue, Tool, ToolDefinition
-from ..context import ToolExecutionContext
+from ..context import ToolCapabilityFacts, ToolExecutionContext
 
 
 class RememberTool(Tool):
     name = "remember"
 
-    def available(self, context: ToolExecutionContext) -> bool:
-        return context.memory is not None
+    def available(self, facts: ToolCapabilityFacts) -> bool:
+        return facts.memory
 
-    def definition(self, context: ToolExecutionContext) -> ToolDefinition:
+    def definition(self, facts: ToolCapabilityFacts) -> ToolDefinition:
         return ToolDefinition(
             name=self.name,
             description=(
@@ -49,7 +49,7 @@ class RememberTool(Tool):
         arguments: dict[str, JSONValue],
         context: ToolExecutionContext,
     ) -> JSONValue:
-        if context.memory is None:
+        if context.services.memory is None:
             raise RuntimeError("memory manager is unavailable")
         unknown = set(arguments) - {"kind", "scope", "content"}
         if unknown:
@@ -65,7 +65,7 @@ class RememberTool(Tool):
             raise ValueError("scope must be global or workspace")
         if not isinstance(content, str) or not content.strip():
             raise ValueError("content must be a non-empty string")
-        context.memory.remember(
+        context.services.memory.remember(
             MemoryCandidate(kind=kind, scope=scope, content=content.strip())
         )
         return {"accepted": True, "scope": scope, "kind": kind}

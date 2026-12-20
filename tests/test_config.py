@@ -11,6 +11,7 @@ from agent_core import DirectorySkillSource, PermissionPreset, SkillLoader, load
 from agent_core.providers import ModelProvider
 from agent_runtime.config import (
     DEFAULT_CONFIG_FILENAMES,
+    PROMPT_FILENAMES,
     ModelConfig,
     load_tool_settings,
     configured_role_names,
@@ -74,13 +75,14 @@ class ConfigTest(unittest.TestCase):
                 PermissionPreset.ASK_FOR_APPROVAL,
             )
 
-    def test_existing_agent_config_can_omit_session_title_generation_switch(self) -> None:
+    def test_existing_agent_config_can_omit_session_generation_switches(self) -> None:
         with tempfile.TemporaryDirectory() as directory:
             config_directory = Path(directory)
             initialize_config_directory(config_directory)
             path = config_directory / "agent_config.json"
             document = json.loads(path.read_text(encoding="utf-8"))
             del document["generate_session_title"]
+            del document["generate_session_summary"]
             path.write_text(json.dumps(document), encoding="utf-8")
             preserved = path.read_bytes()
 
@@ -88,27 +90,28 @@ class ConfigTest(unittest.TestCase):
 
             self.assertEqual(path.read_bytes(), preserved)
             self.assertTrue(load_agent_config(path).generate_session_title)
+            self.assertTrue(load_agent_config(path).generate_session_summary)
 
     def test_fast_model_selection_and_inheritance(self) -> None:
         with tempfile.TemporaryDirectory() as directory:
             path = Path(directory) / "config.json"
             document = {
-                "main_agent": {"provider": "first"},
-                "fast_model": {"provider": ""},
+                "main_agent": {"model": "first/default"},
+                "fast_model": {"model": ""},
                 "providers": {
-                    "first": {"model": "openai/first"},
-                    "second": {"model": "openai/second"},
+                    "first": {"models": {"default": {"model": "openai/first"}}},
+                    "second": {"models": {"default": {"model": "openai/second"}}},
                 },
             }
             path.write_text(json.dumps(document), encoding="utf-8")
             self.assertIsNone(load_fast_config(path))
-            document["fast_model"]["provider"] = None
+            document["fast_model"]["model"] = None
             path.write_text(json.dumps(document), encoding="utf-8")
             self.assertIsNone(load_fast_config(path))
-            document["fast_model"]["provider"] = "second"
+            document["fast_model"]["model"] = "second/default"
             path.write_text(json.dumps(document), encoding="utf-8")
             self.assertEqual(load_fast_config(path).model, "openai/second")
-            document["fast_model"]["provider"] = "missing"
+            document["fast_model"]["model"] = "missing"
             path.write_text(json.dumps(document), encoding="utf-8")
             with self.assertRaisesRegex(ValueError, "not configured"):
                 load_fast_config(path)
@@ -119,7 +122,7 @@ class ConfigTest(unittest.TestCase):
             path.write_text(
                 json.dumps(
                     {
-                        "providers": {"first": {"model": "openai/first"}},
+                        "providers": {"first": {"models": {"default": {"model": "openai/first"}}}},
                     }
                 ),
                 encoding="utf-8",
@@ -134,20 +137,20 @@ class ConfigTest(unittest.TestCase):
             path.write_text(
                 json.dumps(
                     {
-                        "main_agent": {"provider": "first"},
-                        "subagent": {"provider": ""},
+                        "main_agent": {"model": "first/default"},
+                        "subagent": {"model": ""},
                         "providers": {
-                            "first": {"model": "openai/first"},
-                            "second": {"model": "openai/second"},
+                            "first": {"models": {"default": {"model": "openai/first"}}},
+                            "second": {"models": {"default": {"model": "openai/second"}}},
                         },
                     }
                 ),
                 encoding="utf-8",
             )
 
-            self.assertEqual(load_config(path, provider="second").model, "openai/second")
+            self.assertEqual(load_config(path, model_ref="second/default").model, "openai/second")
             self.assertEqual(
-                load_config(path, provider="second", role="researcher").model,
+                load_config(path, model_ref="second/default", role="researcher").model,
                 "openai/second",
             )
 
@@ -155,25 +158,25 @@ class ConfigTest(unittest.TestCase):
         with tempfile.TemporaryDirectory() as directory:
             path = Path(directory) / "config.json"
             content = json.dumps({
-                "main_agent": {"provider": "first"},
-                "subagent": {"provider": ""},
+                "main_agent": {"model": "first/default"},
+                "subagent": {"model": ""},
                 "providers": {
-                    "first": {"model": "openai/first", "key": "${FIRST_KEY}"},
-                    "second": {"model": "openai/second", "key": "${SECOND_KEY}"},
+                    "first": {"models": {"default": {"model": "openai/first"}}, "key": "${FIRST_KEY}"},
+                    "second": {"models": {"default": {"model": "openai/second"}}, "key": "${SECOND_KEY}"},
                 },
             })
             path.write_text(content, encoding="utf-8")
             with patch.dict("os.environ", {"SECOND_KEY": "secret"}, clear=True):
                 self.assertEqual(load_model_options(path), (
-                    "first", {"first": "openai/first", "second": "openai/second"},
+                    "first/default", {"first/default": "openai/first", "second/default": "openai/second"},
                 ))
-                selected = load_config(path, provider="second")
+                selected = load_config(path, model_ref="second/default")
                 self.assertEqual(selected.model, "openai/second")
                 self.assertEqual(selected.key, "secret")
                 with self.assertRaisesRegex(ValueError, "FIRST_KEY"):
                     load_config(path)
                 with self.assertRaisesRegex(ValueError, "not configured"):
-                    load_config(path, provider="unknown")
+                    load_config(path, model_ref="unknown/default")
             self.assertEqual(path.read_text(encoding="utf-8"), content)
 
     def test_uses_home_for_default_directory(self) -> None:
@@ -224,7 +227,7 @@ class ConfigTest(unittest.TestCase):
             path.write_text(
                 json.dumps(
                     {
-                        "main_agent": {"provider": "main"},
+                        "main_agent": {"model": "main/default"},
                         "image_generation": {
                             "provider": "images",
                             "model": "openrouter/example/image",
@@ -233,9 +236,9 @@ class ConfigTest(unittest.TestCase):
                             "extra": {"enabled": False},
                         },
                         "providers": {
-                            "main": {"model": "openai/main"},
+                            "main": {"models": {"default": {"model": "openai/main"}}},
                             "images": {
-                                "model": "openrouter/unused-chat-model",
+                                "models": {"default": {"model": "openrouter/unused-chat-model"}},
                                 "url": "https://example.test/v1",
                                 "key": "secret",
                             },
@@ -276,6 +279,7 @@ class ConfigTest(unittest.TestCase):
                     config_directory / "prompts" / "GlobalMemory.md",
                     config_directory / "prompts" / "WorkspaceMemory.md",
                     config_directory / "prompts" / "SessionTitle.md",
+                    config_directory / "prompts" / "SessionSummary.md",
                     config_directory / "skills" / "plugin-creator",
                     config_directory / "skills" / "skill-creator",
                     config_directory / "plugins" / "playwright",
@@ -284,16 +288,16 @@ class ConfigTest(unittest.TestCase):
             provider_config = json.loads(created[0].read_text(encoding="utf-8"))
             agent_config = json.loads(created[1].read_text(encoding="utf-8"))
             self.assertEqual(
-                provider_config["main_agent"]["provider"],
-                "openai",
+                provider_config["main_agent"]["model"],
+                "openai/gpt-5",
             )
-            self.assertEqual(provider_config["subagent"]["provider"], "")
-            self.assertEqual(provider_config["fast_model"]["provider"], "")
+            self.assertEqual(provider_config["subagent"]["model"], "")
+            self.assertEqual(provider_config["fast_model"]["model"], "")
             self.assertIn("openai", provider_config["providers"])
             self.assertEqual(
                 provider_config["providers"]["qwen"],
                 {
-                    "model": "dashscope/qwen-plus",
+                    "models": {"qwen-plus": {"model": "dashscope/qwen-plus"}},
                     "url": "https://dashscope.aliyuncs.com/compatible-mode/v1",
                     "key": "${DASHSCOPE_API_KEY}",
                 },
@@ -347,6 +351,9 @@ class ConfigTest(unittest.TestCase):
             self.assertIn("compact replacement checkpoint", prompts.consolidator)
             self.assertIn("global long-term memory", prompts.global_memory)
             self.assertIn("currently bound workspace", prompts.workspace_memory)
+            self.assertTrue(agent_config["generate_session_summary"])
+            self.assertIn("one concise, self-contained paragraph", prompts.session_summary)
+            self.assertNotIn("JSON", prompts.session_summary)
             skill_directory = config_directory / "skills" / "skill-creator"
             self.assertTrue((skill_directory / "SKILL.md").is_file())
             self.assertTrue((skill_directory / "license.txt").is_file())
@@ -372,6 +379,7 @@ class ConfigTest(unittest.TestCase):
             )
             self.assertIn("--output-dir", servers[0].args)
             self.assertTrue(agent_config["main_agent"]["tools"]["read_file"])
+            self.assertTrue(agent_config["main_agent"]["tools"]["search_history"])
             self.assertTrue(agent_config["main_agent"]["tools"]["job_control"])
             # Every shipped role carries an explicit enable switch.
             for name, role in agent_config["subagent_roles"].items():
@@ -413,6 +421,7 @@ class ConfigTest(unittest.TestCase):
                     config_directory / "prompts" / "GlobalMemory.md",
                     config_directory / "prompts" / "WorkspaceMemory.md",
                     config_directory / "prompts" / "SessionTitle.md",
+                    config_directory / "prompts" / "SessionSummary.md",
                     config_directory / "skills" / "plugin-creator",
                 ),
             )
@@ -443,10 +452,7 @@ class ConfigTest(unittest.TestCase):
                 (defaults / filename).write_text("{}", encoding="utf-8")
             prompts = defaults / "prompts_template"
             prompts.mkdir()
-            for filename in (
-                "Soul.md", "SubAgent.md", "Consolidator.md",
-                "GlobalMemory.md", "WorkspaceMemory.md", "SessionTitle.md",
-            ):
+            for filename in PROMPT_FILENAMES:
                 (prompts / filename).write_text(filename, encoding="utf-8")
             (defaults / "plugins").mkdir()
 
@@ -486,10 +492,7 @@ class ConfigTest(unittest.TestCase):
                 (defaults / filename).write_text("{}", encoding="utf-8")
             prompts = defaults / "prompts_template"
             prompts.mkdir()
-            for filename in (
-                "Soul.md", "SubAgent.md", "Consolidator.md",
-                "GlobalMemory.md", "WorkspaceMemory.md", "SessionTitle.md",
-            ):
+            for filename in PROMPT_FILENAMES:
                 (prompts / filename).write_text(filename, encoding="utf-8")
             (defaults / "skills").mkdir()
 
@@ -528,10 +531,7 @@ class ConfigTest(unittest.TestCase):
                 (defaults / filename).write_text("{}", encoding="utf-8")
             prompts = defaults / "prompts_template"
             prompts.mkdir()
-            for filename in (
-                "Soul.md", "SubAgent.md", "Consolidator.md",
-                "GlobalMemory.md", "WorkspaceMemory.md", "SessionTitle.md",
-            ):
+            for filename in PROMPT_FILENAMES:
                 (prompts / filename).write_text(filename, encoding="utf-8")
             (defaults / "plugins").mkdir()
 
@@ -562,14 +562,11 @@ class ConfigTest(unittest.TestCase):
             path.write_text(
                 json.dumps(
                     {
-                        "main_agent": {"provider": "deepseek"},
+                        "main_agent": {"model": "deepseek/default"},
                         "providers": {
-                            "openai": {
-                                "model": "openai/test-model",
-                                "key": "${OPENAI_KEY}",
-                            },
+                            "openai": {"models": {"default": {"model": "openai/test-model"}}, "key": "${OPENAI_KEY}"},
                             "deepseek": {
-                                "model": "deepseek/test-model",
+                                "models": {"default": {"model": "deepseek/test-model"}},
                                 "url": "https://example.com",
                                 "key": "${DEEPSEEK_API_KEY}",
                             },
@@ -600,14 +597,14 @@ class ConfigTest(unittest.TestCase):
             path.write_text(
                 json.dumps(
                     {
-                        "main_agent": {"provider": "gateway"},
+                        "main_agent": {"model": "gateway/default"},
                         "providers": {
                             "gateway": {
-                                "model": "gpt-6-astra",
-                                "reasoning_effort": " MINIMAL ",
-                                "reasoning_parameters": {
-                                    "extra_body": {"enable_thinking": True},
-                                },
+                                "models": {"default": {
+                                    "model": "gpt-6-astra",
+                                    "reasoning_effort": " MINIMAL ",
+                                    "reasoning_parameters": {"extra_body": {"enable_thinking": True}},
+                                }},
                             }
                         },
                     }
@@ -643,12 +640,9 @@ class ConfigTest(unittest.TestCase):
                 path.write_text(
                     json.dumps(
                         {
-                            "main_agent": {"provider": "test"},
+                            "main_agent": {"model": "test/default"},
                             "providers": {
-                                "test": {
-                                    "model": "openai/test-model",
-                                    field: value,
-                                }
+                                "test": {"models": {"default": {"model": "openai/test-model", field: value}}}
                             },
                         }
                     ),
@@ -661,8 +655,8 @@ class ConfigTest(unittest.TestCase):
         with tempfile.TemporaryDirectory() as directory:
             path = Path(directory) / "config.json"
             path.write_text(json.dumps({
-                "main_agent": {"provider": "relay"},
-                "providers": {"relay": {"model": "custom-model", "api": "chat_completions"}},
+                "main_agent": {"model": "relay/default"},
+                "providers": {"relay": {"models": {"default": {"model": "custom-model", "api": "chat_completions"}}}},
             }), encoding="utf-8")
             self.assertEqual(load_config(path).api, "chat_completions")
 
@@ -672,10 +666,10 @@ class ConfigTest(unittest.TestCase):
             path.write_text(
                 json.dumps(
                     {
-                        "main_agent": {"provider": " test "},
+                        "main_agent": {"model": " test/default "},
                         "providers": {
                             "test": {
-                                "model": " openai/test-model ",
+                                "models": {"default": {"model": " openai/test-model "}},
                                 "url": " https://example.com/v1 ",
                                 "key": " secret ",
                             }
@@ -701,10 +695,10 @@ class ConfigTest(unittest.TestCase):
             path.write_text(
                 json.dumps(
                     {
-                        "main_agent": {"provider": "local"},
+                        "main_agent": {"model": "local/default"},
                         "providers": {
                             "local": {
-                                "model": "openai/local-model",
+                                "models": {"default": {"model": "openai/local-model"}},
                                 "url": "http://localhost:8000/v1",
                                 "key": "local-key",
                             }
@@ -730,11 +724,10 @@ class ConfigTest(unittest.TestCase):
             path.write_text(
                 json.dumps(
                     {
-                        "main_agent": {"provider": "test"},
+                        "main_agent": {"model": "test/default"},
                         "providers": {
                             "test": {
-                                "model": "openai/test-model",
-                                "max_context_tokens": 128000,
+                                "models": {"default": {"model": "openai/test-model", "max_context_tokens": 128000}},
                             }
                         },
                     }
@@ -761,8 +754,8 @@ class ConfigTest(unittest.TestCase):
                     "A}${B": "wrong", "A": "wrong", "_SECRET_1": "resolved",
                 }):
                     path.write_text(json.dumps({
-                        "main_agent": {"provider": "test"},
-                        "providers": {"test": {"model": "openai/test-model", "key": key}},
+                        "main_agent": {"model": "test/default"},
+                        "providers": {"test": {"models": {"default": {"model": "openai/test-model"}}, "key": key}},
                     }), encoding="utf-8")
                     self.assertEqual(load_config(path).key, "resolved" if key == "${_SECRET_1}" else key)
 
@@ -772,11 +765,10 @@ class ConfigTest(unittest.TestCase):
             path.write_text(
                 json.dumps(
                     {
-                        "main_agent": {"provider": "test"},
+                        "main_agent": {"model": "test/default"},
                         "providers": {
                             "test": {
-                                "model": "openai/test-model",
-                                "max_context_tokens": True,
+                                "models": {"default": {"model": "openai/test-model", "max_context_tokens": True}},
                             }
                         },
                     }
@@ -793,7 +785,7 @@ class ConfigTest(unittest.TestCase):
             path.write_text(
                 json.dumps(
                     {
-                        "main_agent": {"provider": "missing"},
+                        "main_agent": {"model": "missing/default"},
                         "providers": {},
                     }
                 ),
@@ -809,12 +801,9 @@ class ConfigTest(unittest.TestCase):
             path.write_text(
                 json.dumps(
                     {
-                        "main_agent": {"provider": "test"},
+                        "main_agent": {"model": "test/default"},
                         "providers": {
-                            "test": {
-                                "model": "test/model",
-                                "key": "${TEST_KEY}",
-                            }
+                            "test": {"models": {"default": {"model": "test/model"}}, "key": "${TEST_KEY}"}
                         },
                     }
                 ),
@@ -827,20 +816,20 @@ class ConfigTest(unittest.TestCase):
 
 
 class ProviderResolutionTest(unittest.TestCase):
-    """`provider` and `vision_provider` both walk role → subagent → main."""
+    """`model` and `vision_model` both walk role → subagent → main."""
 
     def write(self, directory: str, **blocks: object) -> Path:
         path = Path(directory) / "config.json"
         path.write_text(
             json.dumps(
                 {
-                    "main_agent": {"provider": "main"},
+                    "main_agent": {"model": "main/default"},
                     "providers": {
-                        "main": {"model": "openai/main"},
-                        "shared": {"model": "openai/shared"},
-                        "special": {"model": "openai/special"},
-                        "seeing": {"model": VISION_MODEL},
-                        "blind": {"model": TEXT_MODEL},
+                        "main": {"models": {"default": {"model": "openai/main"}}},
+                        "shared": {"models": {"default": {"model": "openai/shared"}}},
+                        "special": {"models": {"default": {"model": "openai/special"}}},
+                        "seeing": {"models": {"default": {"model": VISION_MODEL}}},
+                        "blind": {"models": {"default": {"model": TEXT_MODEL}}},
                         **blocks.pop("providers", {}),
                     },
                     **blocks,
@@ -854,8 +843,8 @@ class ProviderResolutionTest(unittest.TestCase):
         with tempfile.TemporaryDirectory() as directory:
             path = self.write(
                 directory,
-                subagent={"provider": "shared"},
-                subagent_roles={"coder": {"provider": "special"}},
+                subagent={"model": "shared/default"},
+                subagent_roles={"coder": {"model": "special/default"}},
             )
 
             self.assertEqual(
@@ -871,8 +860,8 @@ class ProviderResolutionTest(unittest.TestCase):
         with tempfile.TemporaryDirectory() as directory:
             path = self.write(
                 directory,
-                subagent={"provider": "shared"},
-                subagent_roles={"coder": {"provider": ""}},
+                subagent={"model": "shared/default"},
+                subagent_roles={"coder": {"model": ""}},
             )
 
             self.assertEqual(
@@ -885,8 +874,8 @@ class ProviderResolutionTest(unittest.TestCase):
         with tempfile.TemporaryDirectory() as directory:
             path = self.write(
                 directory,
-                subagent={"provider": "shared"},
-                subagent_roles={"coder": {"vision_provider": "seeing"}},
+                subagent={"model": "shared/default"},
+                subagent_roles={"coder": {"vision_model": "seeing/default"}},
             )
 
             with patch.object(
@@ -906,8 +895,8 @@ class ProviderResolutionTest(unittest.TestCase):
         with tempfile.TemporaryDirectory() as directory:
             path = self.write(
                 directory,
-                main_agent={"provider": "main", "vision_provider": "seeing"},
-                subagent_roles={"coder": {"provider": "special"}},
+                main_agent={"model": "main/default", "vision_model": "seeing/default"},
+                subagent_roles={"coder": {"model": "special/default"}},
             )
 
             with patch.object(
@@ -935,7 +924,7 @@ class ProviderResolutionTest(unittest.TestCase):
         with tempfile.TemporaryDirectory() as directory:
             path = self.write(
                 directory,
-                main_agent={"provider": "main", "vision_provider": "blind"},
+                main_agent={"model": "main/default", "vision_model": "blind/default"},
             )
 
             with patch.object(
@@ -950,11 +939,11 @@ class ProviderResolutionTest(unittest.TestCase):
         with tempfile.TemporaryDirectory() as directory:
             path = self.write(
                 directory,
-                subagent_roles={"coder": {"provider": "   "}},
+                subagent_roles={"coder": {"model": "   "}},
             )
 
             with self.assertRaisesRegex(
-                ValueError, "subagent_roles.coder.provider"
+                ValueError, "subagent_roles.coder.model"
             ):
                 load_config(path, role="coder")
 
@@ -972,8 +961,8 @@ class ProviderResolutionTest(unittest.TestCase):
             path = self.write(
                 directory,
                 subagent_roles={
-                    "coder": {"provider": "special"},
-                    "writer": {"vision_provider": "seeing"},
+                    "coder": {"model": "special/default"},
+                    "writer": {"vision_model": "seeing/default"},
                 },
             )
 

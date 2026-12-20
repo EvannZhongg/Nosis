@@ -40,9 +40,9 @@ class FakeWebSocket {
 
 const noop = () => {};
 const session = { session_id: "connection", workspace: "/workspace", items: [], permission_preset: "full_access" as const };
-const providers = [{ id: "test", model: "test/model" }];
+const providers = [{ id: "test", models: { main: { model: "test/model" }, fast: { model: "test/small" } } }];
 const snapshot: Incoming = {
-  type: "runtime_state", phase: "idle", turn_id: null, provider: "test",
+  type: "runtime_state", phase: "idle", turn_id: null, model_ref: "test/main",
   permission_preset: "full_access", context_window: null, cache_usage: null,
   jobs: [], approval: null, question: null, plan: null, event_sequence: 12,
 };
@@ -51,7 +51,7 @@ let runtime: SessionRuntime;
 function Harness({ selected = true }: { selected?: boolean }) {
   runtime = useSessionRuntime({
     session, selected, contextWindow: null, workspaceOptions: [], backgroundActive: false,
-    providers, provider: "test", onProviderChange: noop, onBusyChange: noop,
+    providers, model_ref: "test/main", onModelChange: noop, onBusyChange: noop,
     onContextWindowChange: noop, onSessionAvailable: noop, onTurnEnd: noop, onInitialPromptConsumed: noop,
   });
   return null;
@@ -94,6 +94,44 @@ describe("session connection recovery", () => {
   async function resume(event = "visibilitychange") {
     await act(async () => (event === "visibilitychange" ? document : window).dispatchEvent(new Event(event)));
   }
+
+  it("retains converted history when presentation and attachment state change", async () => {
+    await synchronize();
+    await act(async () => {
+      latest().receive({ type: "scheduled_turn_started", text: "earlier request", turn_id: "earlier" });
+      latest().receive({ type: "assistant_message", content: "earlier answer", turn_id: "earlier", timestamp_utc: "2026-12-14T10:00:00Z", model_call_index: 1 });
+    });
+    const messages = runtime.assistantRuntime.thread.getState().messages;
+    expect(messages).toHaveLength(2);
+    await act(async () => runtime.addPendingFiles([new File(["content"], "note.txt")]));
+    await act(async () => root.render(<Harness selected={false} />));
+    const next = runtime.assistantRuntime.thread.getState().messages;
+    expect(next[0]).toBe(messages[0]);
+    expect(next[1]).toBe(messages[1]);
+  });
+
+  it("submits through the stable adapter with the latest attachments, workspace and connection", async () => {
+    await synchronize();
+    const attachment = { type: "file", path: ".nosis/attachments/note.txt", filename: "note.txt", mime_type: "text/plain", size_bytes: 7 };
+    const fetchMock = vi.fn().mockResolvedValue({ ok: true, json: async () => ({ attachments: [attachment] }) });
+    vi.stubGlobal("fetch", fetchMock);
+    const file = new File(["content"], "note.txt");
+    await act(async () => {
+      runtime.addPendingFiles([file]);
+      latest().receive({ type: "workspace_changed", workspace: "/next-workspace" });
+    });
+    await act(async () => latest().fail());
+    await act(async () => runtime.assistantRuntime.thread.append("attached request"));
+    expect(fetchMock).toHaveBeenCalledWith("/api/attachments?session_id=connection", expect.objectContaining({ method: "POST" }));
+    expect((fetchMock.mock.calls[0][1].body as FormData).get("files")).toMatchObject({ name: "note.txt", size: 7 });
+    expect(FakeWebSocket.all).toHaveLength(2);
+    await synchronize();
+    expect(latest().sent[0]).toMatchObject({ type: "open_session", workspace: "/next-workspace" });
+    const turn = latest().sent.find((message) => message.type === "user_turn") as Extract<Outgoing, { type: "user_turn" }>;
+    expect(turn).toMatchObject({ text: "attached request", attachments: [attachment] });
+    await act(async () => latest().receive({ type: "user_turn_received", turn_id: turn.turn_id }));
+    expect(runtime.pendingFiles).toEqual([]);
+  });
 
   it("keeps Session jobs and their approval across turn completion and a new submission", async () => {
     const job = { job_id: "job-first", kind: "subagent", status: "running" as const, details: {} };

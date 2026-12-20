@@ -217,7 +217,7 @@ export function applyMessage(
         },
       };
 
-    case "provider_changed":
+    case "model_changed":
       return {
         items,
         feedback: {

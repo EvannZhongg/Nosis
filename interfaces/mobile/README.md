@@ -1,13 +1,6 @@
 # 移动端 / IM 接入
 
-```text
-TUI ──────────────────────────┐
-GUI ── HTTP / WebSocket ──────┼── Bridge ── agent_runtime ── agent_core
-飞书 ── IM 适配器 ────────────┘
-
-nosis-server 承载 GUI / IM 适配器、Session Host 与共享 Bridge；
-无常驻宿主时 TUI 直接持有 Bridge。
-```
+架构与共享宿主的进程归属见 [interfaces/README.md](../README.md)。
 
 `interfaces/mobile` 是交互层，不装配 Runtime，不执行 Agent 或 Tool，也不直接修改 Session Journal。命令和按钮最终只发送既有 Bridge 命令。它复用 `interfaces/session_host.py` 的后台 Session、事件快照、断线附着与显式接管规则，不依赖 FastAPI。
 
@@ -41,9 +34,9 @@ python scripts/install.py
 
 密钥可以直接填写，也可用 `${ENV_NAME}` 引用进程环境变量或同目录 `.env`（`.env` 优先，值不做二次插值）。`allowed_users` 使用当前应用下的 `open_id`，空数组拒绝所有用户；被拒用户的 open_id 会写入本地日志，便于补配置。当前只接收人工用户与机器人的单聊文本，不开放群聊或自动授权。
 
-安装脚本按锁文件同步项目 `.venv`，再自动注册指向该环境的全局命令；首次设置 PATH 后按提示重开终端。配置完成后运行 `nosis-server --no-http`，只启动共享 Session Host、Bridge 与 IM，不需要 FastAPI、Uvicorn 或任何本地 HTTP 端口。需要同时使用 GUI 时安装 `python scripts/install.py --server` 并运行 `nosis-server`。两种模式使用同一个配置目录级进程锁，重复启动会明确报错。宿主与单实例规则见 [`interfaces/README.md`](../README.md)。
+安装脚本行为见 [`scripts/README.md`](../../scripts/README.md#installpy)。配置完成后运行 `nosis-server --no-http`，只启动共享 Session Host、Bridge 与 IM，不需要本地 HTTP 端口；需要同时使用 GUI 时安装 `python scripts/install.py --server` 并运行 `nosis-server`。宿主与单实例规则见 [`interfaces/README.md`](../README.md)。
 
-通道由 `interfaces/application_host.py` 装配并管理生命周期，与 HTTP 并列启动，IM 连接不等待 HTTP 就绪。HTTP 端口占用或依赖缺失不关闭 IM；IM 配置错误或收发进程启动失败时释放移动端资源，HTTP 仍可使用。无 HTTP 模式下 IM 启动失败会报错退出，修正后需重启宿主。未配置任何通道时不启动 IM 进程，共享 Bridge 与 Scheduler 仍保持运行。构建产物随 wheel 的 `interfaces.mobile/dist/feishu.cjs` 分发。
+IM 适配器由 `interfaces/application_host.py` 装配，与 HTTP 并列启动，IM 连接不等待 HTTP 就绪。HTTP 端口占用或依赖缺失不关闭 IM；IM 配置错误或收发进程启动失败时释放移动端资源，HTTP 仍可使用。无 HTTP 模式下 IM 启动失败会报错退出，修正后需重启宿主。构建产物随 wheel 的 `interfaces.mobile/dist/feishu.cjs` 分发。
 
 收发进程由 Transport 监督：意外退出时先结束旧连接上的请求与入站处理，再按 1–30 秒退避重建连接并恢复已持久化的入站消息；关闭宿主会停止监督和各对话任务。入站按聊天与用户分队列，不同对话并发，同一对话的消息和按钮保持到达顺序。
 
@@ -72,7 +65,7 @@ python scripts/install.py
 | `/sessions` | 恢复当前工作区的会话 |
 | `/new` | 在当前工作区新建 Session |
 | `/permissions` | 查看与切换三种权限 preset |
-| `/model` | 从已配置的 Provider 中选择当前会话模型 |
+| `/model` | 先选服务商，再在模型列表中选择当前会话模型，两级均可翻页 |
 | `/provider` | 查看模型、Skill、Plugin 和 MCP 配置概览 |
 | `/refresh` | 空闲时重载运行环境，保留会话、计划与权限 |
 | `/status` | 查看工作区、会话、运行状态、模型与权限 |
@@ -95,7 +88,7 @@ Tool 附件沿用结构化 `tool_media` 事件，并通过 `present_to_user` 区
 
 ## 附着、审批与正文投递
 
-一个 Session 只有一个控制附着。GUI 或飞书接管后原端停止控制，待处理的提问与审批从 Runtime 快照在新端重绘。运行期间不能切换工作区或新建替换当前会话，需先取消或等待结束。
+控制附着遵循共享 Session Host 规则（见 [`interfaces/README.md`](../README.md#活动-session)）。GUI 或飞书接管后原端停止控制，待处理的提问与审批从 Runtime 快照在新端重绘。运行期间不能切换工作区或新建替换当前会话，需先取消或等待结束。
 
 `ask_user` 每次只展示当前题，卡片显示后端提供的“第 current/total 题”；进度属于同一 `job_id`，重连从快照恢复。单选和多选按钮仅修改勾选，允许自由文本时发送回复编辑当前题文字，两者互不覆盖；点击“确认本题”立即提交该题答案。卡片支持清除文字和“取消本题”，`/cancel` 有待答问题时只取消当前题，否则停止 Turn。下一题由 Bridge 快照驱动，即使 `job_id` 相同也按新的 `request_id` 清空草稿。草稿只保存在当前附着中，重新附着恢复后端当前题。审批仍使用允许与拒绝按钮，普通消息不会被解析成授权；旧题、旧卡片、转发与重复按钮均不会作用于下一题。
 

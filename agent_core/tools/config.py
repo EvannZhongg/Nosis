@@ -40,6 +40,7 @@ TOOL_NAMES = (
     "write_file",
     "generate_image",
     "search_files",
+    "search_history",
     "list_directory",
     "shell",
     "web_search",
@@ -53,7 +54,7 @@ TOOL_NAMES = (
 
 # ``read_image``, ``analyze_image`` and ``read_skill`` are absent by design:
 # they are derived from Runtime capabilities rather than configured. See
-# ``agent_core.subagent``.
+# ``agent_core.tools.selection``.
 
 # A role runs inside a sub-agent, so it cannot delegate or manage parent jobs. Image
 # generation is kept on the main Agent so generated media joins the visible
@@ -65,6 +66,7 @@ ROLE_TOOL_NAMES = tuple(
         "subagent",
         "job_control",
         "generate_image",
+        "search_history",
         "computer_screenshot",
         "computer_action",
     }

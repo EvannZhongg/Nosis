@@ -6,7 +6,7 @@ import tempfile
 import unittest
 from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timezone
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 from pathlib import Path
 from threading import Event
 
@@ -23,6 +23,7 @@ from agent_core import (
     ToolCall,
     TextPart,
 )
+from agent_core.directory import MetadataDirectory
 from agent_core.session_paths import session_log_path, workspace_directory
 from agent_core import session_store as session_store_module
 
@@ -55,7 +56,7 @@ class JsonlSessionStoreTest(unittest.TestCase):
                     self.assertFalse(finished.wait(0.1))
                 self.assertEqual(result.result(timeout=5), str(root.resolve()))
 
-    def test_search_streams_only_until_the_extra_session_match(self) -> None:
+    def test_search_uses_sqlite_without_opening_journals(self) -> None:
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
             store = JsonlSessionStore(root / "sessions")
@@ -64,50 +65,26 @@ class JsonlSessionStoreTest(unittest.TestCase):
             for index in range(80):
                 session.add_item("assistant", f"needle {index}")
             persist(store, root, session)
-            read_records = []
-            read_journal = session_store_module._read_journal_records
-
-            def track_records(file, **kwargs):
-                for record in read_journal(file, **kwargs):
-                    read_records.append(record)
-                    yield record
-
-            with (
-                patch.object(store, "load", side_effect=AssertionError("search must not load a Session")),
-                patch.object(Session, "apply_event", side_effect=AssertionError("search must not replay events")),
-                patch.object(session_store_module, "_read_journal_records", track_records),
-            ):
+            with patch.object(Path, "open", side_effect=AssertionError("search must not open a Journal")):
                 matches = store.search_messages("needle", limit=50, per_session_limit=2)
-            self.assertEqual(len(read_records), 4)  # Turn start and three messages.
             self.assertEqual([match["item_index"] for match in matches], [0, 1])
             self.assertTrue(all(match["has_more_in_session"] for match in matches))
 
-    def test_search_cancellation_stops_inside_a_journal_and_discards_matches(self) -> None:
+    def test_search_cancellation_interrupts_sqlite_and_discards_matches(self) -> None:
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
             store = JsonlSessionStore(root / "sessions")
             session = Session("cancelled")
-            for index in range(80):
-                session.add_item("user", f"needle {index}")
+            session.add_item("user", "needle")
+            for index in range(1000):
+                session.add_item("assistant", f"other {index}")
             persist(store, root, session)
-            stopped = Event()
-            decode = session_store_module.message_from_dict
-
-            def cancel_after_message(data):
-                message = decode(data)
-                stopped.set()
-                return message
-
-            with patch.object(session_store_module, "message_from_dict", side_effect=cancel_after_message) as read:
-                matches = store.search_messages(
-                    "needle", limit=50, per_session_limit=3, should_cancel=stopped.is_set,
-                )
-            self.assertEqual(matches, [])
-            self.assertEqual(read.call_count, 1)
-            with patch.object(Path, "iterdir", side_effect=AssertionError("cancelled search must not enumerate")):
-                self.assertEqual(store.search_messages(
-                    "needle", limit=50, per_session_limit=3, should_cancel=stopped.is_set,
-                ), [])
+            cancel = Mock(side_effect=[False, False, True, True])
+            self.assertEqual(store.search_messages(
+                "needle", limit=50, per_session_limit=3, should_cancel=cancel,
+            ), [])
+            self.assertEqual(cancel.call_count, 4)
+            self.assertEqual(len(store.search_messages("needle", limit=50, per_session_limit=3)), 1)
 
     def test_search_cancellation_stops_session_enumeration(self) -> None:
         with tempfile.TemporaryDirectory() as directory:
@@ -117,21 +94,14 @@ class JsonlSessionStoreTest(unittest.TestCase):
                 session = Session(session_id)
                 session.add_item("user", "needle")
                 persist(store, root, session)
-            stopped = Event()
-            read_metadata = session_store_module._session_metadata
-
-            def cancel_after_metadata(path):
-                metadata = read_metadata(path)
-                stopped.set()
-                return metadata
-
-            with patch.object(session_store_module, "_session_metadata", side_effect=cancel_after_metadata) as read:
+            cancel = Mock(side_effect=[False, False, True])
+            with patch.object(session_store_module, "read_journal_records", side_effect=AssertionError):
                 self.assertEqual(store.search_messages(
-                    "needle", limit=50, per_session_limit=3, should_cancel=stopped.is_set,
+                    "needle", limit=50, per_session_limit=3, should_cancel=cancel,
                 ), [])
-            self.assertEqual(read.call_count, 1)
+            self.assertEqual(cancel.call_count, 3)
 
-    def test_search_and_load_share_incomplete_journal_record_handling(self) -> None:
+    def test_index_rebuild_and_load_share_incomplete_journal_record_handling(self) -> None:
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
             store = JsonlSessionStore(root / "sessions")
@@ -142,13 +112,15 @@ class JsonlSessionStoreTest(unittest.TestCase):
             with path.open("a", encoding="utf-8") as file:
                 file.write('\n{"event_type":')
             self.assertEqual(len(store.load(session.session_id).items), 1)
+            MetadataDirectory(store.directory).rebuild()
             self.assertEqual(len(store.search_messages("needle", limit=50, per_session_limit=3)), 1)
             with path.open("a", encoding="utf-8") as file:
                 file.write("\n")
             with self.assertRaises(json.JSONDecodeError):
                 store.load(session.session_id)
             with self.assertRaises(json.JSONDecodeError):
-                store.search_messages("needle", limit=50, per_session_limit=3)
+                MetadataDirectory(store.directory).rebuild()
+            self.assertEqual(len(store.search_messages("needle", limit=50, per_session_limit=3)), 1)
 
     def test_search_caps_each_session_without_hiding_other_sessions(self) -> None:
         with tempfile.TemporaryDirectory() as directory:
@@ -384,11 +356,13 @@ class JsonlSessionStoreTest(unittest.TestCase):
             session.set_plan(plan)
             session.begin_turn("turn-2")
             session.add_item("user", "second question")
+            session.set_plan(PlanSnapshot("discarded", "discard", 1, ()))
+            session.set_permission_preset(PermissionPreset.WORKSPACE_ACCESS)
             session.set_archived_summary("must not be inherited", 4)
             session.add_item("assistant", "second answer")
             session.finish_turn("completed")
             persist(store, workspace, session)
-            store.set_provider("source", "provider-1", workspace)
+            store.set_model_ref("source", "provider-1", workspace)
             store.set_permission_preset(
                 "source",
                 PermissionPreset.FULL_ACCESS,
@@ -416,11 +390,20 @@ class JsonlSessionStoreTest(unittest.TestCase):
                 "editable user message does not exist",
             ):
                 store.fork_session("source", "old-fork", first_anchor)
-            forked = store.fork_session(
-                "source",
-                "forked",
-                str(targets[0]["anchor_id"]),
-            )
+            with patch.object(
+                session_store_module, "read_journal_records",
+                wraps=session_store_module.read_journal_records,
+            ) as read_records:
+                forked = store.fork_session(
+                    "source",
+                    "forked",
+                    str(targets[0]["anchor_id"]),
+                )
+                self.assertEqual(
+                    [Path(call.args[0].name).name for call in read_records.call_args_list],
+                    ["source.jsonl"],
+                )
+            self.assertEqual(forked, store.load("forked", recover=False))
 
             turn_2_start = next(
                 index
@@ -444,7 +427,7 @@ class JsonlSessionStoreTest(unittest.TestCase):
             )
             self.assertNotIn("turn-2", forked.turns)
             self.assertEqual(store.workspace_for("forked"), str(workspace.resolve()))
-            self.assertEqual(store.provider_for("forked"), "provider-1")
+            self.assertEqual(store.model_ref_for("forked"), "provider-1")
             self.assertEqual(
                 store.load("forked").permission_preset,
                 PermissionPreset.FULL_ACCESS,
@@ -481,6 +464,7 @@ class JsonlSessionStoreTest(unittest.TestCase):
 
             self.assertEqual(forked.items, [])
             self.assertEqual(forked.journal, [])
+            self.assertEqual(forked, store.load("forked", recover=False))
             self.assertEqual(
                 forked.permission_preset,
                 PermissionPreset.FULL_ACCESS,
@@ -701,7 +685,7 @@ class JsonlSessionStoreTest(unittest.TestCase):
         with tempfile.TemporaryDirectory() as directory:
             workspace = Path(directory)
             store = JsonlSessionStore(workspace / "sessions")
-            with patch.object(session_store_module, "_read_journal_records", side_effect=AssertionError("must not read journal")):
+            with patch.object(session_store_module, "read_journal_records", side_effect=AssertionError("must not read journal")):
                 self.assertEqual(store.permission_preset_for("missing"), PermissionPreset.ASK_FOR_APPROVAL)
                 store.bind_workspace("session-1", workspace)
                 self.assertEqual(store.permission_preset_for("session-1"), PermissionPreset.ASK_FOR_APPROVAL)
@@ -725,7 +709,7 @@ class JsonlSessionStoreTest(unittest.TestCase):
                     try:
                         for preset in (PermissionPreset.FULL_ACCESS, PermissionPreset.ASK_FOR_APPROVAL):
                             session.set_permission_preset(preset)
-                            with patch.object(session_store_module, "_read_journal_records", side_effect=AssertionError("must not read journal")):
+                            with patch.object(session_store_module, "read_journal_records", side_effect=AssertionError("must not read journal")):
                                 self.assertEqual(reader.permission_preset_for(session.session_id), preset)
                             self.assertEqual(reader.load(session.session_id).permission_preset, preset)
                     finally:
@@ -753,6 +737,8 @@ class JsonlSessionStoreTest(unittest.TestCase):
             self.assertEqual(metadata, {
                 "permission_preset": "full_access", "title": "",
                 "title_source": "initial", "has_activity": False,
+                "item_cursor": 0, "archived_item_cursor": 0, "compression_count": 0,
+                "routing_summary": None, "routing_summary_item_cursor": 0,
                 "session_id": "session-1",
                 "workspace_id": workspace_directory(store.directory, workspace).name,
                 "created": metadata["created"], "updated": metadata["created"],
@@ -793,10 +779,10 @@ class JsonlSessionStoreTest(unittest.TestCase):
             workspace.mkdir()
             store = JsonlSessionStore(Path(directory) / "sessions")
 
-            store.set_provider("session-1", "second", workspace)
+            store.set_model_ref("session-1", "second", workspace)
 
             reopened = JsonlSessionStore(store.directory)
-            self.assertEqual(reopened.provider_for("session-1"), "second")
+            self.assertEqual(reopened.model_ref_for("session-1"), "second")
             self.assertEqual(reopened.list_sessions(), [])
 
     def test_permission_metadata_can_exist_before_the_first_journal_event(self) -> None:

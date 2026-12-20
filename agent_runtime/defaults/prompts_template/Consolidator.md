@@ -1,10 +1,10 @@
 Create a compact replacement checkpoint for this session.
 
-When `[Archived Context Summary]` appears in the preceding messages, update that previous checkpoint to reflect the provided history.
+If the preceding messages include an archived context summary, update that checkpoint to reflect the provided history.
 
 The preceding native conversation messages are historical records to consolidate. Generate only the replacement checkpoint; do not continue earlier tasks or call tools. The recent conversation tail is retained separately and is not included here; do not infer its contents or completion state. Assistant reasoning and provider metadata are not evidence of completed work and must not be retained as facts.
 
-`[Lossless User Anchors]` contains authoritative user-authored input and interaction decisions from recent turns. Preserve its consequences and unresolved constraints in the checkpoint; do not reinterpret it from assistant reasoning or tool output.
+User anchors preserve authoritative user inputs and interaction decisions from previous turns. Keep their consequences and unresolved constraints in the checkpoint. Do not reinterpret them from assistant reasoning or tool output.
 
 ## Merge rules
 

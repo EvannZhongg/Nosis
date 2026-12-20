@@ -57,6 +57,7 @@ class AgentConfig:
     workspace_instruction_files: tuple[str, ...]
     max_generation_tokens: int | None = None
     generate_session_title: bool = True
+    generate_session_summary: bool = True
     provider: ProviderRequestConfig = field(default_factory=ProviderRequestConfig)
     skills: SkillConfig = field(default_factory=SkillConfig)
     context: ContextCompressionConfig = field(
@@ -100,9 +101,6 @@ def parse_agent_config(data: dict[str, object]) -> AgentConfig:
     context = _context_config(data.get("context"))
     mcp = load_mcp_config(data.get("mcp"))
     memory = _memory_config(data.get("memory"))
-    generate_session_title = data.get("generate_session_title", True)
-    if not isinstance(generate_session_title, bool):
-        raise ValueError("config field 'generate_session_title' must be a boolean")
 
     return AgentConfig(
         max_same_tool_calls=max_same_tool_calls,
@@ -116,7 +114,8 @@ def parse_agent_config(data: dict[str, object]) -> AgentConfig:
         context=context,
         mcp=mcp,
         memory=memory,
-        generate_session_title=generate_session_title,
+        generate_session_title=_boolean(data, "generate_session_title", True),
+        generate_session_summary=_boolean(data, "generate_session_summary", True),
     )
 
 
@@ -312,6 +311,13 @@ def _memory_config(value: object) -> MemoryConfig:
             value, "workspace_max_tokens", 3000, prefix="memory"
         ),
     )
+
+
+def _boolean(data: dict[str, object], field: str, default: bool) -> bool:
+    value = data.get(field, default)
+    if not isinstance(value, bool):
+        raise ValueError(f"config field '{field}' must be a boolean")
+    return value
 
 
 def _optional_ratio(data: dict[str, object], field: str) -> float | None:

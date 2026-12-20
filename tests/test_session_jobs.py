@@ -9,7 +9,7 @@ from unittest.mock import patch
 
 from agent_core import (
     Agent, AgentCancelled, AskUserTool, JobControlTool, JobManager, JsonlSessionStore,
-    LLMResponse, Session, ToolCall, ToolCatalog, ToolExecutionContext, TurnControl, Workspace,
+    LLMResponse, Session, ToolCall, ToolCatalog, ToolExecutionContext, ToolRuntimeServices, TurnControl, Workspace,
 )
 from tests.test_jobs import CONFIG, CONSOLIDATOR_PROMPT, JobGetWaiter, SequencedProvider
 from tests.bridge_fixtures import BridgeTestCase, emitted, open_session_message
@@ -22,9 +22,9 @@ class SessionJobsTest(unittest.TestCase):
         self.jobs = JobManager(self.session, max_workers=1)
         self.release = threading.Event()
         self.entered = threading.Event()
-        self.context = ToolExecutionContext(
+        self.context = ToolExecutionContext(ToolRuntimeServices(
             workspace=Workspace(Path(__file__).parent), session=self.session, jobs=self.jobs,
-        )
+        ))
         self.addCleanup(self.jobs.close)
         self.addCleanup(self.release.set)
 
@@ -49,6 +49,91 @@ class SessionJobsTest(unittest.TestCase):
             restored.apply_event(event)
         return restored
 
+    def test_illegal_transitions_never_reach_the_sink_or_change_projection(self):
+        writes = []
+        self.session.attach_journal_sink(writes.extend)
+        self.session.begin_turn("origin")
+        self.session.job_submitted("job", "shell", "origin", details={})
+
+        def finish(status):
+            self.session.job_finished(
+                "job", "shell", status, turn_id="origin", elapsed_seconds=1,
+                progress=None, result_summary=None, result_content="output",
+            )
+
+        for invalid in (
+            lambda: self.session.begin_turn("overlap"),
+            lambda: self.session.finish_turn("completed", "missing"),
+            lambda: self.session.finish_turn("running"),
+            lambda: self.session.job_submitted("job", "shell", "origin", details={}),
+            lambda: self.session.job_started("missing", "shell", "origin"),
+            lambda: self.session.job_started("job", "other", "origin"),
+            lambda: self.session.job_result_available("job", "early", {}, "origin"),
+            lambda: finish("completed"),
+        ):
+            with self.assertRaises(ValueError):
+                invalid()
+        self.assertEqual(len(writes), 2)
+        self.assertEqual(self.session.journal, writes)
+        self.assertEqual(self.session.current_turn_id, "origin")
+        self.assertEqual(self.session.jobs["job"].status, "submitted")
+
+        self.session.finish_turn("completed")
+        self.session.begin_turn("recipient")
+        with self.assertRaises(ValueError):
+            self.session.job_started("job", "shell", "recipient")
+        self.session.job_started("job", "shell", "origin")
+        finish("completed")
+        self.assertTrue(self.drain())
+        before = len(writes)
+        for invalid in (
+            lambda: self.session.finish_turn("failed", "origin"),
+            lambda: self.session.job_started("job", "shell", "origin"),
+            lambda: finish("failed"),
+            lambda: self.session.job_result_available("job", "late", {}, "origin"),
+            lambda: self.session.add_item("user", "duplicate", job_ids=("job",)),
+        ):
+            with self.assertRaises(ValueError):
+                invalid()
+        self.assertEqual(len(writes), before)
+        self.assertEqual(self.session.journal, writes)
+        self.assertEqual(self.session.turns["origin"].status, "completed")
+        self.assertEqual(self.session.jobs["job"].status, "completed")
+        self.assertTrue(self.session.jobs["job"].delivered)
+
+    def test_replay_rejects_illegal_edges_and_repeated_delivery(self):
+        self.session.begin_turn("origin")
+        self.session.job_submitted("job", "test", "origin", details={})
+        self.session.job_started("job", "test", "origin")
+        self.session.job_result_available("job", "one", "part", "origin")
+        start, submit, running, result = self.session.journal
+        self.assertTrue(self.drain())
+        replayed = self.replay()
+        for event in (
+            start, submit, running, result, self.session.journal[-1],
+            replace(start, event_type="turn_failed", payload={"status": "completed"}),
+            replace(running, event_type="job_failed", payload={**running.payload, "status": "completed"}),
+        ):
+            with self.assertRaises(ValueError):
+                replayed.apply_event(event)
+        self.assertEqual(len(replayed.items), 1)
+        self.assertFalse(replayed.pending_job_results())
+        self.assertEqual(replayed.jobs["job"].status, "running")
+        self.assertEqual(replayed.current_turn_id, "origin")
+
+    def test_recovery_commit_failure_leaves_running_state_intact(self):
+        self.session.begin_turn("origin")
+        self.session.job_submitted("job", "test", "origin", details={})
+        with patch.object(self.session, "_sink", side_effect=OSError("disk full")):
+            with self.assertRaises(OSError):
+                self.session.recover()
+        self.assertEqual(self.session.current_turn_id, "origin")
+        self.assertEqual(self.session.jobs["job"].status, "submitted")
+        self.assertEqual(len(self.session.recover()), 2)
+        self.assertIsNone(self.session.current_turn_id)
+        self.assertFalse(self.session.recover())
+        self.assertEqual(self.replay().pending_job_results(), self.session.pending_job_results())
+
     def test_job_runs_across_turns_and_cancelled_turn_does_not_cancel_it(self):
         self.session.begin_turn("first")
         handle = self.submit()
@@ -56,8 +141,8 @@ class SessionJobsTest(unittest.TestCase):
         control = TurnControl()
         provider = SequencedProvider((LLMResponse("cancelled reply"), LLMResponse("collected")))
         agent = Agent(
-            provider, self.session, "system", CONSOLIDATOR_PROMPT, CONFIG,
-            ToolCatalog(()).select((), self.context), self.context,
+            provider, "system", CONSOLIDATOR_PROMPT, CONFIG,
+            ToolCatalog(()).select((), self.context),
         )
         with self.assertRaises(AgentCancelled):
             agent.run("another request", turn_id="second", turn_control=control,
@@ -79,8 +164,8 @@ class SessionJobsTest(unittest.TestCase):
         self.session.finish_turn("completed")
         provider = SequencedProvider(())
         agent = Agent(
-            provider, self.session, "system", CONSOLIDATOR_PROMPT, CONFIG,
-            ToolCatalog(()).select((), self.context), self.context,
+            provider, "system", CONSOLIDATOR_PROMPT, CONFIG,
+            ToolCatalog(()).select((), self.context),
         )
         with patch.object(provider, "stream", side_effect=RuntimeError("provider failed")):
             with self.assertRaises(Exception):
@@ -132,6 +217,40 @@ class SessionJobsTest(unittest.TestCase):
         self.assertFalse(any(item.origin == "job_result" for item in self.session.items))
         self.assertTrue(self.drain())
         self.assertFalse(self.drain())
+
+    def test_restart_after_partial_delivery_only_appends_missing_results(self):
+        self.session.begin_turn("origin")
+        self.session.job_submitted("job", "test", "origin", details={})
+        self.session.job_started("job", "test", "origin")
+        for result_id in ("one", "two"):
+            self.session.job_result_available("job", result_id, result_id, "origin")
+        self.session.job_finished(
+            "job", "test", "completed", turn_id="origin", result_content="done",
+            progress=None, elapsed_seconds=1, result_summary=None,
+        )
+        self.session.finish_turn("completed")
+        self.session.begin_turn("delivery", source="job_result")
+        with tempfile.TemporaryDirectory() as directory:
+            store = JsonlSessionStore(Path(directory), group_by_workspace=False)
+            store.append_events("session", self.session.journal)
+            with store.open_journal("session") as append:
+                def crash_on_second_update(events):
+                    if len(self.session.items) == 2:
+                        raise OSError("delivery interrupted")
+                    append(events)
+
+                self.session.attach_journal_sink(crash_on_second_update)
+                with self.assertRaises(OSError):
+                    self.drain()
+            restored = store.load("session")
+            self.assertEqual(len(restored.items), 2)
+            self.assertEqual(restored.jobs["job"].pending_results, {"two": "two"})
+            self.assertIsNone(restored.jobs["job"].result_content)
+            restored.begin_turn("resumed", source="job_result")
+            self.assertTrue(restored.deliver_job_results(datetime.now(timezone.utc)))
+            self.assertEqual(len(restored.items), 3)
+            self.assertEqual(restored.jobs["job"].delivered_result_ids, {"one", "two"})
+            self.assertTrue(restored.jobs["job"].delivered)
 
     def test_result_finishing_after_last_safe_point_waits_for_next_turn(self):
         self.session.begin_turn("first")
@@ -203,8 +322,8 @@ class SessionJobsTest(unittest.TestCase):
         call = ToolCall("get", "job_control", {"action": "get", "job_id": handle.job_id, "timeout_ms": 900_000})
         provider = SequencedProvider((LLMResponse(None, tool_calls=(call,)), LLMResponse("updated")))
         agent = Agent(
-            provider, self.session, "system", CONSOLIDATOR_PROMPT, CONFIG,
-            ToolCatalog((JobControlTool(),)).select(("job_control",), self.context), self.context,
+            provider, "system", CONSOLIDATOR_PROMPT, CONFIG,
+            ToolCatalog((JobControlTool(),)).select(("job_control",), self.context),
         )
         waiter = JobGetWaiter()
         with patch("agent_core.jobs.Event", return_value=waiter), ThreadPoolExecutor(1) as pool:
@@ -239,7 +358,7 @@ class SessionJobsTest(unittest.TestCase):
             result = pool.submit(
                 JobControlTool().execute,
                 {"action": "get", "job_id": handle.job_id, "timeout_ms": 5000},
-                replace(self.context, cancellation=control),
+                replace(self.context, invocation=replace(self.context.invocation, cancellation=control)),
             )
             self.assertTrue(waiter.entered.wait(2))
             control.cancel()
@@ -267,7 +386,7 @@ class SessionJobRuntimeTest(BridgeTestCase):
         self.plane = self.bridge.host.planes.ensure(self.bridge.host.sessions)
         self.session = self.bridge.host.sessions.session
         self.jobs = self.bridge.host.sessions.jobs
-        self.context = self.plane.agent._execution_context
+        self.context = self.plane.agent._tools.context
         self.requested = threading.Event()
         send = self.bridge._send
 
@@ -282,8 +401,7 @@ class SessionJobRuntimeTest(BridgeTestCase):
         turn_id = self.session.begin_turn("first")
 
         def run(job):
-            context = replace(self.context, job_id=job.job_id,
-                              origin_turn_id=job.origin_turn_id, cancellation=job.cancellation)
+            context = self.context.for_job(job)
             return self.bridge.request_permission("background command", context=context)
 
         if kind == "question":
@@ -356,8 +474,7 @@ class SessionJobRuntimeTest(BridgeTestCase):
 
         def run(job):
             return self.bridge.request_permission(
-                "queued command", context=replace(self.context, job_id=job.job_id,
-                origin_turn_id=job.origin_turn_id, cancellation=job.cancellation),
+                "queued command", context=self.context.for_job(job),
             )
 
         queued = self.jobs.submit("subagent", "first", run, details={})
@@ -467,8 +584,49 @@ class ResultWakeupTest(BridgeTestCase):
             [job.job_id for job in self.session.pending_job_results()],
             [first.job_id],
         )
-        self.assertIsNone(self.bridge.host._result_wakeup)
         self.assertTrue(self.bridge.host._work.empty())
+
+    def test_session_switch_discards_stale_check_and_reopening_reschedules_it(self):
+        self.submit("first")
+        self.session.finish_turn("completed")
+        self.release.set()
+        self.jobs.wait_for_idle(timeout=2)
+        host = self.bridge.host
+        workspace = host.sessions.workspace.path
+        host.open_session(workspace, "other")
+        self.assertFalse(host.busy)
+        self.assertFalse(self.run_queued_wakeup())
+        host.open_session(workspace, "session")
+        host.open_session(workspace, "session")
+        self.assertTrue(host.busy)
+        self.assertEqual(len(self.run_queued_wakeup()), 1)
+        self.assertTrue(host._work.empty())
+
+    def test_failed_start_does_not_acknowledge_pending_results_or_spin(self):
+        handle = self.submit("first")
+        self.session.finish_turn("completed")
+        self.release.set()
+        self.jobs.wait_for_idle(timeout=2)
+        host = self.bridge.host
+        with patch.object(host.planes, "ensure", side_effect=RuntimeError("startup failed")):
+            host._work.get_nowait()()
+        self.assertEqual(emitted(self.output)[-1]["type"], "turn_failed")
+        self.assertFalse(host.busy)
+        self.assertTrue(host._work.empty())
+        workspace = host.sessions.workspace.path
+        host.open_session(workspace, "other")
+        host.open_session(workspace, "session")
+        self.assertEqual([job.job_id for job in host.sessions.session.pending_job_results()], [handle.job_id])
+        self.assertEqual(len(self.run_queued_wakeup()), 1)
+
+    def test_active_turn_consumption_makes_queued_check_a_noop(self):
+        self.submit("first")
+        self.release.set()
+        self.jobs.wait_for_idle(timeout=2)
+        self.assertTrue(self.jobs.drain_terminal_state(datetime.now(timezone.utc)))
+        self.session.finish_turn("completed")
+        self.assertFalse(self.run_queued_wakeup())
+        self.assertFalse(self.bridge.host.busy)
 
     def test_one_wakeup_collects_every_pending_result(self):
         first = self.submit("first")

@@ -1,11 +1,13 @@
-import { useCallback, useMemo, useRef, useState, useEffect, useEffectEvent } from "react";
-import { useExternalStoreRuntime, type AppendMessage } from "@assistant-ui/react";
+import { useCallback, useMemo, useRef, useState, useEffect, useEffectEvent, useLayoutEffect } from "react";
+import { useExternalStoreRuntime, type AppendMessage, type ExternalStoreAdapter, type ThreadMessageLike } from "@assistant-ui/react";
 import { initialRuntimeState, runtimeIsActive, type CacheUsage, type ContextWindow, type PermissionPreset, type PlanSnapshot, type RuntimePhase, type UserQuestion, type UserQuestionAnswer } from "@nosis/protocol";
 import { createScratchWorkspace, releaseActiveSession, selectWorkspace, uploadAttachments, type ModelOption, type Session, type UserAttachment, type WorkspaceOption } from "../api";
 import { SessionSocket } from "../session";
 import { applyMessage, isTurnActivity, toMessages, type Feedback, type TranscriptItem } from "../transcript";
 import { composerConnectionGate } from "./composerState";
 import { jobKindLabel, shouldShowPlan, updateBackgroundJobs, userMessagePreview, type Approval, type BackgroundJob } from "./runtimeState";
+
+const convertMessage = (message: ThreadMessageLike) => message;
 
 export type SessionRuntimeOptions = {
   session: Session;
@@ -15,8 +17,8 @@ export type SessionRuntimeOptions = {
   workspaceOptions: WorkspaceOption[];
   backgroundActive: boolean;
   providers: ModelOption[];
-  provider?: string;
-  onProviderChange: (provider: string) => void;
+  model_ref?: string;
+  onModelChange: (model_ref: string) => void;
   onBusyChange: (busy: boolean) => void;
   onContextWindowChange: (window: ContextWindow | null) => void;
   onSessionAvailable: () => void;
@@ -35,8 +37,8 @@ export function useSessionRuntime({
   workspaceOptions,
   backgroundActive,
   providers,
-  provider,
-  onProviderChange,
+  model_ref,
+  onModelChange,
   onBusyChange,
   onContextWindowChange,
   onSessionAvailable,
@@ -64,7 +66,7 @@ export function useSessionRuntime({
   const [plan, setPlan] = useState<PlanSnapshot | null>(session.plan ?? null);
   const [permissionPreset, setPermissionPreset] = useState<PermissionPreset>(session.permission_preset);
   const [pendingPermissionPreset, setPendingPermissionPreset] = useState<PermissionPreset | null>(null);
-  const [pendingProvider, setPendingProvider] = useState<string | null>(null);
+  const [pendingModel, setPendingModel] = useState<string | null>(null);
   const [pendingFiles, setPendingFiles] = useState<File[]>([]);
   const [uploadingAttachments, setUploadingAttachments] = useState(false);
   const [initialPromptDraft, setInitialPromptDraft] = useState<string | null>(null);
@@ -103,10 +105,10 @@ export function useSessionRuntime({
     .filter((message) => message.role === "user")
     .map((message) => userMessagePreview(message)), [messages]);
   const permissionSaving = pendingPermissionPreset !== null;
-  const providerSaving = pendingProvider !== null;
+  const modelSaving = pendingModel !== null;
   const workspaceSaving = pendingWorkspace !== null;
-  const configurationPending = permissionSaving || providerSaving || workspaceSaving || refreshing;
-  const displayedProvider = pendingProvider ?? provider ?? "";
+  const configurationPending = permissionSaving || modelSaving || workspaceSaving || refreshing;
+  const displayedModel = pendingModel ?? model_ref ?? "";
   const displayedWorkspace = pendingWorkspace ?? workspaceDraft;
   const workspaceSelected = Boolean(displayedWorkspace.trim());
   const running = runtimeIsActive(runtimePhase);
@@ -162,19 +164,19 @@ export function useSessionRuntime({
   useEffect(() => {
     const releaseOnPageLeave = () => {
       if (!runtimeIsActive(runtimePhaseRef.current)) {
-        void releaseActiveSession(session.session_id, socketModelRef.current || provider, attachmentId).catch(() => undefined);
+        void releaseActiveSession(session.session_id, socketModelRef.current || model_ref, attachmentId).catch(() => undefined);
       }
     };
     window.addEventListener("pagehide", releaseOnPageLeave);
     return () => window.removeEventListener("pagehide", releaseOnPageLeave);
-  }, [attachmentId, provider, session.session_id]);
+  }, [attachmentId, model_ref, session.session_id]);
 
   // A view can detach without destroying its Session's Bridge and MCP clients.
   useEffect(() => {
     if (session.workspace && (selected || backgroundActive) && socketRef.current === null && !attachmentReplacedRef.current) {
       connect({ attachOnly: !selected });
     }
-  }, [backgroundActive, provider, selected, session.session_id, session.workspace]);
+  }, [backgroundActive, model_ref, selected, session.session_id, session.workspace]);
 
   const restoreConnection = useEffectEvent(() => {
     if (document.visibilityState !== "visible" || !workspaceSelected
@@ -209,7 +211,7 @@ export function useSessionRuntime({
     socketRef.current = null;
     socketModelRef.current = "";
     socket.close();
-  }, [attachmentId, configurationPending, pendingUserItem, provider, running, selected, session.session_id]);
+  }, [attachmentId, configurationPending, pendingUserItem, model_ref, running, selected, session.session_id]);
 
   const showToast = useCallback((next: Extract<Feedback, { kind: "toast" }>) => {
     if (toastTimeoutRef.current) clearTimeout(toastTimeoutRef.current);
@@ -234,7 +236,7 @@ export function useSessionRuntime({
 
   function clearPendingSettings() {
     setPendingPermissionPreset(null);
-    setPendingProvider(null);
+    setPendingModel(null);
     setPendingWorkspace(null);
     setRefreshing(false);
   }
@@ -252,7 +254,7 @@ export function useSessionRuntime({
     let socket: SessionSocket;
     socket = new SessionSocket({
       sessionId: session.session_id,
-      provider,
+      model_ref,
       workspace: workspaceDraft || session.workspace,
       attachmentId,
       attachOnly,
@@ -265,7 +267,7 @@ export function useSessionRuntime({
           showToast({ kind: "toast", level: "info", text: "请在当前任务结束后重新加载。" });
           return;
         }
-        if (type === "provider_set") setPendingProvider(null);
+        if (type === "model_set") setPendingModel(null);
         else setPendingWorkspace(null);
         showToast({ kind: "toast", level: "info", text: "会话正在执行任务，本次模型或工作区切换未应用，请在任务结束后重试。" });
       },
@@ -330,9 +332,9 @@ export function useSessionRuntime({
           setAttaching(false);
           attachmentReplacedRef.current = false;
           setAttachmentReplaced(false);
-          if (message.provider) {
-            socketModelRef.current = message.provider;
-            onProviderChange(message.provider);
+          if (message.model_ref) {
+            socketModelRef.current = message.model_ref;
+            onModelChange(message.model_ref);
           }
           if (message.workspace) {
             setWorkspaceDraft(message.workspace);
@@ -403,10 +405,10 @@ export function useSessionRuntime({
         }
         if (message.type === "permission_changed" && !message.replayed) setPendingPermissionPreset(null);
         if (message.type === "plan_updated") setPlan(message.plan);
-        if (message.type === "provider_changed") {
-          if (!message.replayed) setPendingProvider(null);
-          socketModelRef.current = message.provider;
-          onProviderChange(message.provider);
+        if (message.type === "model_changed") {
+          if (!message.replayed) setPendingModel(null);
+          socketModelRef.current = message.model_ref;
+          onModelChange(message.model_ref);
           onContextWindowChange(null);
         }
         if (message.type === "workspace_changed") {
@@ -460,7 +462,7 @@ export function useSessionRuntime({
       },
     });
     socketRef.current = socket;
-    socketModelRef.current = provider ?? "";
+    socketModelRef.current = model_ref ?? "";
     return socket;
   }
 
@@ -538,10 +540,13 @@ export function useSessionRuntime({
     }
   }
 
-  async function onNew(message: AppendMessage) {
+  // The adapter keeps its identity while submissions use the latest files and connection state.
+  const submitMessageRef = useRef(submitMessage);
+  useLayoutEffect(() => { submitMessageRef.current = submitMessage; });
+  const onNew = useCallback(async (message: AppendMessage) => {
     const text = message.content.filter((part) => part.type === "text").map((part) => part.text).join("\n").trim();
-    await submitMessage(text);
-  }
+    await submitMessageRef.current(text);
+  }, []);
 
   useEffect(() => {
     if (!selected || !initialPrompt || initialPromptSubmittedRef.current) return;
@@ -565,10 +570,10 @@ export function useSessionRuntime({
     (socketRef.current ?? connect()).send({ type: "permission_set", preset });
   }
 
-  function changeProvider(nextProvider: string) {
+  function changeModel(nextModel: string) {
     if (!workspaceSelected) return;
-    setPendingProvider(nextProvider);
-    (socketRef.current ?? connect()).send({ type: "provider_set", provider: nextProvider });
+    setPendingModel(nextModel);
+    (socketRef.current ?? connect()).send({ type: "model_set", model_ref: nextModel });
   }
 
   function refreshRuntime(): boolean {
@@ -638,15 +643,19 @@ export function useSessionRuntime({
     if (turnId) socketRef.current?.send({ type: "cancel", turn_id: turnId });
   }
 
-  const assistantRuntime = useExternalStoreRuntime({
+  const queue = useMemo(() => ({
+    items: [], steerItems: [], enqueue: onNew, steer: onNew, move: () => {}, edit: () => {}, remove: () => {},
+  }), [onNew]);
+  const adapter = useMemo<ExternalStoreAdapter<ThreadMessageLike>>(() => ({
     messages,
-    convertMessage: (message) => message,
+    convertMessage,
     isRunning: running,
     isDisabled: composerGate.inputDisabled,
     isSendDisabled: composerGate.sendDisabled,
     onNew,
-    queue: { items: [], steerItems: [], enqueue: onNew, steer: onNew, move: () => {}, edit: () => {}, remove: () => {} },
-  });
+    queue,
+  }), [messages, running, composerGate.inputDisabled, composerGate.sendDisabled, onNew, queue]);
+  const assistantRuntime = useExternalStoreRuntime(adapter);
 
   return {
     assistantRuntime,
@@ -665,10 +674,10 @@ export function useSessionRuntime({
     question,
     plan: shouldShowPlan(plan) ? plan : null,
     displayedPermissionPreset: pendingPermissionPreset ?? permissionPreset,
-    displayedProvider,
+    displayedModel,
     displayedWorkspace,
     permissionSaving,
-    providerSaving,
+    modelSaving,
     workspaceSaving,
     refreshing,
     uploadingAttachments,
@@ -695,7 +704,7 @@ export function useSessionRuntime({
     answerQuestion,
     cancelQuestion,
     changePermissionPreset,
-    changeProvider,
+    changeModel,
     refreshRuntime,
     saveWorkspace,
     chooseNewWorkspace,

@@ -24,7 +24,7 @@ export const COMMANDS: Command[] = [
   },
   {
     name: '/model',
-    description: 'Switch this session to another configured provider',
+    description: 'Choose a provider and model for this session',
   },
   {
     name: '/provider',

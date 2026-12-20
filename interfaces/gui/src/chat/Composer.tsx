@@ -15,7 +15,7 @@ export function Composer({ runtime }: { runtime: SessionRuntime }) {
   const commandMenuId = useId();
   const showRefreshCommand = !commandDismissed && composerText.startsWith("/") && "/refresh".startsWith(composerText);
   const refreshDisabled = !runtime.workspaceSelected || runtime.controlsDisabled || runtime.sessionRunning
-    || runtime.attaching || runtime.providerSaving || runtime.workspaceSaving || runtime.permissionSaving || runtime.refreshing;
+    || runtime.attaching || runtime.modelSaving || runtime.workspaceSaving || runtime.permissionSaving || runtime.refreshing;
   const [workspaceEditing, setWorkspaceEditing] = useState(false);
   const [workspaceMenuBounds, setWorkspaceMenuBounds] = useState({ maxHeight: 360, maxWidth: 320 });
   const workspaceMenuId = useId();
@@ -242,11 +242,7 @@ export function Composer({ runtime }: { runtime: SessionRuntime }) {
           runtime.addPendingFiles(Array.from(event.target.files ?? []));
           event.currentTarget.value = "";
         }} />
-        <label className="model-selector" title={runtime.providers.find((option) => option.id === runtime.displayedProvider)?.model}>
-          <select aria-label="选择模型" value={runtime.displayedProvider} disabled={!runtime.workspaceSelected || runtime.controlsDisabled || runtime.sessionRunning || runtime.providerSaving} onChange={(event) => runtime.changeProvider(event.target.value)}>
-            {runtime.providers.map((option) => <option key={option.id} value={option.id}>{option.model}</option>)}
-          </select>{runtime.providerSaving ? <LoaderCircle size={12} className="spin" aria-label="正在切换模型" /> : <ChevronDown size={12} />}
-        </label>
+        <ModelSelector runtime={runtime} />
         <label className="permission-selector" title="权限模式">
           <ShieldCheck size={13} />
           <select aria-label="权限模式" value={runtime.displayedPermissionPreset} disabled={!runtime.workspaceSelected || runtime.controlsDisabled || runtime.permissionSaving} onChange={(event) => runtime.changePermissionPreset(event.target.value as PermissionPreset)}>
@@ -259,5 +255,60 @@ export function Composer({ runtime }: { runtime: SessionRuntime }) {
       </div>
     </ComposerPrimitive.Root>
     <div className="composer-footer">Nosis · 你的项目搭档</div>
+  </div>;
+}
+
+function ModelSelector({ runtime }: { runtime: SessionRuntime }) {
+  const [open, setOpen] = useState(false);
+  const [expanded, setExpanded] = useState<string>();
+  const [profilePosition, setProfilePosition] = useState({ top: 0, maxHeight: 340 });
+  const menu = useRef<HTMLDivElement>(null);
+  const trigger = useRef<HTMLButtonElement>(null);
+  const disabled = !runtime.workspaceSelected || runtime.controlsDisabled || runtime.sessionRunning || runtime.modelSaving;
+  const [currentProvider, alias] = runtime.displayedModel.split("/");
+  const current = runtime.providers.find(({ id }) => id === currentProvider)?.models[alias];
+  const provider = runtime.providers.find(({ id }) => id === expanded);
+  const alignProfiles = (button: HTMLButtonElement) => {
+    const bounds = button.getBoundingClientRect();
+    setProfilePosition({
+      top: bounds.top - menu.current!.getBoundingClientRect().top - 6,
+      maxHeight: Math.min(340, window.innerHeight / 2, window.innerHeight - bounds.top - 8),
+    });
+  };
+  const close = () => {
+    setOpen(false);
+    trigger.current?.focus();
+  };
+  return <div className="model-selector"
+    onBlur={(event) => { if (!event.currentTarget.contains(event.relatedTarget)) setOpen(false); }}
+    onKeyDown={(event) => { if (open && event.key === "Escape") { event.stopPropagation(); close(); } }}>
+    <button type="button" className="model-trigger" aria-label="选择模型" title={current?.model}
+      ref={trigger} disabled={disabled} aria-expanded={open} onClick={() => { setExpanded(undefined); setOpen(!open); }}>
+      <span>{runtime.displayedModel || "选择模型"}</span>
+      {runtime.modelSaving ? <LoaderCircle size={12} className="spin" aria-label="正在切换模型" /> : <ChevronDown size={12} />}
+    </button>
+    {open && <div className="model-menu" ref={menu} role="group" aria-label="模型服务商">
+      <div className="model-provider-list" onScroll={(event) => {
+        const selected = event.currentTarget.querySelector<HTMLButtonElement>('[aria-expanded="true"]');
+        if (selected) alignProfiles(selected);
+      }}>
+        {runtime.providers.map(({ id, models }) => <button key={id} type="button" aria-expanded={expanded === id}
+          onClick={(event) => { alignProfiles(event.currentTarget); setExpanded(id); }}>
+          <span>{id}</span>
+          {id === currentProvider && <Check size={12} />}<small>{Object.keys(models).length}</small><ChevronDown size={12} />
+        </button>)}
+      </div>
+      {provider && <div className="model-profile-list" role="group" aria-label={`${provider.id} 模型`} style={profilePosition}>
+        {Object.keys(provider.models).map((name) => {
+          const ref = `${provider.id}/${name}`;
+          const selected = ref === runtime.displayedModel;
+          return <button key={name} type="button" className="model-option" aria-pressed={selected} disabled={disabled}
+            onClick={() => { close(); if (!selected) runtime.changeModel(ref); }}>
+            <span>{name}</span>
+            {selected && <Check size={14} />}
+          </button>;
+        })}
+      </div>}
+    </div>}
   </div>;
 }

@@ -20,9 +20,12 @@ class LLMRequest:
     media_root: Path | None = None
 
 
+AuxiliaryTask = Literal["compression", "memory", "session_title", "session_summary"]
+
+
 @dataclass(frozen=True)
 class AuxiliaryModelCall:
-    task: Literal["compression", "memory", "session_title"]
+    task: AuxiliaryTask
     scope: str | None
     attempt: int
     status: Literal["completed", "invalid_response", "failed", "cancelled"]

@@ -11,7 +11,29 @@ const window: ContextWindow = {
   compression_count: 0, compression_summary: null,
 };
 
-describe("context window cache usage", () => {
+describe("context window", () => {
+  it("shows the count and summary together from each context snapshot", async () => {
+    vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
+    const container = document.createElement("div");
+    document.body.append(container);
+    const root = createRoot(container);
+    try {
+      for (const count of [2, 3]) {
+        const snapshot = { ...window, compression_count: count, compression_summary: `Summary ${count}` };
+        await act(async () => root.render(<ContextWindowIndicator window={snapshot} cacheUsage={null} />));
+        if (count === 2) await act(async () => container.querySelector("button")!.click());
+        const toggle = container.querySelector<HTMLButtonElement>(".context-compression-toggle")!;
+        expect(toggle.textContent).toBe(`压缩次数${count}`);
+        if (count === 2) await act(async () => toggle.click());
+        expect(container.querySelector(".context-summary-popover p")?.textContent).toBe(`Summary ${count}`);
+      }
+    } finally {
+      await act(async () => root.unmount());
+      container.remove();
+      vi.unstubAllGlobals();
+    }
+  });
+
   it.each([1234, 0])("shows fixed system prompt tokens %s", async (tokens) => {
     vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
     const container = document.createElement("div");

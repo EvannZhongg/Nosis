@@ -1,36 +1,38 @@
 """Perform a controlled computer action and return the new screen."""
 
-from ...execution.authority import WORKSPACE_ACCESS_AUTHORITY, ExecutionScope
+from ...execution.authority import ExecutionScope
 from ..base import JSONValue, Tool, ToolDefinition, ToolOutput
-from ..context import ToolExecutionContext
+from ..context import ToolCapabilityFacts, ToolExecutionContext
 from ._desktop import WINDOW_PARAMETER, desktop_output
+
+
+_ACTIONS = (
+    "open_app", "open_url", "click", "move", "drag", "mouse_down", "mouse_up",
+    "type", "key", "hotkey", "scroll", "wait",
+)
 
 
 class ComputerActionTool(Tool):
     name = "computer_action"
 
-    def available(self, context: ToolExecutionContext) -> bool:
-        authority = (
-            context.execution_router.authority
-            if context.execution_router is not None
-            else WORKSPACE_ACCESS_AUTHORITY
-        )
+    def available(self, facts: ToolCapabilityFacts) -> bool:
         return (
-            context.computer is not None
-            and context.vision_input
-            and authority.allows(ExecutionScope.HOST)
+            facts.computer and facts.vision == "native" and facts.authority.allows(ExecutionScope.HOST)
         )
 
-    def definition(self, context: ToolExecutionContext) -> ToolDefinition:
+    def definition(self, facts: ToolCapabilityFacts) -> ToolDefinition:
         return ToolDefinition(
             name=self.name,
             description=(
                 "Operate the visible desktop. By default the result includes a new "
                 "screenshot. Coordinates are zero-based original-image pixels. "
-                "Pass the source screenshot path as observation "
-                "to get a best-effort pre-action change signal. screen_changed compares "
-                "the frames immediately before and after the action. Pixel changes "
-                "are clues about visible state. Re-observe after an observation_error "
+                "Use open_app with app or open_url with url to launch directly on the full desktop. "
+                "A red crosshair marks the pointer target (drag endpoint) in the returned image. "
+                "observation_diff compares the supplied observation to the pre-action screen. "
+                "screen_diff compares pre- and post-action screens. Both are fractions of changed "
+                "preview pixels (0–1, null when unavailable), excluding the crosshair. "
+                "Verify visually. If the screen is unchanged or loading, wait and inspect "
+                "before repeating input. Re-observe after an observation_error "
                 "because the input may already have been sent. Mouse buttons held by "
                 "the tool are released at the end of the turn. A display layout, "
                 "resolution, or scale change requires a fresh desktop runtime."
@@ -41,13 +43,13 @@ class ComputerActionTool(Tool):
                     "finds a different window. Window checks are sampled, and the "
                     "result reports window_at_point, foreground_before, and foreground_after "
                     "where applicable. Window-scoped scrolling requires the target to be in the foreground."
-                    if context.computer_windows else ""
+                    if facts.computer_windows else ""
                 )
             ),
             parameters={
                 "type": "object",
                 "properties": {
-                    **({"window": WINDOW_PARAMETER} if context.computer_windows else {}),
+                    **({"window": WINDOW_PARAMETER} if facts.computer_windows else {}),
                     "observation": {
                         "type": "string",
                         "minLength": 1,
@@ -60,23 +62,34 @@ class ComputerActionTool(Tool):
                     },
                     "action": {
                         "type": "string",
-                        "enum": [
-                            "click",
-                            "move",
-                            "drag",
-                            "mouse_down",
-                            "mouse_up",
-                            "type",
-                            "key",
-                            "hotkey",
-                            "scroll",
-                            "wait",
-                        ],
+                        "enum": list(_ACTIONS),
                         "description": (
                             "Coordinate actions require x and y. Drag additionally "
                             "requires to_x and to_y. Scroll additionally requires a "
                             "non-zero amount. Mouse up releases a button held by this tool. "
                             "Wait optionally accepts seconds."
+                        ),
+                    },
+                    "app": {
+                        "type": "string",
+                        "minLength": 1,
+                        "description": (
+                            "Exact installed app display name on Windows or macOS, or an executable "
+                            "name on PATH on Windows or Linux. No paths, arguments or window."
+                        ),
+                    },
+                    "url": {
+                        "type": "string",
+                        "minLength": 1,
+                        "description": "HTTP(S) URL for open_url in the default browser. Defaults to HTTPS. Omit window.",
+                    },
+                    "settle_ms": {
+                        "type": "integer",
+                        "minimum": 0,
+                        "maximum": 3000,
+                        "description": (
+                            "Delay before the new screenshot in milliseconds. Defaults to 400 for "
+                            "launches and 250 otherwise. Skipped for wait or screenshot=false."
                         ),
                     },
                     "x": {
@@ -148,21 +161,10 @@ class ComputerActionTool(Tool):
         )
 
     def execute(self, arguments: dict[str, JSONValue], context: ToolExecutionContext) -> ToolOutput:
-        computer = context.computer
+        computer = context.services.computer
         if computer is None:
             raise ValueError("computer control is unavailable")
         action = arguments.get("action")
-        if not isinstance(action, str) or action not in {
-            "click",
-            "move",
-            "drag",
-            "mouse_down",
-            "mouse_up",
-            "type",
-            "key",
-            "hotkey",
-            "scroll",
-            "wait",
-        }:
+        if not isinstance(action, str) or action not in _ACTIONS:
             raise ValueError("computer_action requires a supported action")
         return desktop_output(computer(arguments), context, action=action)

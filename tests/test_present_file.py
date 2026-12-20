@@ -5,7 +5,10 @@ from pathlib import Path
 from datetime import datetime, timezone
 from types import SimpleNamespace
 
-from agent_core import Session, ToolBatchExecutor, ToolCall, ToolExecutionContext, ToolMediaEvent, Workspace, builtin_catalog
+from agent_core import (
+    Session, ToolBatchExecutor, ToolCall, ToolExecutionContext,
+    ToolRuntimeServices, ToolMediaEvent, Workspace, builtin_catalog,
+)
 from agent_core.content import FilePart
 from agent_core.projection import project_context_units
 from agent_core.session import message_from_dict, message_to_dict
@@ -28,13 +31,13 @@ class PresentFileTest(unittest.TestCase):
             session = Session()
             turn_id = session.begin_turn("turn")
             browser = McpTool("browser", "browser_screenshot", "Screenshot", {"type": "object"})
-            context = ToolExecutionContext(
-                workspace=workspace, session=session, vision_input=True,
+            context = ToolExecutionContext(ToolRuntimeServices(
+                workspace=workspace, session=session, input_modalities=frozenset({"text", "image"}),
                 screenshot=lambda _arguments: DesktopResult(screenshot=screenshot),
                 mcp=SimpleNamespace(call_tool=lambda *args, **kwargs: {
                     "content": [{"type": "image", "data": base64.b64encode(png_bytes(2, 3)).decode(), "mime_type": "image/png"}],
                 }),
-            )
+            ))
             tools = builtin_catalog().extend((browser,)).select(
                 ("computer_screenshot", browser.name, "present_file"), context,
             )
@@ -68,7 +71,7 @@ class PresentFileTest(unittest.TestCase):
         with tempfile.TemporaryDirectory() as directory:
             workspace = Workspace(Path(directory))
             (workspace.path / "image.bin").write_bytes(png_bytes(3, 2))
-            context = ToolExecutionContext(workspace=workspace, session=Session())
+            context = ToolExecutionContext(ToolRuntimeServices(workspace=workspace, session=Session()))
             result = PresentFileTool().execute({"path": "image.bin"}, context)
             part = result.attachments[0]
             self.assertEqual((part.type, part.mime_type), ("image", "image/png"))
@@ -81,7 +84,7 @@ class PresentFileTest(unittest.TestCase):
             original.write_bytes(b"a,b\n1,2")
             session = Session()
             turn_id = session.begin_turn("turn")
-            context = ToolExecutionContext(workspace=workspace, session=session)
+            context = ToolExecutionContext(ToolRuntimeServices(workspace, session))
             tools = builtin_catalog().select(("present_file",), context)
             media = []
 
@@ -119,7 +122,7 @@ class PresentFileTest(unittest.TestCase):
             turn_id = session.begin_turn("turn")
             call = ToolCall("deliver", "present_file", {"path": "large.png"})
             session.add_item("assistant", None, tool_calls=(call,))
-            tools = builtin_catalog().select(("present_file",), ToolExecutionContext(workspace=workspace, session=session))
+            tools = builtin_catalog().select(("present_file",), ToolExecutionContext(ToolRuntimeServices(workspace, session)))
 
             class Normalizer:
                 def normalize(self, result):
@@ -141,10 +144,10 @@ class PresentFileTest(unittest.TestCase):
             artifact = sessions / "session-id" / "report.txt"
             artifact.parent.mkdir(parents=True)
             artifact.write_bytes(b"report")
-            context = ToolExecutionContext(
+            context = ToolExecutionContext(ToolRuntimeServices(
                 workspace=Workspace(root / "workspace"), session=Session(),
                 sessions_directory=sessions,
-            )
+            ))
             result = PresentFileTool().execute(
                 {"path": ".nosis/sessions/session-id/report.txt"}, context,
             )
@@ -152,7 +155,7 @@ class PresentFileTest(unittest.TestCase):
             self.assertEqual(part.filename, "report.txt")
             self.assertTrue(part.path.startswith(".nosis/attachments/"))
             artifact.write_bytes(b"changed")
-            self.assertEqual((context.workspace.path / part.path).read_bytes(), b"report")
+            self.assertEqual((context.services.workspace.path / part.path).read_bytes(), b"report")
             with self.assertRaisesRegex(ValueError, "within sessions"):
                 PresentFileTool().execute(
                     {"path": ".nosis/sessions/../workspace/report.txt"}, context,
@@ -165,17 +168,17 @@ class PresentFileTest(unittest.TestCase):
             (workspace.path / "report.txt").write_bytes(b"report")
             result = PresentFileTool().execute(
                 {"path": "folder/../report.txt"},
-                ToolExecutionContext(workspace=workspace, session=Session()),
+                ToolExecutionContext(ToolRuntimeServices(workspace=workspace, session=Session())),
             )
             self.assertEqual((workspace.path / result.attachments[0].path).read_bytes(), b"report")
 
     def test_rejects_paths_outside_workspace_and_missing_files(self):
         with tempfile.TemporaryDirectory() as directory:
-            context = ToolExecutionContext(workspace=Workspace(Path(directory)), session=Session())
-            (context.workspace.path / "folder").mkdir()
+            context = ToolExecutionContext(ToolRuntimeServices(Workspace(Path(directory)), Session()))
+            (context.services.workspace.path / "folder").mkdir()
             for path, error in (
                 ("../secret.txt", ValueError),
-                (str(context.workspace.path / "secret.txt"), ValueError),
+                (str(context.services.workspace.path / "secret.txt"), ValueError),
                 ("missing.txt", FileNotFoundError),
                 ("folder", OSError),
                 (".", ValueError),

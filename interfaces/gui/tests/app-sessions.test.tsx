@@ -1,15 +1,22 @@
 // @vitest-environment jsdom
-import { act } from "react";
+import { act, type ComponentProps } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { Session, WorkspaceSessions } from "../src/api";
 import { App } from "../src/App";
 
-vi.mock("../src/Chat", () => ({
-  Chat: ({ session, selected }: { session: Session; selected: boolean }) =>
-    <div data-chat={session.session_id} data-selected={selected} data-workspace={session.workspace ?? ""} data-items={session.items.length} />,
+const { renderChat } = vi.hoisted(() => ({ renderChat: vi.fn() }));
+vi.mock("../src/Chat", async () => {
+  const { memo } = await import("react");
+  return { Chat: memo((props: ComponentProps<typeof import("../src/Chat").Chat>) => {
+    renderChat(props);
+    const { session, selected } = props;
+    return <div data-chat={session.session_id} data-selected={selected} data-workspace={session.workspace ?? ""} data-items={session.items.length} />;
+  }) };
+});
+vi.mock("../src/Workspace", () => ({ Workspace: ({ collapsed, onCollapsedChange }: { collapsed: boolean; onCollapsedChange: (value: boolean) => void }) =>
+  <button aria-label={collapsed ? "展开工作区" : "收起工作区"} onClick={() => onCollapsedChange(!collapsed)} />,
 }));
-vi.mock("../src/Workspace", () => ({ Workspace: () => null }));
 vi.mock("../src/Settings", () => ({ Settings: () => null }));
 
 const workspace = "F:\\Project";
@@ -32,6 +39,7 @@ describe("session deletion navigation", () => {
     localStorage.clear();
     localStorage.setItem("nosis.selectedSessionId", "first");
     groups = [{ workspace, sessions: storedSessions.map(({ session_id }) => ({ session_id, title: session_id })) }];
+    renderChat.mockClear();
     fetchMock.mockReset().mockImplementation(async (url: string, options?: RequestInit) => {
       if (options?.method === "DELETE") {
         const id = url.split("/").pop();
@@ -39,8 +47,8 @@ describe("session deletion navigation", () => {
         return { ok: true };
       }
       const data = url === "/api/sessions" ? groups
-        : url === "/api/models" ? { default: "main", models: [] }
-        : url === "/api/active-sessions" ? storedSessions.map((session) => ({ ...session, phase: "idle", provider: null }))
+        : url === "/api/models" ? { default: "main/default", providers: [] }
+        : url === "/api/active-sessions" ? storedSessions.map((session) => ({ ...session, phase: "idle", model_ref: null }))
         : storedSessions.find((session) => url === `/api/sessions/${session.session_id}`);
       if (data === undefined) throw new Error(`Unexpected request: ${url}`);
       return { ok: true, json: async () => data };
@@ -65,6 +73,35 @@ describe("session deletion navigation", () => {
   async function remove(id: string) {
     await act(async () => container.querySelector<HTMLButtonElement>(`[aria-label="删除会话 ${id}"]`)!.click());
   }
+
+  it("keeps every mounted chat out of sidebar collapse, menus and project expansion updates", async () => {
+    await mount();
+    const first = container.querySelector('[data-chat="first"]');
+    const second = container.querySelector('[data-chat="second"]');
+    renderChat.mockClear();
+    for (const label of ["收起会话栏", "展开会话栏", "收起工作区", "展开工作区"]) {
+      await act(async () => container.querySelector<HTMLButtonElement>(`[aria-label="${label}"]`)!.click());
+    }
+    await act(async () => container.querySelector<HTMLButtonElement>(".workspace-group-title")!.click());
+    await act(async () => container.querySelector<HTMLButtonElement>(".sidebar-footer")!.click());
+    expect(container.querySelector('[role="menu"]')).not.toBeNull();
+    expect(renderChat).not.toHaveBeenCalled();
+    expect(container.querySelector('[data-chat="first"]')).toBe(first);
+    expect(container.querySelector('[data-chat="second"]')).toBe(second);
+  });
+
+  it("updates only the affected chat when its runtime reports state", async () => {
+    await mount();
+    const props = renderChat.mock.calls.find(([props]) => props.session.session_id === "first")![0];
+    renderChat.mockClear();
+    await act(async () => props.onBusyChange("first", true));
+    expect(renderChat.mock.calls.map(([props]) => props.session.session_id)).toEqual(["first"]);
+    expect(container.querySelector(".status-label")!.textContent).toBe("Working");
+    renderChat.mockClear();
+    await act(async () => props.onModelChange("first", "other/fast"));
+    expect(renderChat.mock.calls.map(([props]) => props.session.session_id)).toEqual(["first"]);
+    expect(renderChat.mock.calls[0][0].model_ref).toBe("other/fast");
+  });
 
   it("opens a blank New chat after deleting the selected session", async () => {
     const id = "first";

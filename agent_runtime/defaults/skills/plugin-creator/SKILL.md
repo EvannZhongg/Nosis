@@ -1,11 +1,11 @@
 ---
 name: plugin-creator
-description: Create and validate Nosis Plugin packages containing Skills, Agent roles, MCP servers and command hooks. Use when scaffolding a plugin, adding components or checking its manifest.
+description: Create and validate Nosis Plugin packages containing Skills, Agent roles, command tools, MCP servers and command hooks. Use when scaffolding a plugin, adding components or checking its manifest.
 ---
 
 # Plugin Creator
 
-A Nosis Plugin contains a `plugin.json` declaring its Skills, Agent roles, MCP servers and command hooks.
+A Nosis Plugin contains a `plugin.json` declaring its Skills, Agent roles, command tools, MCP servers and command hooks.
 Install the package under `~/.nosis/plugins/<plugin-name>/`.
 
 ## Quick Start
@@ -20,7 +20,9 @@ python3 scripts/create_basic_plugin.py <plugin-name> --with-skills --with-agents
 The default target is `~/.nosis/plugins/<plugin-name>`; use `--path <parent-directory>` to create
 it elsewhere. New names are normalized to lower-case hyphen-case, up to 64 characters.
 
-2. Fill in `description` and `version` in `plugin.json`.
+2. Fill in `description` and `version` in `plugin.json`. For a program that accepts one JSON
+   argument object on stdin per invocation, add [command tools](references/plugin-json-spec.md#command-tools)
+   to the top-level `tools` array. The validator uses `jsonschema` for these declarations.
 
 3. Fill the declared components. Every component entry is a path relative to the plugin root:
 
@@ -52,7 +54,7 @@ declaration; add scripts and verify matching and non-matching cases in Nosis.
 - Use only supported manifest fields. `capabilities` describes components; it enables nothing.
 - Author Skill content with the `skill-creator` skill.
 - Reference roles as `<plugin>:<agent>` and MCP tools as `mcp__<plugin>_<server>__<tool>`.
-  Agent `tools` must explicitly select MCP tools; omitting it grants only built-in role defaults.
+  Select command tools with `plugin__<plugin>__<tool>`. Omitting Agent `tools` grants only built-in role defaults.
 - Resolve validation and Nosis startup warnings before delivery.
 - Run `/refresh` while idle after installing or changing a plugin. See the installation reference for
   updating running MCP server code.

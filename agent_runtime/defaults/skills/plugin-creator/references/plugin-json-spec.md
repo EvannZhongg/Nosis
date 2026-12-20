@@ -1,7 +1,7 @@
 # Plugin manifest spec
 
 `plugin.json` sits at the plugin root and is the only file Bridge needs to discover the package.
-Everything else is referenced from `components`.
+Declare command tools inline and reference component files from `components`.
 
 ```json
 {
@@ -28,13 +28,62 @@ Everything else is referenced from `components`.
 - `enabled` (boolean, optional, default `true`): When `false`, the plugin is still discovered but
   none of its components are routed to the Runtime.
 - `capabilities` (array of strings, optional): Declaration of what the package provides, shown in
-  Plugin settings. Keep it consistent with `components`.
+  Plugin settings. Keep it consistent with `components` and `tools`.
+- `tools` (array, optional) contains [command tool declarations](#command-tools).
 - `components` (object, optional): Maps a component kind to an array of paths, relative to the
   plugin root. Keys are limited to `skills`, `mcp`, `agents`, and `hooks`.
 
-Arrays must contain unique, non-empty strings. An unknown field anywhere in the manifest makes the
+Capabilities and component paths must be unique, non-empty strings. An unknown manifest field makes the
 whole plugin invalid, and the plugin is then skipped at discovery with a warning instead of
 partially loading.
+
+## Command tools
+
+Use a top-level `tools` array for commands that run once per call. No MCP server is required.
+
+```json
+{
+  "name": "text.kit",
+  "tools": [{
+    "name": "count.chars",
+    "description": "Count Unicode code points in the supplied text.",
+    "parameters": {
+      "type": "object",
+      "properties": {"text": {"type": "string"}},
+      "required": ["text"],
+      "additionalProperties": false
+    },
+    "command": "python",
+    "args": ["${PLUGIN_ROOT}/count.py"]
+  }]
+}
+```
+
+Place `count.py` next to `plugin.json`.
+
+```python
+import json
+import sys
+
+print(len(json.load(sys.stdin.buffer)["text"]))
+```
+
+- Required fields are non-empty strings `name`, `description`, `command` and an object
+  schema `parameters` with `"type": "object"`. Arguments are validated against JSON Schema
+  Draft 2020-12 before launch. Use local references. External schemas are never fetched.
+- `args` defaults to `[]`. Each string is a separate argument. The executable and arguments
+  support `${PLUGIN_ROOT}`. The program starts in the workspace with fixed argv and reads
+  the model's argument object as UTF-8 JSON from stdin.
+- `scope` defaults to `workspace`. Linux and macOS expose the plugin root as a read-only path.
+  On Windows the restricted token needs read access to the scripts and permission to run the executable.
+  `host` requests host execution. Both follow session permissions and approval.
+  `timeout_seconds` accepts integers from 1 to 86400 and defaults to 60.
+- Return text on stdout. The model receives the shell result fields `command`, `exit_code`,
+  `stdout`, `stderr`, `timed_out` and `timeout_seconds`. Large results use Session Artifacts.
+- The main model sees `plugin__text_kit__count_chars`. Each character outside
+  `[A-Za-z0-9_-]` in the plugin or tool name becomes `_`. Duplicate normalized names invalidate
+  the manifest. A collision across enabled packages removes that name from the catalog and
+  produces a warning listing the manifests.
 
 ## Component kinds
 
@@ -78,10 +127,11 @@ Read the requested files, then report findings ordered by severity.
   `[A-Za-z0-9][A-Za-z0-9._-]*`. `description` is the text the parent model reads when it chooses
   a role, so state when the role applies, not only what it does.
 - `tools` (optional): Array of tool names, without duplicates. Omitted means every built-in role
-  tool, without implicitly granting MCP tools; `[]` selects no declared tools. Image and Skill
+  tool, without implicitly granting MCP or command tools. `[]` selects no declared tools. Image and Skill
   tools remain derived from Runtime capabilities. Allowed built-in values: `read_file`,
   `apply_patch`, `edit_file`, `write_file`, `search_files`, `list_directory`,
   `shell`, `web_search`, `web_fetch`, `scheduled_task`.
+  Select command tools by their full name, such as `plugin__text_kit__count_chars`.
   Explicit MCP references use the full model-facing name, for example
   `mcp__example-plugin_analyzer__analyze_code`. Each character outside `[A-Za-z0-9_-]`
   in `<plugin>:<server>` and the remote tool name is replaced with `_`.
@@ -89,8 +139,8 @@ Read the requested files, then report findings ordered by severity.
   Referenced tools must be available after MCP discovery and `tools.enabled` filtering;
   unavailable references prevent that role from loading.
   `subagent` and other main-agent-only tools remain disallowed.
-- `model` (optional, string): `inherit`, or a provider name from `provider_config.json`. A name that
-  is not a configured provider falls back to the role's configured provider.
+- `model` (optional, string): `inherit`, or a configured `provider/profile` reference from
+  `provider_config.json`. An unknown reference uses the role's configured model.
 
 Enable `main_agent.tools.subagent` in `agent_config.json` to use Plugin roles.
 
@@ -143,6 +193,6 @@ versioned schema, event-specific inputs, decisions, executable example and runti
 - Paths are relative to the plugin root and must resolve inside it. Absolute paths and `../` escapes
   are rejected when the manifest is parsed.
 - Duplicate entries inside one component array are rejected.
-- Components must be listed in `components` to load.
+- File and directory components must be listed in `components` to load.
 - The plugin's own directory name is not part of the manifest contract; keeping it equal to `name`
   is a convention that makes installed plugins easy to identify.

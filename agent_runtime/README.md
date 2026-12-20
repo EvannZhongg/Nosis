@@ -41,13 +41,13 @@ Bridge 退出时先停止 Scheduler 接收新触发，再取消并关闭各 Runt
 
 `ExecutionPlane` 持有一次完整执行所需的对象：
 
-- Workspace 与选定的 Provider 名称
+- Workspace 与选定的模型引用
 - 已解析的 Agent 配置及配置 fingerprint
 - Workspace Instructions 及其 fingerprint
 - 已装配的 Agent（含其 Tool）与执行路由
 - Memory、MCP Client Manager、桌面能力、后台 Job 和上下文窗口
 
-`ExecutionPlaneManager.ensure()` 在首个 `user_turn` 到来时延迟装配。复用条件是 Workspace、Provider 名称、解析后的 Agent 配置、配置 fingerprint、Instructions fingerprint 与有效 MCP 配置全部一致；任一变化时旧 plane 整体关闭并在下一次使用时重新创建。关闭时由执行面关闭其 MCP 连接及 stdio 子进程。
+`ExecutionPlaneManager.ensure()` 在首个 `user_turn` 到来时延迟装配。复用条件是 Workspace、模型引用、解析后的 Agent 配置、配置 fingerprint、Instructions fingerprint 与有效 MCP 配置全部一致；任一变化时旧 plane 整体关闭并在下一次使用时重新创建。关闭时由执行面关闭其 MCP 连接及 stdio 子进程。
 
 空闲时可调用 `RuntimeHost.refresh_runtime()` 显式强制重新装配，即使上述输入未变化也会重建执行面，重新读取 Prompt、Skill、Plugin Agent，并重连 MCP、重新发现工具。该操作保留当前 Session、Journal、权限和 Plan，不调用模型、不创建 Turn；结果通过 `starting → idle/failed` 反馈。装配失败不会发布半成品，可修正后再次刷新；旧执行面关闭后的失败不恢复旧资源。正常 Turn 仍沿用原有变更检测。
 
@@ -69,7 +69,7 @@ Bridge 退出时先停止 Scheduler 接收新触发，再取消并关闭各 Runt
 
 Manager 在后台线程中并发连接 Server，装配其他依赖后通过 `wait_ready()` 获取经过 allowlist 过滤的 `McpTool`。启动超时或失败仅将对应 Server 标记为 unavailable；工具名冲突仅拒绝冲突 Server 的整组工具，不留下部分注册结果。
 
-主 Agent 与子 Agent 通过同一执行面的 Tool Catalog 和上下文调用 MCP，审批与取消仍走既有 ToolPolicy 和 Turn 控制。相同装配输入下切换 Session 可复用执行面；Provider、Workspace、配置、Instructions 或有效 MCP 配置变化时，旧执行面连同 MCP 连接一起关闭，随后重新启动和发现工具。
+主 Agent 与子 Agent 通过同一执行面的 Tool Catalog 和上下文调用 MCP，审批与取消仍走既有 ToolPolicy 和 Turn 控制。执行面在相同装配输入下复用；失效条件见 [Execution Plane](#execution-plane)，旧执行面关闭时其 MCP 连接一并关闭，随后重新启动和发现工具。
 
 Server 初始化返回的 `instructions` 由 Manager 在成功注册时保存为执行面内的固定快照。主 Agent 与子 Agent 按实际选出的 MCP ToolSet 取得相关 Server 的完整说明，在创建 Agent 时追加到 system prompt 的 Workspace Instructions 与 Skill 目录之后、Memory 和压缩摘要之前。说明保留 Server 身份及原文，不另行列举工具名，不覆盖执行、授权或任务约束；无可见工具、无说明或注册失败的 Server 不注入。说明顺序不受连接完成顺序影响，不随 Turn、计划或 Jobs 更新，也不由历史压缩摘要替代。
 
@@ -102,7 +102,7 @@ stdio 的相对 cwd 基于 Workspace 解析，未配置时使用当前 Workspace
 `SessionRuntimeController` 在 `open_session` 时完成轻量控制面初始化：
 
 - 创建或恢复 Session，并绑定 Workspace
-- 选择显式、Session 已保存或默认的 Provider
+- 选择显式、Session 已保存或默认的模型引用，并将选择写入 Session
 - 连接 append-only Journal sink
 - 恢复计划和权限 preset
 
@@ -110,11 +110,11 @@ stdio 的相对 cwd 基于 Workspace 解析，未配置时使用当前 Workspace
 
 切换 Session 时先准备目标会话并取得 Journal 写入权，再由 `RuntimeHost` 释放原执行面的会话资源并提交新绑定。目标准备失败不会释放原会话的 Journal、权限、计划或执行状态；重新选择当前 Session 则复用已持有的 Journal 写者。
 
-Workspace 与 Session 元数据的首次登记由 Core 持久化层负责。成功打开或重新选择 Session、切换 Workspace 时，Runtime 刷新一次 `updated`。每个 Turn 在开始和结束时各刷新一次，包含失败和取消。中间 Journal 事件与权限、Provider 写入不单独刷新使用时间。
+Workspace 与 Session 元数据的首次登记和 `updated` 刷新时机由 Core 持久化层定义（见 [Core 的 Session、计划与持久化](../agent_core/README.md#session计划与持久化)）；Runtime 在打开或重新选择 Session、切换 Workspace 与 Turn 生命周期节点调用对应操作。
 
 后台 Job 发布可消费结果时，`RuntimeHost` 在该 Session 的队列中安排一次检查。每个 `ask_user` 答案或单题取消都触发通知，无需等整组完成。队列合并同时待处理的通知，出队时重新检查绑定和待消费结果。活动 Turn 已消费的结果不会启动新 Turn，最后一个安全点之后到达的结果会以新 `turn_id` 启动 `job_result` Turn。排队期间通道保持忙碌，停止后不再唤醒。
 
-结果 Turn 继承来源 Turn 的交互限制。合并消费的结果中只要有无人值守来源，整轮就按无人值守执行。关闭或重建执行面所引起的批量取消只持久化结果。打开已有 Session 不主动调用模型，历史待消费结果在下一次执行时交付。
+结果 Turn 继承来源 Turn 的交互限制。合并消费的结果中只要有无人值守来源，整轮就按无人值守执行。关闭或重建执行面所引起的批量取消只持久化结果。打开 Session 时，Runtime 在恢复 Journal 和提交绑定后检查待消费结果，包含恢复生成的中断结果。只要仍有待消费结果，就安排同样的队列检查。初始快照发出后，即使用户没有输入，也可能启动结果 Turn 并调用模型。队列仅用于合并通知，重启时可从 Journal 重新建立。
 
 `TurnRunner` 保证一个 Host 同时只有一个活动 Turn，并统一处理：
 
@@ -132,16 +132,18 @@ Workspace 与 Session 元数据的首次登记由 Core 持久化层负责。成�
 
 | 路径 | 用途 |
 | --- | --- |
-| `provider_config.json` | Provider 定义，主 Agent、视觉、图片生成和角色路由 |
+| `provider_config.json` | Provider 定义，主 Agent、视觉、图片生成、辅助模型 `fast_model` 和角色路由 |
 | `agent_config.json` | Tool、上下文、记忆、Skill 路径、子 Agent、MCP、Instructions、新 Session 默认权限与 scratch Workspace |
 | `tool_config.json` | Web Search、Web Fetch 的 provider 与密钥配置 |
 | `im_channels.json` | 移动端 / IM 通道配置，默认提供禁用的飞书模板；由 `interfaces/mobile` 读取 |
 | `.env` | `${ENV_NAME}` 引用的密钥，由 `settings.py` 读写 |
-| `prompts/` | `Soul.md`、`SubAgent.md`、`Consolidator.md`、`GlobalMemory.md`、`WorkspaceMemory.md`、`SessionTitle.md` |
+| `prompts/` | `Soul.md`、`SubAgent.md`、`Consolidator.md`、`GlobalMemory.md`、`WorkspaceMemory.md`、`SessionTitle.md`、`SessionSummary.md` |
 | `skills/` | standalone Skill |
 | `plugins/` | Plugin 安装目录 |
 | `AGENTS.md` | 用户级全局 Workspace Instruction |
 | `MEMORY.md` | 全局长期记忆 |
+
+Session 与 Workspace 数据由 Core 持久化层写入 `sessions/` 和 `directory.sqlite`；定时任务与运行记录位于 `schedule.jsonl`；附件与生成图片位于 `<workspace>/.nosis/attachments/`。
 
 仓库内的 [`defaults/`](defaults) 是首次初始化时的安装源。已有配置、Prompt、Skill 或 Plugin 目录不会被默认资源覆盖。
 
@@ -174,7 +176,7 @@ Workspace 与 Session 元数据的首次登记由 Core 持久化层负责。成�
 
 此可选依赖限定在 WebRouter 0.17 和 0.18 系列。放宽上限前应检查新版的端点、降级、超时和数据处理行为，并重新验证无密钥请求。
 
-`tool_config.json` 只选择 provider 与密钥，工具是否可用仍由 `agent_config.json` 的 `main_agent.tools` 和对应角色开关决定，两个配置段都必须存在。配置或 `.env` 变化会在下次 Turn 重建执行面，主 Agent 与子 Agent 共用同一份解析后的设置。
+`tool_config.json` 只选择 provider 与密钥，工具是否可用仍由 `agent_config.json` 的 `main_agent.tools` 和对应角色开关决定，两个配置段都必须存在。配置或 `.env` 变化会在下次 Turn 按 [Execution Plane](#execution-plane) 规则重建执行面，主 Agent 与子 Agent 共用同一份解析后的设置。
 
 provider 的鉴权失败降级、403 处理以及查询与 URL 语义都属于 Tool 行为，由 Core 实现并记录在 [Core 的 Tool 系统](../agent_core/README.md#tool-系统)；本层只负责把选中的 provider 与密钥注入执行上下文。
 
@@ -182,17 +184,38 @@ provider 的鉴权失败降级、403 处理以及查询与 URL 语义都属于 T
 
 ## Provider 路由与协议
 
-Provider 路由按以下链解析：
+在 `provider_config.json` 中，每个 Provider 保存一组 `url` 和 `key`。其 `models` 至少包含一个配置。每个配置独立设置服务端模型 ID、API 协议、上下文上限和推理参数。下面两个模型共用连接和密钥。
 
-```text
-具体 subagent role → subagent 默认值 → main_agent
+```json
+{
+  "main_agent": {"model": "gateway/main", "vision_model": ""},
+  "fast_model": {"model": "gateway/fast"},
+  "subagent": {"model": "", "vision_model": ""},
+  "subagent_roles": {},
+  "providers": {
+    "gateway": {
+      "url": "https://api.openai.com/v1",
+      "key": "${OPENAI_KEY}",
+      "models": {
+        "main": {"model": "gpt-5", "api": "responses", "reasoning_effort": "high"},
+        "fast": {"model": "gpt-5-mini", "api": "responses"}
+      }
+    }
+  }
+}
 ```
 
-空字符串表示继续继承。`fast_model` 是独立的一路，只服务长期记忆合并，不参与上面的子 Agent 链；未配置时沿用当前选中的主模型，主 Agent 与子 Agent 的记忆合并共享这个 Provider。上下文压缩始终使用当前 Agent 自己的 LLM，复用原请求前缀。压缩和记忆调用直接写入所属 Session 的 JSONL Journal，记录实际模型、任务、状态、耗时和用量，不进入对话上下文；子 Agent 调用保存在子 Session 中。图片生成使用独立 `image_generation` 配置；模型请求超时和额外重试次数来自 `agent_config.json` 的 `provider` 字段。
+路由与 Session 使用 `Provider ID/配置名`。两段均以字母或数字开头，可含字母、数字、点、下划线和连字符。服务端模型 ID 单独保存在 `model` 字段，可以包含斜杠。修改模型参数时保留配置名，即可保持已有引用。删除或重命名前先检查路由和会话引用。旧版单模型配置需要按新结构重写。
+
+新会话默认使用 `main_agent.model`。GUI 输入栏和 TUI、IM 的 `/model` 都先选择 Provider，再选择模型。切换仅影响当前会话。子 Agent 的 `model` 按角色、子 Agent 默认值、当前会话选择的顺序解析。视觉模型 `vision_model` 按角色、子 Agent、主 Agent 的顺序查找显式配置。图片生成通过 `image_generation.provider` 复用连接，`image_generation.model` 单独指定图像模型。删除角色（含卸载提供该角色的插件）后，`provider_config.json` 中指向它的显式路由会成为未知角色并在装配时报错，需一并删除；禁用角色不影响路由解析。
+
+空字符串表示继续继承。`fast_model` 用于长期记忆合并和 Session 标题，未配置时沿用当前选中的主模型。主 Agent 与子 Agent 的记忆合并共享这个 Provider。上下文压缩始终使用当前 Agent 自己的 LLM，复用原请求前缀。辅助调用在所属 Session 的 JSONL Journal 中记录实际模型、任务、状态、耗时和用量。图片生成使用独立 `image_generation` 配置，模型请求超时和额外重试次数来自 `agent_config.json` 的 `provider` 字段。
+
+`agent_config.json` 中的 `generate_session_summary` 默认为 `true`，与标题开关相互独立。主 Session 的 Turn 成功结束后，若尚无路由摘要，Runtime 按 `SessionSummary.md` 在后台用当前 Agent 的主模型生成，沿用主请求的系统提示、工具定义和完整上下文前缀。摘要写入 `session.json`，不进入后续对话，也不改变压缩检查点。生成失败、取消或响应无效时在后续 Turn 重试，写入后不再重新生成。
 
 图片生成的尺寸按 `image_generation.model` 的 LiteLLM 路由映射：OpenRouter 使用 `image_config.aspect_ratio/image_size`，Gemini（含 Vertex AI Gemini）使用 `imageConfig.aspectRatio/imageSize`，OpenAI 与 Azure 使用原生 `size`。OpenAI 的 `1K/2K/4K` 分别以最长边 `1024/2048/3840` 像素为目标，在 16 像素网格上保持精确比例；`1K` 在必要时增大到满足最小像素数。例如 GPT Image 2 的 `1K + 16:9` 为 `1280x720`，`2K + 16:9` 为 `2048x1152`，`4K + 16:9` 为 `3840x2160`。也可直接指定 `image_size: "1536x864"` 或 `"auto"`；显式尺寸须与所配置的比例一致，`auto` 不可同时指定固定比例。超出模型像素或边长限制的组合直接报错（例如 `4K + 1:1`），不会自动降低尺寸；分辨率不映射到 `quality`。OpenRouter 的文本生图和参考图生图统一通过 LiteLLM Chat Completions 传递尺寸与图片，避免图片编辑适配器丢弃尺寸配置。
 
-每个 `provider_config.json` 的 `providers.<name>` 条目可以配置 `api: "responses"` 或 `api: "chat_completions"`，按协议选择原生 OpenAI SDK；与中转域名无关，也不在失败后切换协议。显式选择协议时，除 `deepseek/` 路由前缀会移除外，`model` 是原样发送的服务端模型 ID，例如 `gpt-6-astra` 或 `openai/gpt-5`（后者适用于要求该 ID 的网关）。
+每个 `providers.<name>.models.<配置名>` 条目可以配置 `api: "responses"` 或 `api: "chat_completions"`，按协议选择原生 OpenAI SDK；与中转域名无关，也不在失败后切换协议。显式选择协议时，除 `deepseek/` 路由前缀会移除外，`model` 是原样发送的服务端模型 ID，例如 `gpt-6-astra` 或 `openai/gpt-5`（后者适用于要求该 ID 的网关）。
 
 省略 `api` 时，无路由前缀（已知 DeepSeek 模型名除外）或使用 `openai/` 前缀的模型默认使用 Responses，并移除 `openai/` 前缀；`deepseek/` 路由和已知的 DeepSeek 无前缀模型名默认使用原生 Chat Completions，并移除 `deepseek/` 前缀；其他带前缀的服务商路由使用 LiteLLM。协议选择不依赖联网模型目录，DeepSeek Flash 与 V4 Pro 使用本地发布资料而不查询 LiteLLM 元数据，未知 DeepSeek 模型要求显式上下文上限且不映射旧别名。主 Agent、视觉和子 Agent 共用同一装配入口。
 
@@ -223,7 +246,7 @@ GUI HTTP API 和 Bridge 设置消息都复用该服务。
 
 ## Plugin 与扩展发现
 
-`PluginManager` 从 `~/.nosis/plugins/<plugin-name>/plugin.json` 发现 Plugin。Plugin 是分发单元，不建立新的执行系统；其组件被加 namespace 后交给已有 Skill、MCP、子 Agent 和 Hook 子系统。
+`PluginManager` 从 `~/.nosis/plugins/<plugin-name>/plugin.json` 发现 Plugin。Runtime 为各项能力添加命名空间，交给已有 Skill、Tool、MCP、子 Agent 和 Hook 子系统。
 
 ```json
 {
@@ -243,11 +266,10 @@ GUI HTTP API 和 Bridge 设置消息都复用该服务。
 - Skill 注册为 `<plugin>:<skill>`，每个直接子目录使用标准 `SKILL.md`。
 - MCP Server 保存为 `<plugin>:<server>`；是否加载仍受 `agent_config.json.mcp.enabled` 总开关控制。
 - Agent component 使用 YAML frontmatter 声明 `name`、`description`，可选 `tools` 和 `model`；注册为 `<plugin>:<agent>`。
-- Agent 的 `tools` 保留内置角色工具，并可显式选择完整 MCP 工具名（例如
-  `mcp__example_analyzer__analyze_code`）；省略时仍只使用原有内置角色工具。
-  校验与缺失引用的处理见 [Plugin 组件互通](../docs/plugin-interop.md#声明与执行)。
-- Hook component 声明命令检查点，注册为 `<plugin>:<hook>`；Runtime 只负责解析和装配，
-  检查点、决策、命令执行与 Journal 由 Core 负责。
+- 顶层 [`tools`](../docs/plugin-interop.md#直接声明命令工具) 直接声明命令工具，注册为 `plugin__<plugin>__<tool>`，独立于 MCP 开关。
+- Agent 的 `tools` 可显式选择完整的插件工具名和 MCP 工具名。省略时仅使用内置角色工具。
+  校验与缺失引用的处理见 [Plugin 组件互通](../docs/plugin-interop.md#子-agent-的工具选择)。
+- Hook component 声明命令检查点，注册为 `<plugin>:<hook>`，见下节。
 
 standalone Skill 与 MCP 使用同一套 Core registry / manager，不存在 Plugin 专用执行路径。
 装配、静态校验、错误隔离与文件变更的完整边界见 [Plugin 组件互通](../docs/plugin-interop.md)。
@@ -276,11 +298,11 @@ Scheduler 使用任务的 `schedule_session_id` 提交 Turn，Runtime 使用该 
 | `turn_runner.py` | Turn、steer、cancel 和结果 |
 | `scheduled_turn.py` | 定时 Turn 请求与完成结果 |
 | `role_tools.py` | 把角色声明在装配完成的 Catalog 与 MCP 选择上展开为 ToolSet |
-| `session_title.py` | 执行面持有的 Session 命名任务 |
+| `session_metadata.py` | 执行面持有的 Session 标题和路由摘要任务 |
 | `config.py` | 配置目录初始化、Provider 与 Prompt 读取 |
 | `settings.py` | 配置快照、校验、写入和 fingerprint |
-| `plugins.py` | Plugin manifest、Skill、MCP、Agent 与 Hook component 发现 |
+| `plugins.py` | Plugin manifest、命令工具、Skill、MCP、Agent 与 Hook component 发现 |
 | `instructions.py` | Workspace Instructions 来源读取与 fingerprint |
 | `attachments.py` | 入站附件解析 |
-| `desktop/` | 桌面截图、输入与 Windows 窗口定位的平台能力 |
+| `desktop/` | 桌面截图、输入、应用与网址启动、动作后画面比较和 Windows 窗口定位 |
 | `callbacks.py` | Runtime 对宿主的回调接口 |

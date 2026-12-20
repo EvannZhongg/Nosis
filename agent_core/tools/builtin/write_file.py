@@ -1,5 +1,5 @@
 from ..base import JSONValue, Tool, ToolDefinition
-from ..context import ToolExecutionContext
+from ..context import ToolCapabilityFacts, ToolExecutionContext
 from ...files import bind_file
 from ...path_utils import relative_to_root
 
@@ -7,7 +7,7 @@ from ...path_utils import relative_to_root
 class WriteFileTool(Tool):
     name = "write_file"
 
-    def definition(self, context: ToolExecutionContext) -> ToolDefinition:
+    def definition(self, facts: ToolCapabilityFacts) -> ToolDefinition:
         return ToolDefinition(
             name=self.name,
             description=(
@@ -56,7 +56,7 @@ class WriteFileTool(Tool):
                 "write_file accepts only 'path', 'content', and 'overwrite'"
             )
 
-        workspace = context.workspace
+        workspace = context.services.workspace
         relative = relative_to_root(workspace.resolve_path(path), workspace.path)
         data = content.encode("utf-8")
         with bind_file(workspace.path, relative, create_parents=True) as file:

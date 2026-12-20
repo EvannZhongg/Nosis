@@ -16,6 +16,7 @@ from agent_core import (
     ToolCall,
     ToolCatalog,
     ToolExecutionContext,
+    ToolRuntimeServices,
     Workspace,
 )
 from agent_core.config import ContextCompressionConfig
@@ -33,13 +34,13 @@ class ComputerScreenshotToolTest(unittest.TestCase):
         self.session = Session()
 
     def context(self, capture, *, vision=True, vision_provider=None):
-        return ToolExecutionContext(
+        return ToolExecutionContext(ToolRuntimeServices(
             workspace=self.workspace,
             session=self.session,
-            vision_input=vision,
+            input_modalities=frozenset({"text", "image"}) if vision else frozenset({"text"}),
             vision_provider=vision_provider,
             screenshot=capture,
-        )
+        ))
 
     def capture(self, _arguments) -> DesktopResult:
         path = self.root / ".nosis" / "attachments" / "desktop.png"
@@ -70,14 +71,13 @@ class ComputerScreenshotToolTest(unittest.TestCase):
 
     def test_is_available_only_for_direct_model_vision(self) -> None:
         tool = ComputerScreenshotTool()
-        self.assertTrue(tool.available(self.context(self.capture)))
-        self.assertFalse(tool.available(self.context(self.capture, vision=False, vision_provider=object())))
-        self.assertFalse(tool.available(self.context(None, vision=False)))
+        self.assertTrue(tool.available(self.context(self.capture).facts))
+        self.assertFalse(tool.available(self.context(self.capture, vision=False, vision_provider=object()).facts))
+        self.assertFalse(tool.available(self.context(None, vision=False).facts))
 
     def test_rejects_a_capture_outside_the_workspace(self) -> None:
-        outside = self.root.parent / "outside-screenshot.png"
+        outside = Path(self.enterContext(tempfile.TemporaryDirectory())) / "outside.png"
         outside.write_bytes(png_bytes(4, 4))
-        self.addCleanup(outside.unlink, missing_ok=True)
 
         with self.assertRaisesRegex(ValueError, "not readable"):
             ComputerScreenshotTool().execute(
@@ -105,22 +105,20 @@ class ComputerScreenshotContextTest(unittest.TestCase):
                 max_context_tokens=100_000,
                 capabilities=ProviderCapabilities(frozenset({"text", "image"})),
             )
-            context = ToolExecutionContext(
+            context = ToolExecutionContext(ToolRuntimeServices(
                 workspace=workspace,
                 session=session,
-                vision_input=True,
+                input_modalities=frozenset({"text", "image"}),
                 screenshot=lambda _arguments: DesktopResult(screenshot=screenshot),
-            )
+            ))
             agent = Agent(
                 provider=provider,
-                session=session,
                 system_prompt="S",
                 consolidator_prompt=CONSOLIDATOR_PROMPT,
                 config=replace(AGENT_CONFIG, context=ContextCompressionConfig(enabled=False)),
                 tools=ToolCatalog((ComputerScreenshotTool(),)).select(
                     ("computer_screenshot",), context
                 ),
-                context=context,
                 now=lambda: datetime(2024, 1, 1, tzinfo=timezone.utc),
             )
 

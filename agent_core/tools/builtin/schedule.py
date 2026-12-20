@@ -2,7 +2,7 @@ from uuid import uuid4
 
 from ..base import JSONValue, Tool, ToolDefinition
 from ..budget import output_fits
-from ..context import ToolExecutionContext
+from ..context import ToolCapabilityFacts, ToolExecutionContext
 from ...execution.authority import ExecutionAuthority, ExecutionScope
 from ...permissions import PermissionPreset
 from ...scheduler import (
@@ -21,20 +21,13 @@ from ...session_store import JsonlSessionStore
 
 
 def _service(context: ToolExecutionContext) -> SchedulerService:
-    if not isinstance(context.scheduler, SchedulerService):
+    if not isinstance(context.services.scheduler, SchedulerService):
         raise RuntimeError("scheduler is unavailable")
-    return context.scheduler
-
-
-def _definition_authority(context: ToolExecutionContext) -> ExecutionAuthority:
-    router = context.execution_router
-    if router is None:
-        raise RuntimeError("scheduled task execution router is unavailable")
-    return router.authority
+    return context.services.scheduler
 
 
 def _execution_authority(context: ToolExecutionContext) -> ExecutionAuthority:
-    execution = context.execution
+    execution = context.invocation.execution
     if execution is None:
         raise RuntimeError("scheduled task execution was not resolved")
     return execution.authority
@@ -125,14 +118,13 @@ def _schedule_metadata(schedule: Schedule, store: JsonlSessionStore) -> dict[str
 class ScheduledTaskTool(Tool):
     name = "scheduled_task"
 
-    def available(self, context):
-        return (
-            isinstance(context.scheduler, SchedulerService)
-            and context.execution_router is not None
-        )
+    def available(self, facts: ToolCapabilityFacts) -> bool:
+        return facts.scheduler and facts.execution
 
-    def definition(self, context):
-        authority = _definition_authority(context)
+    def definition(self, facts: ToolCapabilityFacts) -> ToolDefinition:
+        if not facts.execution:
+            raise RuntimeError("scheduled task execution router is unavailable")
+        authority = facts.authority
         presets = [
             PermissionPreset.ASK_FOR_APPROVAL.value,
             PermissionPreset.WORKSPACE_ACCESS.value,
@@ -251,7 +243,7 @@ class ScheduledTaskTool(Tool):
                 parse_schedule_id_input(arguments.get("schedule_id"))
             )
             return {
-                **_schedule_metadata(schedule, JsonlSessionStore(context.sessions_directory)),
+                **_schedule_metadata(schedule, JsonlSessionStore(context.services.sessions_directory)),
                 "prompt": schedule.action.prompt,
                 "origin_session_id": schedule.origin_session_id,
                 "schedule_session_id": schedule.schedule_session_id,
@@ -277,25 +269,25 @@ class ScheduledTaskTool(Tool):
         trigger = parse_trigger_input(data.get("trigger"))
         end_at = parse_end_at_input(data.get("end_at"))
         preset = _parse_permission_preset(
-            data.get("permission_preset", context.session.permission_preset.value), context,
+            data.get("permission_preset", context.services.session.permission_preset.value), context,
         )
         schedule_session_id = str(uuid4())
-        store = JsonlSessionStore(context.sessions_directory)
-        store.bind_workspace(schedule_session_id, context.workspace.path)
+        store = JsonlSessionStore(context.services.sessions_directory)
+        store.bind_workspace(schedule_session_id, context.services.workspace.path)
         store.set_permission_preset(
             schedule_session_id,
             preset,
-            context.workspace.path,
+            context.services.workspace.path,
         )
-        provider = store.provider_for(context.session.session_id)
-        if provider is not None:
-            store.set_provider(schedule_session_id, provider, context.workspace.path)
+        model_ref = store.model_ref_for(context.services.session.session_id)
+        if model_ref is not None:
+            store.set_model_ref(schedule_session_id, model_ref, context.services.workspace.path)
         schedule = _service(context).create_schedule(
             title=title,
             trigger=trigger,
             prompt=prompt,
-            workspace=str(context.workspace.path),
-            origin_session_id=context.session.session_id,
+            workspace=str(context.services.workspace.path),
+            origin_session_id=context.services.session.session_id,
             schedule_session_id=schedule_session_id,
             end_at=end_at,
         )
@@ -326,14 +318,14 @@ class ScheduledTaskTool(Tool):
             schedule = service.update_schedule(schedule_id, **parsed)
         else:
             schedule = service.get_schedule(schedule_id)
-            if context.session_permissions is None:
+            if context.services.session_permissions is None:
                 raise RuntimeError("session permission control is unavailable")
             # Acquire the Session writer before applying either part of the update.
-            with context.session_permissions(schedule.schedule_session_id) as permissions:
+            with context.services.session_permissions(schedule.schedule_session_id) as permissions:
                 if parsed:
                     schedule = service.update_schedule(schedule_id, **parsed)
                 permissions.set_preset(preset)
-        store = JsonlSessionStore(context.sessions_directory)
+        store = JsonlSessionStore(context.services.sessions_directory)
         return {
             **_schedule_metadata(schedule, store),
             "schedule_session_id": schedule.schedule_session_id,
@@ -350,7 +342,7 @@ class ScheduledTaskTool(Tool):
         if isinstance(offset, bool) or not isinstance(offset, int) or offset < 0:
             raise ValueError("offset must be a non-negative integer")
         schedules = _service(context).list_schedules(include_inactive=include_inactive)
-        store = JsonlSessionStore(context.sessions_directory)
+        store = JsonlSessionStore(context.services.sessions_directory)
         total = len(schedules)
         page: dict[str, JSONValue] = {
             "items": [], "total": total,

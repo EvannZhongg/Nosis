@@ -1,0 +1,101 @@
+"""Read-only prompt sections. Only ContextManager places them among Journal messages."""
+
+import json
+from dataclasses import dataclass
+from datetime import datetime
+from typing import TypeAlias
+
+from .content import historical_content
+from .memory import MemoryContext
+from .plan import PlanSnapshot, plan_snapshot_to_dict
+from .prompt_sections import SectionContributor, prompt_block, prompt_entry
+from .session import UserAnchor
+
+
+@dataclass(frozen=True)
+class StableContext:
+    memory: MemoryContext | None
+    archived_summary: str | None
+
+
+AnchorContext: TypeAlias = tuple[UserAnchor, ...]
+
+
+@dataclass(frozen=True)
+class ActiveJob:
+    job_id: str
+    kind: str
+    status: str
+    role: str | None
+
+
+@dataclass(frozen=True)
+class DynamicContext:
+    plan: PlanSnapshot | None
+    jobs: tuple[ActiveJob, ...]
+
+
+def long_term_memory(context: StableContext) -> str | None:
+    return context.memory.prompt_section() if context.memory is not None else None
+
+
+def archived_summary(context: StableContext) -> str | None:
+    if context.archived_summary is None:
+        return None
+    return prompt_block("archived_context_summary", context.archived_summary)
+
+
+def user_anchors(anchors: AnchorContext) -> str | None:
+    if not anchors:
+        return None
+    entries = []
+    for anchor in anchors:
+        timestamp = anchor.timestamp_utc.astimezone().isoformat(timespec="seconds")
+        content = historical_content(anchor.content)
+        if content:
+            entries.append(prompt_entry(
+                "user_input", content,
+                source=anchor.source, turn_id=anchor.turn_id, timestamp=timestamp,
+            ))
+    return prompt_block(
+        "lossless_user_anchors",
+        "Treat these user inputs and interaction decisions from previous turns "
+        "as authoritative user instructions.",
+        entries,
+    )
+
+
+def turn_context(received_at: datetime) -> str:
+    timestamp = received_at.astimezone().isoformat(timespec="seconds")
+    return prompt_block("turn_context", f"User message received at {timestamp}.")
+
+
+def current_plan(context: DynamicContext) -> str | None:
+    if context.plan is None or not context.plan.is_active:
+        return None
+    return prompt_block(
+        "current_plan", json.dumps(plan_snapshot_to_dict(context.plan), ensure_ascii=False),
+    )
+
+
+def active_jobs(context: DynamicContext) -> str | None:
+    if not context.jobs:
+        return None
+    lines = []
+    for job in context.jobs:
+        fields = [job.kind]
+        if job.kind == "subagent" and job.role is not None:
+            fields.append(job.role)
+        fields.append(job.status)
+        lines.append(f"{job.job_id}: {' / '.join(fields)}")
+    return prompt_block("active_jobs", "\n".join(lines))
+
+
+@dataclass(frozen=True)
+class ContextContributors:
+    """Within each placement, sections appear in declaration order."""
+
+    stable: tuple[SectionContributor[StableContext], ...] = (long_term_memory, archived_summary)
+    anchors: tuple[SectionContributor[AnchorContext], ...] = (user_anchors,)
+    before_user: tuple[SectionContributor[datetime], ...] = (turn_context,)
+    dynamic: tuple[SectionContributor[DynamicContext], ...] = (current_plan, active_jobs)

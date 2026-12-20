@@ -82,7 +82,7 @@ class Channel:
             phase="idle",
             approval=None,
             question=None,
-            provider="model",
+            model_ref="second/a",
             permission_preset="ask_for_approval",
             context_window=None,
             cache_usage=None,
@@ -132,7 +132,7 @@ class MobileTest(unittest.IsolatedAsyncioTestCase):
         self.root = Path(self.temporary.name)
         self.workspace = Workspace(self.root)
         self.store = JsonlSessionStore(self.root / "sessions")
-        self.host = ActiveSessionRegistry(self.store, self.workspace, self.root)
+        self.host = ActiveSessionRegistry(self.workspace, self.root)
         self.process = Process()
         self.host._bridge = self.process
         self.transport = Transport()
@@ -220,12 +220,14 @@ class MobileTest(unittest.IsolatedAsyncioTestCase):
             {
                 "type": "settings_snapshot",
                 "request_id": request_id,
-                "settings": {"providers": [{"id": "second", "model": "model-b"}]},
+                "settings": {"providers": [{"id": "second", "models": {"a": {"model": "model-a"}, "b": {"model": "model-b"}}}]},
             }
         )
         await self.settle()
         await self.click()
-        self.assertEqual(channel.sent[-1], {"type": "provider_set", "provider": "second"})
+        self.assertEqual(channel.sent[-1]["type"], "settings_get")
+        await self.click(1)
+        self.assertEqual(channel.sent[-1], {"type": "model_set", "model_ref": "second/b"})
         await self.text("/refresh")
         self.assertEqual(channel.sent[-1], {"type": "runtime_refresh"})
 
@@ -244,7 +246,7 @@ class MobileTest(unittest.IsolatedAsyncioTestCase):
         )
 
         c, channel = await self.open()
-        providers = [{"id": f"p{index}", "model": "model"} for index in range(9)]
+        providers = [{"id": f"p{index}", "models": {f"m{i}": {"model": "model"} for i in range(9)}} for index in range(9)]
         await self.text("/model")
         for page in (1, 2):
             channel.emit(
@@ -262,9 +264,11 @@ class MobileTest(unittest.IsolatedAsyncioTestCase):
                 self.assertEqual(card.buttons[-1].label, "下一页")
                 await self.click(8)
             else:
-                self.assertEqual([button.label for button in card.buttons], ["p8 · model"])
+                self.assertEqual([button.label for button in card.buttons], ["p8 · 9 个模型"])
                 await self.click()
-                self.assertEqual(channel.sent[-1], {"type": "provider_set", "provider": "p8"})
+                await self.click(8)
+                await self.click()
+                self.assertEqual(channel.sent[-1], {"type": "model_set", "model_ref": "p8/m8"})
 
     async def test_pending_turn_can_be_cancelled_before_first_runtime_event(self):
         c, channel = await self.open()

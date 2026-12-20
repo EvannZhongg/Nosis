@@ -6,7 +6,7 @@ from unittest.mock import Mock, patch
 
 import httpx
 
-from agent_core import Session, ToolExecutionContext, Workspace
+from agent_core import Session, ToolExecutionContext, ToolRuntimeServices, Workspace
 from agent_core.tools.budget import output_fits
 from agent_core.tools.builtin.web_fetch import (
     DEEPSEEK_FETCH_URL, DEEPSEEK_MAX_URL_CHARACTERS, WebFetchTool,
@@ -40,10 +40,10 @@ class WebFetchTest(unittest.TestCase):
         ))
 
     def context(self, provider="deepseek", key="secret"):
-        return ToolExecutionContext(
+        return ToolExecutionContext(ToolRuntimeServices(
             workspace=Workspace(Path(__file__).parent), session=Session(),
             tool_settings=ToolSettings(web_fetch=WebFetchConfig(provider=provider, api_key=key)),
-        )
+        ))
 
     def fetch(self, provider="deepseek", key="secret"):
         return self.tool.execute({"url": self.url}, self.context(provider, key))
@@ -134,8 +134,8 @@ class WebFetchTest(unittest.TestCase):
                 self.fetch()
 
     def test_schema_uses_context_and_rejects_invalid_provider(self) -> None:
-        direct = self.tool.definition(self.context("direct"))
-        deepseek = self.tool.definition(self.context())
+        direct = self.tool.definition(self.context("direct").facts)
+        deepseek = self.tool.definition(self.context().facts)
         self.assertNotIn("maxLength", direct.parameters["properties"]["url"])
         self.assertEqual(deepseek.parameters["properties"]["url"]["maxLength"], 8192)
         self.assertEqual(set(deepseek.parameters["properties"]), {"url"})
@@ -145,7 +145,7 @@ class WebFetchTest(unittest.TestCase):
 
     def test_url_length_limit_is_enforced_without_schema_validation(self) -> None:
         context = self.context()
-        limit = self.tool.definition(context).parameters["properties"]["url"]["maxLength"]
+        limit = self.tool.definition(context.facts).parameters["properties"]["url"]["maxLength"]
         self.assertEqual(limit, DEEPSEEK_MAX_URL_CHARACTERS)
         url = self.url + "x" * (limit - len(self.url))
         self.tool.execute({"url": url}, context)

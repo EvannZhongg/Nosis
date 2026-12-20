@@ -51,8 +51,7 @@ for tool events. The Core does not interpret Plugin-specific rule conditions.
 `scope` is `workspace` by default or `host`. `timeout_seconds` defaults to 10 and
 must be an integer from 1 to 86400. Unknown fields and unsupported schema versions
 are errors. Manifest errors skip the Plugin; invalid Hook components are skipped
-with warnings while other components remain available. Duplicate names keep the
-first declaration and report both sources.
+with warnings while other components remain available.
 
 Matching hooks run in discovery, component-file and declaration order. All matching
 checks run; denials take precedence over passing decisions and feedback is combined.
@@ -141,11 +140,9 @@ commands. Their approval is independent from the original Tool's approval. This
 internal invocation cannot recursively trigger command hooks. Scope cannot exceed
 the Session permission preset; unattended workers cannot obtain interactive approval.
 
-Workspace execution makes the Plugin directory readable inside the existing Linux
-and macOS sandbox. Executables and dependencies must also be accessible within that
-sandbox. Windows uses the existing write-restricted token and inherited host read
-view, with the same limitations as ordinary workspace commands. Host scope retains
-the ordinary host command environment and authority semantics.
+Workspace and host execution follow the shared
+[Plugin execution scope and sandbox rules](plugin-interop.md#组件执行范围).
+Executables and dependencies must be accessible within the declared scope.
 
 ExecutionPlane owns immutable Hook definitions; Session/Turn state, rejection counts
 and feedback are not retained in the shared runner. `hook_started` and `hook_finished`

@@ -1,4 +1,4 @@
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import TYPE_CHECKING, Callable, Protocol
 
@@ -6,6 +6,7 @@ from ..session_paths import default_sessions_directory
 from ..turn_control import TurnControl
 from ..workspace import Workspace
 from .base import JSONValue
+from .capabilities import ToolCapabilityFacts
 from .config import ToolSettings
 
 if TYPE_CHECKING:
@@ -17,10 +18,11 @@ if TYPE_CHECKING:
     from ..mcp.manager import McpClientManager
     from ..plan import PlanManager
     from ..permissions import PermissionController
+    from ..scheduler import SchedulerService
     from ..session import Session
     from ..skills import SkillRegistry
-    from ..subagent import SubagentRuntime
-    from ..jobs import JobManager
+    from ..subagent import SubagentRole, SubagentRuntime
+    from ..jobs import JobContext, JobManager
     from ..memory import MemoryManager
     from ..image_generation import ImageGenerator
 
@@ -56,72 +58,118 @@ class DesktopResult:
     window_at_destination: DesktopWindow | None = None
     foreground_before: DesktopWindow | None = None
     foreground_after: DesktopWindow | None = None
-    observation_changed: bool | None = None
-    screen_changed: bool | None = None
+    observation_diff: float | None = None
+    screen_diff: float | None = None
+    crosshair: tuple[int, int] | None = None
+    settle_ms: int = 0
     observation_error: str | None = None
 
 
 @dataclass(frozen=True)
-class ToolExecutionContext:
-    """The Runtime dependencies handed to every Tool call.
+class ToolInvocation:
+    """State scoped to one call, including its cancellation and approval route."""
 
-    The Runtime builds one context per Agent: the heavy dependencies are
-    the Runtime's own singletons, while ``session`` names the Agent the
-    call belongs to. Everything here is read-only for the duration of a
-    call, so parallel invocations of one shared Tool stay isolated.
+    cancellation: "CancellationSignal | None" = None
+    origin_turn_id: str | None = None
+    job_id: str | None = None
+    allow_interaction: bool = True
+    execution: "ResolvedExecution | None" = None
+    hook_invocation: "HookInvocation | None" = None
 
-    A dependency left as ``None`` makes the tools that need it unavailable
-    rather than failing at call time; see :meth:`Tool.available`.
-    """
+    @property
+    def interactive(self) -> bool:
+        return self.allow_interaction and (
+            not isinstance(self.cancellation, TurnControl) or self.cancellation.interactive
+        )
+
+
+@dataclass(frozen=True)
+class ToolRuntimeServices:
+    """Stable dependencies and ownership of one Agent's tools."""
 
     workspace: Workspace
     session: "Session"
-    sessions_directory: Path = field(
-        default_factory=default_sessions_directory
-    )
+    sessions_directory: Path = field(default_factory=default_sessions_directory)
+    is_main: bool = True
+    agent_role: str = "main"
+    parent_session_id: str | None = None
+    artifact_directory: Path | None = None
     execution_router: "ExecutionRouter | None" = None
-    execution: "ResolvedExecution | None" = None
     max_generation_tokens: int | None = None
-    # Whether the Agent's own model accepts image input.  It decides
-    # which of the two image tools this Agent gets: the model either sees
-    # images itself via ``read_image``, or delegates to the vision
-    # provider via ``analyze_image``.
-    vision_input: bool = False
+    input_modalities: frozenset[str] = frozenset({"text"})
     vision_provider: "LLMProvider | None" = None
     image_generator: "ImageGenerator | None" = None
     mcp: "McpClientManager | None" = None
     subagents: "SubagentRuntime | None" = None
     jobs: "JobManager | None" = None
-    cancellation: "CancellationSignal | None" = None
-    origin_turn_id: str | None = None
-    job_id: str | None = None
-    allow_interaction: bool = True
     skills: "SkillRegistry | None" = None
     plan: "PlanManager | None" = None
     ask_user: AskUserCallback | None = None
-    scheduler: object | None = None
+    scheduler: "SchedulerService | None" = None
     session_permissions: Callable[[str], "AbstractContextManager[PermissionController]"] | None = None
     memory: "MemoryManager | None" = None
     hooks: "HookRunner | None" = None
-    hook_invocation: "HookInvocation | None" = None
     on_hook_event: "Callable[[HookCompletedEvent, ToolExecutionContext], None] | None" = None
-    agent_role: str = "main"
-    parent_session_id: str | None = None
-    artifact_directory: Path | None = None
     tool_settings: ToolSettings = field(default_factory=ToolSettings)
-    # Runtime-provided screenshot capture. Core owns the tool contract while
-    # the Runtime chooses the platform-specific capture implementation.
     screenshot: Callable[[dict[str, JSONValue]], DesktopResult] | None = None
     computer: Callable[[dict[str, JSONValue]], DesktopResult] | None = None
     computer_windows: bool = False
-
-    @property
-    def interactive(self) -> bool:
-        return self.allow_interaction and (not isinstance(self.cancellation, TurnControl) or self.cancellation.interactive)
+    base_facts: ToolCapabilityFacts = field(init=False, repr=False)
 
     def __post_init__(self) -> None:
-        object.__setattr__(
-            self,
-            "sessions_directory",
-            self.sessions_directory.expanduser().resolve(),
+        if self.is_main != (self.parent_session_id is None):
+            raise ValueError("parent_session_id is required for child agents and forbidden for the main agent")
+        object.__setattr__(self, "sessions_directory", self.sessions_directory.expanduser().resolve())
+        object.__setattr__(self, "base_facts", ToolCapabilityFacts.from_services(self))
+
+
+@dataclass(frozen=True)
+class ToolExecutionContext:
+    """Bind an immutable invocation to its Agent's shared services."""
+
+    services: ToolRuntimeServices
+    invocation: ToolInvocation = ToolInvocation()
+
+    @property
+    def facts(self) -> ToolCapabilityFacts:
+        # Permission presets may change between requests in the same Session.
+        facts = self.services.base_facts
+        router = self.services.execution_router
+        if self.invocation.execution is not None:
+            authority = self.invocation.execution.authority
+        else:
+            authority = router.authority if router is not None else facts.authority
+        interactive = self.invocation.interactive
+        if authority == facts.authority and interactive == facts.interactive:
+            return facts
+        return replace(facts, authority=authority, interactive=interactive)
+
+    def for_job(self, job: "JobContext") -> "ToolExecutionContext":
+        return ToolExecutionContext(self.services, ToolInvocation(
+            job_id=job.job_id, origin_turn_id=job.origin_turn_id,
+            cancellation=job.cancellation, allow_interaction=self.invocation.interactive,
+        ))
+
+    def for_child(
+        self, role: "SubagentRole", session: "Session", memory: "MemoryManager | None",
+        artifact_directory: Path,
+    ) -> "ToolExecutionContext":
+        """Only explicitly shared services cross a Session boundary."""
+        parent = self.services
+        services = ToolRuntimeServices(
+            workspace=parent.workspace, sessions_directory=parent.sessions_directory,
+            session=session, is_main=False, agent_role=role.name,
+            parent_session_id=parent.session.session_id,
+            artifact_directory=artifact_directory, memory=memory,
+            input_modalities=role.provider.capabilities.input_modalities,
+            vision_provider=role.vision_provider, max_generation_tokens=parent.max_generation_tokens,
+            execution_router=parent.execution_router, mcp=parent.mcp, skills=parent.skills,
+            scheduler=parent.scheduler, session_permissions=parent.session_permissions,
+            hooks=parent.hooks, on_hook_event=parent.on_hook_event, tool_settings=parent.tool_settings,
         )
+        return ToolExecutionContext(services, ToolInvocation(
+            cancellation=self.invocation.cancellation,
+            allow_interaction=self.invocation.interactive,
+            origin_turn_id=self.invocation.origin_turn_id,
+            job_id=self.invocation.job_id,
+        ))

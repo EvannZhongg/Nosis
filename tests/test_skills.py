@@ -11,6 +11,7 @@ from agent_core import (
     SkillLocation,
     SkillRegistry,
     ToolExecutionContext,
+    ToolRuntimeServices,
     Workspace,
     builtin_catalog,
 )
@@ -59,7 +60,7 @@ class SkillRegistryTest(unittest.TestCase):
             )
 
             registry = load_skills(root)
-            prompt = registry.prompt_section()
+            prompt = render_system_prompt("Base", Workspace(root), registry)
 
         self.assertEqual(registry.names, ("Demo Skill",))
         self.assertIn("Demo Skill", prompt)
@@ -187,17 +188,17 @@ class SkillRegistryTest(unittest.TestCase):
                 skills=load_skills(skills),
             )
 
-        self.assertIn("## Available Skills", prompt)
-        self.assertIn("demo-skill: Does the demo task.", prompt)
+        self.assertIn("<available_skills>", prompt)
+        self.assertIn('<skill name="demo-skill">Does the demo task.</skill>', prompt)
 
 
 class ReadSkillToolTest(unittest.TestCase):
     def context(self, root: Path, registry: SkillRegistry):
-        return ToolExecutionContext(
+        return ToolExecutionContext(ToolRuntimeServices(
             workspace=Workspace(root),
             session=Session(),
             skills=registry,
-        )
+        ))
 
     def test_reads_skill_and_referenced_text_file(self) -> None:
         with tempfile.TemporaryDirectory() as directory:

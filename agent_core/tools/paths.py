@@ -43,7 +43,7 @@ def _resolve_readable_location(
 ) -> tuple[Path, Path, str]:
     relative = Path(path)
     if relative == SESSION_MARKER or SESSION_MARKER in relative.parents:
-        sessions_directory = context.sessions_directory
+        sessions_directory = context.services.sessions_directory
         resolved = (
             sessions_directory / relative.relative_to(SESSION_MARKER)
         ).resolve()
@@ -54,7 +54,7 @@ def _resolve_readable_location(
                 "session artifact path must stay within sessions"
             ) from error
         return sessions_directory, resolved, relative.as_posix()
-    workspace = context.workspace
+    workspace = context.services.workspace
     resolved = workspace.resolve_path(path)
     return workspace.path, resolved, relative_to_root(resolved, workspace.path).as_posix()
 
@@ -78,7 +78,7 @@ def resolve_image(
     resolved, _display = resolve_readable_path(path, context)
     info = probe_image(resolved)
     try:
-        stored = relative_to_root(resolved, context.workspace.path).as_posix()
+        stored = relative_to_root(resolved, context.services.workspace.path).as_posix()
     except ValueError:
         stored = str(resolved)
     return ImagePart(

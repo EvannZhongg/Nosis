@@ -1,7 +1,9 @@
-import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import React from 'react';
-import { render } from 'ink-testing-library';
+import { cleanup, render } from 'ink-testing-library';
 import type { ApprovalKind, Incoming, SessionItem } from '@nosis/protocol/internal';
+
+afterEach(cleanup);
 
 let nextMockId = 0;
 vi.mock('node:crypto', () => ({
@@ -42,10 +44,10 @@ vi.mock('@nosis/client', () => ({
       if (autoReady && message.type === 'open_session') {
         setTimeout(() => {
             emit({
-              type: 'session_ready', protocol_version: 10,
+              type: 'session_ready', protocol_version: 12,
               session_id: channelId,
               workspace: message.workspace,
-              provider: 'test',
+              model_ref: 'test/main',
               model: 'test/model',
               resumed: false,
               message_count: 0,
@@ -55,7 +57,7 @@ vi.mock('@nosis/client', () => ({
               type: 'runtime_state', cache_usage: null,
               phase: 'inactive',
               turn_id: null,
-              provider: 'test',
+              model_ref: 'test/main',
               permission_preset: 'ask_for_approval',
               context_window: null,
               jobs: [],
@@ -314,10 +316,10 @@ describe('App', () => {
     expect(lastFrame()).toContain('wait for sync');
 
     emit({
-      type: 'session_ready', protocol_version: 10,
+      type: 'session_ready', protocol_version: 12,
       session_id: 'session-1',
       workspace: '/w',
-      provider: 'test',
+      model_ref: 'test/main',
       model: 'test/model',
       resumed: false,
       message_count: 0,
@@ -327,7 +329,7 @@ describe('App', () => {
       type: 'runtime_state', cache_usage: null,
       phase: 'inactive',
       turn_id: null,
-      provider: 'test',
+      model_ref: 'test/main',
       permission_preset: 'ask_for_approval',
       context_window: null,
       jobs: [],
@@ -372,14 +374,14 @@ describe('App', () => {
     stdin.write('\r');
     await waitFor(() => expect(lastFrame()).toContain('continue afterwards'));
     expect(turns()).toHaveLength(0);
-    emit({ type: 'runtime_refreshed', provider: 'test', model: 'test/updated' });
+    emit({ type: 'runtime_refreshed', model_ref: 'test/main', model: 'test/updated' });
     await waitFor(() => expect(lastFrame()).toContain('Runtime refreshed.'));
     expect(lastFrame()).toContain('test/updated');
     stdin.write('\r');
     await waitFor(() => expect(turns()).toContainEqual(expect.objectContaining({ text: 'continue afterwards' })));
   });
 
-  it('opens /model and switches through provider_set', async () => {
+  it('opens /model and switches through model_set', async () => {
     const { stdin, lastFrame } = renderApp();
     await waitForReady(lastFrame);
     await typeDraft(stdin, lastFrame, '/model');
@@ -390,21 +392,28 @@ describe('App', () => {
       settings: {
         revision: 'r1',
         config_directory: '/config',
-        default_provider: 'test',
+        default_model: 'test/main',
         providers: [
-          { id: 'test', model: 'test/model', url: null, max_context_tokens: null, credential: { source: 'none', env_name: null, configured: false } },
-          { id: 'second', model: 'test/second', url: null, max_context_tokens: null, credential: { source: 'none', env_name: null, configured: false } },
+          { id: 'test', models: { main: { model: 'test/model' }, fast: { model: 'test/fast' } }, url: null, credential: { source: 'none', env_name: null, configured: false } },
+          { id: 'second', models: { main: { model: 'test/second' } }, url: null, credential: { source: 'none', env_name: null, configured: false } },
         ],
-        routing: { main_agent: 'test', vision_provider: null, subagent: null, subagent_vision_provider: null, roles: {} },
+        routing: { main_agent: 'test/main', vision_model: null, subagent: null, subagent_vision_model: null, roles: {} },
         agent: { max_same_tool_calls: 5, output_reserve_tokens: 100, max_generation_tokens: null, workspace_instruction_files: ['AGENTS.md'], tools: {}, context: { compression: { enabled: true, trigger_ratio: null, keep_recent_units: 4, user_anchor_token_budget: 2000 } }, memory: { enabled: true, global_max_tokens: 2000, workspace_max_tokens: 3000 }, subagent_roles: {}, mcp_enabled: false },
         skills: [], plugins: [], mcp_servers: [], plugin_agents: [], warnings: [],
       },
     });
-    await waitFor(() => expect(lastFrame()).toContain('❯ test · test/model'));
-    stdin.write('\u001b[B');
-    await waitFor(() => expect(lastFrame()).toContain('❯ second · test/second'));
+    await waitFor(() => expect(lastFrame()).toContain('❯ test · 2'));
     stdin.write('\r');
-    await waitFor(() => expect(sent).toContainEqual({ type: 'provider_set', provider: 'second' }));
+    await waitFor(() => expect(lastFrame()).toContain('❯ main · test/model'));
+    stdin.write('\u001b[D');
+    await waitFor(() => expect(lastFrame()).toContain('❯ test · 2'));
+    expect(sent.some((message) => message.type === 'model_set')).toBe(false);
+    stdin.write('\r');
+    await waitFor(() => expect(lastFrame()).toContain('❯ main · test/model'));
+    stdin.write('\u001b[B');
+    await waitFor(() => expect(lastFrame()).toContain('❯ fast · test/fast'));
+    stdin.write('\r');
+    await waitFor(() => expect(sent).toContainEqual({ type: 'model_set', model_ref: 'test/fast' }));
     expect(turns()).toHaveLength(0);
   });
 
@@ -416,9 +425,9 @@ describe('App', () => {
     emit({
       type: 'settings_snapshot',
       settings: {
-        revision: 'r1', config_directory: '/config', default_provider: 'test',
-        providers: [{ id: 'test', model: 'test/model', url: null, max_context_tokens: null, credential: { source: 'none', env_name: null, configured: false } }],
-        routing: { main_agent: 'test', vision_provider: null, subagent: null, subagent_vision_provider: null, roles: {} },
+        revision: 'r1', config_directory: '/config', default_model: 'test/main',
+        providers: [{ id: 'test', models: { main: { model: 'test/model' }, fast: { model: 'test/fast' } }, url: null, credential: { source: 'none', env_name: null, configured: false } }],
+        routing: { main_agent: 'test/main', vision_model: null, subagent: null, subagent_vision_model: null, roles: {} },
         agent: { max_same_tool_calls: 5, output_reserve_tokens: 100, max_generation_tokens: null, workspace_instruction_files: ['AGENTS.md'], tools: {}, context: { compression: { enabled: true, trigger_ratio: null, keep_recent_units: 4, user_anchor_token_budget: 2000 } }, memory: { enabled: true, global_max_tokens: 2000, workspace_max_tokens: 3000 }, subagent_roles: {}, mcp_enabled: false },
         skills: [], plugins: [], mcp_servers: [], plugin_agents: [], warnings: [],
       },
@@ -557,8 +566,8 @@ describe('App', () => {
     await wait(30);
     expect(turns()).toHaveLength(0);
     emit({
-      type: 'session_ready', protocol_version: 10, session_id: activeMockChannel, workspace: '/next',
-      provider: 'test', model: 'test/model', resumed: false, message_count: 0,
+      type: 'session_ready', protocol_version: 12, session_id: activeMockChannel, workspace: '/next',
+      model_ref: 'test/main', model: 'test/model', resumed: false, message_count: 0,
       permission_preset: 'ask_for_approval',
     });
     await waitFor(() => expect(lastFrame()).not.toContain('old workspace history'));
@@ -567,7 +576,7 @@ describe('App', () => {
     expect(turns()).toHaveLength(0);
     const snapshot = {
       type: 'runtime_state' as const, phase: 'inactive' as const, turn_id: null,
-      provider: 'test', workspace: '/next', permission_preset: 'ask_for_approval' as const,
+      model_ref: 'test/main', workspace: '/next', permission_preset: 'ask_for_approval' as const,
       context_window: null, cache_usage: null, jobs: [], approval: null, question: null, plan: null,
     };
     emit(snapshot);
@@ -693,7 +702,7 @@ describe('App', () => {
     await waitFor(() => expect(lastFrame()).toContain('original conversation'));
     const snapshot = {
       type: 'runtime_state' as const, phase: 'idle' as const, turn_id: null,
-      provider: 'test', workspace: '/w', permission_preset: 'ask_for_approval' as const,
+      model_ref: 'test/main', workspace: '/w', permission_preset: 'ask_for_approval' as const,
       context_window: null, cache_usage: null, jobs: [], approval: null, question: null, plan: null,
     };
     autoReady = false;
@@ -1087,7 +1096,7 @@ describe('App', () => {
       type: 'runtime_state', cache_usage: null,
       phase: 'idle',
       turn_id: null,
-      provider: 'test',
+      model_ref: 'test/main',
       permission_preset: 'ask_for_approval',
       context_window: null,
       jobs: [],
@@ -1173,10 +1182,10 @@ describe('App', () => {
     ).toBe(2);
 
     emit({
-      type: 'session_ready', protocol_version: 10,
+      type: 'session_ready', protocol_version: 12,
       session_id: 'session-1',
       workspace: '/w',
-      provider: 'test',
+      model_ref: 'test/main',
       model: 'test/model',
       resumed: false,
       message_count: 0,
@@ -1186,7 +1195,7 @@ describe('App', () => {
       type: 'runtime_state', cache_usage: null,
       phase: 'inactive',
       turn_id: null,
-      provider: 'test',
+      model_ref: 'test/main',
       permission_preset: 'ask_for_approval',
       context_window: null,
       jobs: [],

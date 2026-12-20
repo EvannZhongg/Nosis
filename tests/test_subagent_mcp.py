@@ -49,7 +49,7 @@ class SubagentMcpTest(BridgeTestCase):
             "off": {"mcp": {"docs": False}},
         })
         plane = bridge.host.planes.ensure(bridge.host.sessions)
-        runtime = plane.agent._tools._context.subagents
+        runtime = plane.agent._tools.context.services.subagents
         self.assertEqual(runtime.roles.get("white").tools, ("mcp__docs__echo",))
         self.assertEqual(runtime.roles.get("black").tools, ("mcp__docs__identity",))
         self.assertEqual(runtime.roles.get("all").tools, ("mcp__docs__echo", "mcp__docs__identity"))

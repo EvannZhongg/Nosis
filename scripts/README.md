@@ -4,23 +4,42 @@
 
 | 脚本 | 用途 |
 | --- | --- |
-| `install.py` | 按锁文件创建项目环境并注册全局命令 |
+| `install.py` | 构建前端与沙箱、按锁文件创建项目环境并注册全局命令 |
 | `migrate_sessions.py` | 迁移 Turn 来源与交互模式、历史缓存用量、ask_user 问答结构及 Session 元数据 |
 | `backfill_metadata.py` | 统一补全 Workspace 与 Session 元数据 |
+| `rebuild_directory.py` | 从元数据与 Journal 重建 SQLite 目录和历史搜索索引 |
 | `benchmark_bridge_startup.py` | 手动基准：对比每会话独立进程与常驻 Bridge 的模型调用开销 |
 
 ## install.py
 
-从源码安装的构建步骤见根目录 README。构建完成后运行：
+准备 Python >= 3.11、Node.js >= 22（含 npm）、uv 和 Rust stable，并确保命令可在 PATH 中找到。从源码安装只需运行：
 
 ```bash
 python scripts/install.py --server
 python scripts/install.py --server --dev
 ```
 
-默认仅同步运行依赖，`--server` 添加 HTTP / WebSocket 支持，`--dev` 添加测试与打包依赖。脚本在仓库根目录执行 `uv sync --locked`，将环境固定在项目 `.venv`，再把其中由包元数据生成的启动器复制到 `uv tool dir --bin` 指定的命令目录，并执行 `uv tool update-shell` 设置 PATH。三个平台均复用生成启动器中指向项目 Python 的路径，不创建独立工具环境，也不在启动时重新同步依赖。
+默认安装运行依赖，`--server` 添加 HTTP / WebSocket 支持，`--dev` 添加测试与打包依赖。脚本先检查 uv、Node.js、npm 和 Cargo 是否可用，并校验 Node.js >= 22；Windows 使用 `npm.cmd`。检查通过后，在仓库根目录依次执行：
 
-首次设置后按提示重开终端，即可在任意目录运行 `nosis`、`nosis-server` 和 `nosis-bridge`。重新运行安装脚本会同步依赖并更新入口；移动源码目录后需重新安装。使用过 `uv tool install` 的环境应先执行 `uv tool uninstall nosis-agent`。
+1. `npm ci`，按 `package-lock.json` 安装前端依赖。
+2. `npm run build`，构建 TUI、GUI、飞书及共享协议与客户端。
+3. `cargo build --release --locked --manifest-path nosis-sandbox/Cargo.toml`，构建原生沙箱程序。
+4. `uv sync --locked`，按所选参数同步 Python 依赖，将环境固定在项目 `.venv`。
+
+任一步失败都会停止，不继续后续构建或注册命令。全部成功后，脚本将 `.venv` 中由包元数据生成的启动器复制到 `uv tool dir --bin` 指定的命令目录，并执行 `uv tool update-shell` 设置 PATH。三个平台均复用生成启动器中指向项目 Python 的路径，不创建独立工具环境，也不在启动时重新同步依赖。
+
+首次设置后按提示重开终端，即可在任意目录运行 `nosis`、`nosis-server` 和 `nosis-bridge`。依赖、前端或原生 helper 修改后，重新运行安装脚本即可完成安装、构建与入口更新；移动源码目录后也需重新安装。使用过 `uv tool install` 的环境应先执行 `uv tool uninstall nosis-agent`。
+
+## rebuild_directory.py
+
+缺库、缺表或打开时发现数据库损坏会触发自动重建。若需手动刷新已有记录，先退出 Nosis（包括常驻宿主和 Bridge），在仓库根目录执行以下命令之一。
+
+```bash
+python scripts/rebuild_directory.py
+python scripts/rebuild_directory.py --sessions-dir /path/to/sessions
+```
+
+脚本读取指定 Session 根目录（默认 `~/.nosis/sessions`）下的 `workspace.json`、`session.json` 和 Journal，在一个事务中重建同级 `directory.sqlite` 的 `workspaces`、`sessions` 与 `documents`，包括嵌套子会话。脚本不改写 JSON 或 Journal，不补缺失字段。离线修改元数据或 Journal 后，可再次执行此脚本同步目录与搜索索引。
 
 ## backfill_metadata.py
 
@@ -37,13 +56,17 @@ python scripts/backfill_metadata.py --sessions-dir /path/to/sessions
 
 生成文件包含 `workspace_id`（现有目录名，即绝对路径的 URL 编码）、`path`（解码后的绝对路径）、`name`（路径目录名；根目录使用路径 anchor，如 `F:\` 或 `/`）、`created`、`updated`。时间统一使用 UTC ISO 8601 格式：`created` 取各 Session 首条事件的最早时间；无事件的 Session 使用 Journal 或 `session.json` 的文件创建时间（系统不提供时使用修改时间）。`updated` 取这些文件的最近修改时间，且不早于 `created`。历史打开 Session 的时间未被记录，因此补全值只能由现有文件推算；补全后正常使用 Session 会继续刷新 `updated`。
 
-已有 `session.json` 仅补充缺失的 `session_id`、`workspace_id`、`created`、`updated`，保留所有已有字段和值。Session ID 取目录名，Workspace ID 取所属 Workspace 目录名，子 Agent 继承同一 Workspace ID。时间按该 Session 的首条事件与文件时间推算，规则与 Workspace 相同；已有时间字段不覆盖。没有 Journal 或事件的元数据文件也会处理。缺少 `session.json` 的 Journal 可先用 `migrate_sessions.py` 生成基础元数据。
+已有 `session.json` 只补缺失字段，保留所有已有字段和值。Session ID 取目录名，Workspace ID 取所属 Workspace 目录名，子 Agent 继承同一 Workspace ID。时间按该 Session 的首条事件与文件时间推算，规则与 Workspace 相同。缺少 `session.json` 的 Journal 可先用 `migrate_sessions.py` 生成基础元数据。
 
-写入复用 Core 的元数据格式与原子文件替换。重复运行不会改写字段已齐备的文件，Runtime 不包含旧数据补全逻辑。
+升级到 SQLite 目录版本 2 前，已有会话需运行本脚本。脚本按 Journal 顺序统计 `context_archived` 事件，将次数写入 `compression_count`，将最后一次事件的 `item_cursor` 写入 `archived_item_cursor`。没有压缩时两者均为 0。尚未结束的 Turn 中已生效的压缩也计入，失败或重试的模型调用不计入。
+
+脚本还从 Journal 恢复缺少的标题、活动标记和最后一次 Turn 结束时的 `item_cursor`。结束事件没有游标时，按该事件之前的 `message_appended` 数量计算，排除后续未结束的 Turn。缺少的 `routing_summary` 和 `routing_summary_item_cursor` 分别初始化为 `null` 和 `0`。没有 Journal 的记录使用新会话的默认字段，不会出现在会话列表中。
+
+写入复用 Core 的元数据格式与原子文件替换。补全了任一 Workspace 或 Session 后，脚本自动从元数据重建同级 `directory.sqlite`。重复运行不会改写字段已齐备的文件，Runtime 不包含旧数据补全逻辑。
 
 ## migrate_sessions.py
 
-Session Journal 是 append-only 的 JSONL 记录。当前 Runtime 直接读取 `turn_started` 的 `source`、`interactive` 和模型用量的缓存字段。缺少这些字段的旧日志必须先迁移。升级后、首次启动 Nosis 之前执行（需要 Python >= 3.11）：
+Session Journal 是 append-only 的 JSONL 记录。当前 Runtime 校验 Turn 和 Job 的状态转移，并直接读取 `turn_started` 的 `source`、`interactive` 和模型用量的缓存字段。缺少这些字段或在 Job 完成后才记录逐题答案的旧日志必须先迁移。升级后、首次启动 Nosis 之前执行（需要 Python >= 3.11）：
 
 ```bash
 # 先完全退出 Nosis（TUI、GUI 与 Bridge），再执行
@@ -60,7 +83,8 @@ python scripts/migrate_sessions.py --sessions-dir /path/to/sessions
 - 为 `model_completed.usage` 补充缺失的缓存读写字段，值为 `null`；已有数值（含 `0`）和 `usage: null` 保持不变。历史缓存命中量无法从总 token 数还原，不纳入会话命中率的分子和分母。
 - 将 `ask_user` 的历史单题参数改为 `questions` 数组，单题固定使用 `id: "q1"`、`multiple: false`，补齐 `allow_free_text`，移除旧的 `background` 参数。同步更新助手消息中的 Tool Call 和 `tool_started` 事件；无效参数原文和失败结果保留。
 - 将同步工具结果与后台 Job 的旧单题答案改为 `questions` / `answers`，选项答案保存为 `options: [{id, label}]`，文字答案保留原文。同步工具结果仍使用工具系统的 `ok/output` 包装。
-- 移除已完成提问 Job 的整组 `result_content`，保留统计摘要。仅当答案尚未交付且没有逐题记录时，按题追加 `job_result_available` 事件，保留原事件序号。
+- 移除已完成提问 Job 的整组 `result_content`，保留统计摘要。将整组答案拆为逐题的 `job_result_available` 事件，已有逐题记录不重复生成。旧版脚本追加在完成事件后的答案移至 Job 完成前。已交付的整组答案改用逐题 ID 确认，历史消息正文保留。
+- 写回前用 Core 回放校验状态转移。改写时按事件顺序重新编号 `seq`，保留已有 `event_id`。非法转移导致迁移中止，原日志不改写。
 - 优先从原 Tool Call 恢复完整的问题和选项；只有单题 Job 结果而没有原调用时，保留结果中已有的问题文字，不虚构丢失的选项。已投递的历史文字不改写。
 - 需要改写的日志先保存一份 `<name>.jsonl.bak`（内容是这次迁移前的日志），后续再次需要迁移时会覆盖该备份。
 - 通过同目录临时文件加原子替换写回，并保留原文件权限。

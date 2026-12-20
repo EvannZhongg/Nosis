@@ -9,7 +9,7 @@ from uuid import uuid4
 from ...content import ImagePart
 from ...media import MAX_IMAGE_BYTES, image_extension, probe_image_stream
 from ..base import JSONValue, Tool, ToolDefinition, ToolOutput
-from ..context import ToolExecutionContext
+from ..context import ToolCapabilityFacts, ToolExecutionContext
 from ...files import bind_file
 from ..paths import bind_readable_file
 
@@ -21,10 +21,10 @@ MAX_REFERENCE_IMAGES = 4
 class GenerateImageTool(Tool):
     name = "generate_image"
 
-    def available(self, context: ToolExecutionContext) -> bool:
-        return context.image_generator is not None
+    def available(self, facts: ToolCapabilityFacts) -> bool:
+        return facts.image_generation
 
-    def definition(self, context: ToolExecutionContext) -> ToolDefinition:
+    def definition(self, facts: ToolCapabilityFacts) -> ToolDefinition:
         return ToolDefinition(
             name=self.name,
             description=(
@@ -113,7 +113,7 @@ class GenerateImageTool(Tool):
             raise ValueError(
                 f"generate_image requires 'count' between 1 and {MAX_IMAGES_PER_CALL}"
             )
-        generator = context.image_generator
+        generator = context.services.image_generator
         if generator is None:
             raise ValueError("this runtime has no image generation provider")
 
@@ -130,7 +130,7 @@ class GenerateImageTool(Tool):
                 f"{len(generated)} image(s), expected {count}"
             )
 
-        workspace = context.workspace
+        workspace = context.services.workspace
         attachments = []
         output_images: list[JSONValue] = []
         with ExitStack() as bindings:

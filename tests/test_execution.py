@@ -112,7 +112,7 @@ class HostCommandExecutorTest(unittest.TestCase):
                 if thread.ident is not None:
                     thread.join(4)
             result = executor.execute("Write-Output recovered")
-            self.assertEqual(result.stdout.strip(), "recovered")
+            self.assertEqual(result.stdout.strip(), "recovered", result)
 
     def test_cancellation_reaps_unresponsive_helper_and_descendants(self) -> None:
         real_popen = subprocess.Popen

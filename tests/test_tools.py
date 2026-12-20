@@ -36,6 +36,8 @@ from agent_core import (
     ToolCatalog,
     ToolDefinition,
     ToolExecutionContext,
+    ToolInvocation,
+    ToolRuntimeServices,
     ToolResult,
     WORKSPACE_ONLY_AUTHORITY,
     WebSearchTool,
@@ -75,25 +77,23 @@ class _Bound:
 
     @property
     def definition(self):
-        return self._tool.definition(self._context)
+        return self._tool.definition(self._context.facts)
 
     def execute(self, arguments):
         context = self._context
-        if context.execution_router is not None:
+        if context.services.execution_router is not None:
             call = ToolCall("test-call", self._tool.name, arguments)
-            context = replace(
-                context,
-                execution=context.execution_router.resolve(call),
-            )
+            route = context.services.execution_router.resolve(call)
+            context = ToolExecutionContext(context.services, replace(context.invocation, execution=route))
         return self._tool.execute(arguments, context)
 
 
-def context_for(workspace, **fields):
-    return ToolExecutionContext(
+def context_for(workspace, *, cancellation=None, **fields):
+    return ToolExecutionContext(ToolRuntimeServices(
         workspace=workspace,
         session=fields.pop("session", None) or Session(),
         **fields,
-    )
+    ), ToolInvocation(cancellation=cancellation))
 
 
 def scheduled_context_for(workspace, **fields):
@@ -112,19 +112,19 @@ def scheduled_context_for(workspace, **fields):
 
 
 def execute_scheduled(arguments, context):
-    router = context.execution_router
+    router = context.services.execution_router
     assert router is not None
     call = ToolCall("test-call", "scheduled_task", arguments)
     return ScheduledTaskTool().execute(
         arguments,
-        replace(context, execution=router.resolve(call)),
+        ToolExecutionContext(context.services, ToolInvocation(execution=router.resolve(call))),
     )
 
 
 class FailingTool(Tool):
     name = "failing"
 
-    def definition(self, context) -> ToolDefinition:
+    def definition(self, facts) -> ToolDefinition:
         return ToolDefinition(
             name=self.name,
             description="Always fails.",
@@ -138,10 +138,10 @@ class FailingTool(Tool):
 class NeedsExecutorTool(Tool):
     name = "needs_executor"
 
-    def available(self, context) -> bool:
-        return context.execution_router is not None
+    def available(self, facts) -> bool:
+        return facts.execution
 
-    def definition(self, context) -> ToolDefinition:
+    def definition(self, facts) -> ToolDefinition:
         return ToolDefinition(
             name=self.name,
             description="Needs a command executor.",
@@ -234,8 +234,8 @@ class ScheduledTaskToolTest(unittest.TestCase):
                 len(catalog.select(("scheduled_task",), context).definitions), 1
             )
             for unavailable in (
-                replace(context, scheduler=None),
-                replace(context, execution_router=None),
+                ToolExecutionContext(replace(context.services, scheduler=None)),
+                ToolExecutionContext(replace(context.services, execution_router=None)),
             ):
                 self.assertEqual(
                     catalog.select(("scheduled_task",), unavailable).definitions, ()
@@ -333,7 +333,7 @@ class ScheduledTaskToolTest(unittest.TestCase):
     def test_create_schema_declares_trigger_properties_without_one_of(self) -> None:
         with tempfile.TemporaryDirectory() as directory:
             definition = ScheduledTaskTool().definition(
-                scheduled_context_for(Workspace(Path(directory)))
+                scheduled_context_for(Workspace(Path(directory))).facts
             )
 
         properties = definition.parameters["properties"]
@@ -385,7 +385,7 @@ class ScheduledTaskToolTest(unittest.TestCase):
             tool = ScheduledTaskTool()
 
             self.assertEqual(
-                tool.definition(context).parameters["properties"]["schedule"]
+                tool.definition(context.facts).parameters["properties"]["schedule"]
                 ["properties"]["permission_preset"]["enum"],
                 ["ask_for_approval", "workspace_access", "full_access"],
             )
@@ -462,7 +462,7 @@ class ScheduledTaskToolTest(unittest.TestCase):
             )
 
             self.assertEqual(
-                ScheduledTaskTool().definition(context).parameters
+                ScheduledTaskTool().definition(context.facts).parameters
                 ["properties"]["schedule"]["properties"]["permission_preset"]["enum"],
                 ["ask_for_approval", "workspace_access"],
             )
@@ -719,7 +719,7 @@ class ScheduledTaskToolTest(unittest.TestCase):
             self.assertEqual(detail["prompt"], prompt)
             self.assertEqual(detail["title"], created["title"])
             self.assertEqual(detail["schedule_session_id"], created["schedule_session_id"])
-            self.assertEqual(detail["origin_session_id"], context.session.session_id)
+            self.assertEqual(detail["origin_session_id"], context.services.session.session_id)
             self.assertEqual(detail["trigger"], item["trigger"])
             self.assertEqual(detail["workspace"], str(root.resolve()))
             updated = execute_scheduled({
@@ -727,7 +727,7 @@ class ScheduledTaskToolTest(unittest.TestCase):
                 "changes": {"title": "新的标题"},
             }, context)
             self.assertEqual(updated["title"], "新的标题")
-            self.assertEqual(context.scheduler.get_schedule(created["schedule_id"]).action.prompt, prompt)
+            self.assertEqual(context.services.scheduler.get_schedule(created["schedule_id"]).action.prompt, prompt)
 
     def test_list_paginates_and_reports_remaining_matching_tasks(self) -> None:
         with tempfile.TemporaryDirectory() as directory:
@@ -869,7 +869,7 @@ class ScheduledTaskToolTest(unittest.TestCase):
             store = JsonlSessionStore(sessions_directory)
             session = Session("origin")
             store.bind_workspace(session.session_id, workspace.path)
-            store.set_provider(session.session_id, "configured", workspace.path)
+            store.set_model_ref(session.session_id, "configured", workspace.path)
             scheduler = SchedulerService(root / "schedule.jsonl")
             context = scheduled_context_for(
                 workspace,
@@ -895,7 +895,7 @@ class ScheduledTaskToolTest(unittest.TestCase):
                     self.assertEqual(result.output["permission_preset"], preset.value)
                     self.assertEqual(store.load(scheduled_session).permission_preset, preset)
                     self.assertEqual(store.workspace_for(scheduled_session), str(workspace.path))
-                    self.assertEqual(store.provider_for(scheduled_session), "configured")
+                    self.assertEqual(store.model_ref_for(scheduled_session), "configured")
 
 
 class ToolSetTest(unittest.TestCase):
@@ -963,7 +963,7 @@ class ToolSetTest(unittest.TestCase):
         class RecordingTool(Tool):
             name = "recording"
 
-            def definition(self, context) -> ToolDefinition:
+            def definition(self, facts) -> ToolDefinition:
                 return ToolDefinition(
                     name=self.name,
                     description="Record execution.",
@@ -2564,6 +2564,58 @@ class ApplyPatchToolTest(unittest.TestCase):
 
 
 class ListDirectoryToolTest(unittest.TestCase):
+    def test_skips_unclassifiable_entry_and_lists_remaining_entries(self) -> None:
+        before = Mock(**{
+            "is_symlink.return_value": False,
+            "is_dir.return_value": False,
+            "is_file.return_value": True,
+        })
+        before.name = "before.txt"
+        broken = Mock(**{"is_symlink.side_effect": PermissionError("access denied")})
+        broken.name = "broken.txt"
+        after = Mock(**{
+            "is_symlink.return_value": False,
+            "is_dir.return_value": False,
+            "is_file.return_value": True,
+        })
+        after.name = "after.txt"
+        tool = _Bound(ListDirectoryTool(), _TMP_WORKSPACE)
+
+        with patch("agent_core.tools.builtin.list_directory.scandir_directory") as scan:
+            scan.return_value.__enter__.return_value = iter((before, broken, after))
+            result = tool.execute({"path": "."})
+
+        self.assertEqual(result["entries"], [
+            {"name": "after.txt", "type": "file"},
+            {"name": "before.txt", "type": "file"},
+        ])
+
+    @unittest.skipUnless(os.name == "nt", "directory junctions are a Windows feature")
+    def test_lists_directory_when_its_reparse_tag_cannot_be_read(self) -> None:
+        directory = Mock(**{
+            "is_symlink.return_value": False,
+            "is_dir.return_value": True,
+            "stat.side_effect": PermissionError("access denied"),
+        })
+        directory.name = "directory"
+        sibling = Mock(**{
+            "is_symlink.return_value": False,
+            "is_dir.return_value": False,
+            "is_file.return_value": True,
+        })
+        sibling.name = "sibling.txt"
+        tool = _Bound(ListDirectoryTool(), _TMP_WORKSPACE)
+
+        with patch("agent_core.tools.builtin.list_directory.scandir_directory") as scan:
+            scan.return_value.__enter__.return_value = iter((directory, sibling))
+            result = tool.execute({"path": ".", "recursive": True})
+
+        scan.assert_called_once()
+        self.assertEqual(result["entries"], [
+            {"name": "directory", "type": "directory"},
+            {"name": "sibling.txt", "type": "file"},
+        ])
+
     def test_rejects_cancelled_call_before_accessing_workspace(self) -> None:
         control = TurnControl()
         control.cancel()
@@ -2687,6 +2739,7 @@ class ListDirectoryToolTest(unittest.TestCase):
                     subprocess.run(
                         ["cmd", "/c", "mklink", "/J", str(link), str(target)],
                         check=True, capture_output=True,
+                        timeout=30,
                     )
                     created.append(link)
                 result = _Bound(ListDirectoryTool(), workspace).execute(
@@ -3137,6 +3190,43 @@ class SearchFilesToolTest(unittest.TestCase):
                 with self.assertRaisesRegex(TimeoutError, "after 1 seconds"):
                     tool.execute({"path": ".", "pattern": "x", "timeout_seconds": 1})
 
+    def test_regex_matches_share_the_search_deadline_in_both_modes(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            workspace = Workspace(Path(directory))
+            (workspace.path / "a.txt").write_text("one\ntwo", encoding="utf-8")
+            (workspace.path / "b.txt").touch()
+            tool = _Bound(SearchFilesTool(), workspace)
+
+            for mode in ("content", "files"):
+                with self.subTest(mode=mode):
+                    clock = SimpleNamespace(now=0.0)
+                    timeouts = []
+
+                    def search(_value, *, timeout):
+                        timeouts.append(timeout)
+                        if len(timeouts) == 1:
+                            clock.now = 1.5
+                            return None
+                        raise TimeoutError("regex timed out")
+
+                    with (
+                        patch(
+                            "agent_core.tools.builtin.search_files.regex.compile",
+                            return_value=SimpleNamespace(search=search),
+                        ),
+                        patch(
+                            "agent_core.tools.builtin.search_files.time.monotonic",
+                            side_effect=lambda: clock.now,
+                        ),
+                    ):
+                        with self.assertRaisesRegex(TimeoutError, "timed out after 2 seconds"):
+                            tool.execute({
+                                "path": ".", "pattern": "x", "mode": mode,
+                                "timeout_seconds": 2,
+                            })
+
+                    self.assertEqual(timeouts, [2.0, 0.5])
+
     def test_times_out_while_scanning_lines_without_matches(self) -> None:
         with tempfile.TemporaryDirectory() as directory:
             workspace = Workspace(Path(directory))
@@ -3442,6 +3532,7 @@ class SearchFilesToolTest(unittest.TestCase):
                 ],
                 check=True,
                 capture_output=True,
+                timeout=30,
             )
 
             result = _Bound(SearchFilesTool(), workspace).execute(
@@ -3464,6 +3555,7 @@ class SearchFilesToolTest(unittest.TestCase):
                     ["cmd", "/c", "mklink", "/J", str(link), str(target)],
                     check=True,
                     capture_output=True,
+                    timeout=30,
                 )
             try:
                 tool = _Bound(SearchFilesTool(), workspace)
@@ -3655,13 +3747,10 @@ class ShellToolTest(unittest.TestCase):
 
         workspace_executor = RecordingExecutor("workspace")
         host_executor = RecordingExecutor("host")
-        context = context_for(_TMP_WORKSPACE)
-        context = replace(
-            context,
+        context = context_for(
+            _TMP_WORKSPACE,
             execution_router=ExecutionRouter(
-                workspace_executor,
-                host_executor,
-                authority=FULL_ACCESS_AUTHORITY,
+                workspace_executor, host_executor, authority=FULL_ACCESS_AUTHORITY,
             ),
         )
         tools = ToolCatalog((ShellTool(),)).select(("shell",), context)
@@ -3761,12 +3850,12 @@ class ShellToolTest(unittest.TestCase):
             jobs=jobs,
         )
 
-        timeout_schema = ShellTool().definition(context).parameters[
+        timeout_schema = ShellTool().definition(context.facts).parameters[
             "properties"
         ]["timeout_seconds"]
 
         self.assertEqual(timeout_schema["maximum"], 86400)
-        definition = ShellTool().definition(context)
+        definition = ShellTool().definition(context.facts)
         self.assertIn("background", definition.parameters["properties"])
         self.assertIn("background=true", definition.description)
         self.assertIn("86400", definition.description)

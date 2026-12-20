@@ -10,7 +10,7 @@ from ...cancellation import CancellationSignal
 from ...path_utils import path_for_comparison
 from ...turn_control import AgentCancelled
 from ..base import JSONValue, Tool, ToolDefinition
-from ..context import ToolExecutionContext
+from ..context import ToolCapabilityFacts, ToolExecutionContext
 from ...files import scandir_directory
 from ..globs import matches_path_glob
 
@@ -38,7 +38,7 @@ class _ListState:
 class ListDirectoryTool(Tool):
     name = "list_directory"
 
-    def definition(self, context: ToolExecutionContext) -> ToolDefinition:
+    def definition(self, facts: ToolCapabilityFacts) -> ToolDefinition:
         return ToolDefinition(
             name=self.name,
             description=(
@@ -106,10 +106,10 @@ class ListDirectoryTool(Tool):
         state = _ListState(
             deadline=time.monotonic() + timeout_seconds,
             timeout_seconds=timeout_seconds,
-            cancellation=context.cancellation,
+            cancellation=context.invocation.cancellation,
         )
         state.check()
-        workspace = context.workspace
+        workspace = context.services.workspace
         directory_path = workspace.resolve_path(path)
         if not directory_path.is_dir():
             raise ValueError("list_directory path must be a directory")
@@ -191,19 +191,23 @@ def _iter_entries(
                 for item in entries:
                     state.check()
                     entry = current_directory / item.name
-                    yield entry, _entry_type(item)
-                    if (
-                        recursive
-                        and item.is_dir(follow_symlinks=False)
-                        # Windows junctions are directories even with
-                        # follow_symlinks=False; never expand their targets.
-                        and not (
-                            os.name == "nt"
-                            and item.stat(follow_symlinks=False).st_reparse_tag
-                            == stat.IO_REPARSE_TAG_MOUNT_POINT
-                        )
-                    ):
-                        directories.append(entry)
+                    try:
+                        kind = _entry_type(item)
+                        yield entry, kind
+                        if (
+                            recursive
+                            and kind == "directory"
+                            # Windows junctions are directories even with
+                            # follow_symlinks=False; never expand their targets.
+                            and not (
+                                os.name == "nt"
+                                and item.stat(follow_symlinks=False).st_reparse_tag
+                                == stat.IO_REPARSE_TAG_MOUNT_POINT
+                            )
+                        ):
+                            directories.append(entry)
+                    except OSError:
+                        continue
         except TimeoutError:
             raise
         except OSError:

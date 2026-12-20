@@ -2,7 +2,7 @@ import unittest
 from pathlib import Path
 from types import SimpleNamespace
 
-from agent_core import Session, ToolExecutionContext, Workspace, builtin_catalog
+from agent_core import Session, ToolExecutionContext, ToolRuntimeServices, Workspace, builtin_catalog
 from agent_core.mcp.config import McpConfig, McpServerConfig
 from agent_core.mcp.tool import McpTool
 from agent_runtime.role_tools import resolve_role_tools
@@ -18,7 +18,7 @@ class RoleToolsTest(unittest.TestCase):
         mcp = SimpleNamespace(config=McpConfig(True, self.servers), tool_identity=origins.get)
         catalog = builtin_catalog().extend(remote_tools)
         selected = resolve_role_tools(tools, selection, catalog, mcp)
-        context = ToolExecutionContext(Workspace(Path.cwd()), Session(), mcp=mcp)
+        context = ToolExecutionContext(ToolRuntimeServices(Workspace(Path.cwd()), Session(), mcp=mcp))
         return tuple(tool.name for tool in catalog.select(selected, context).definitions)
 
     def setUp(self):
