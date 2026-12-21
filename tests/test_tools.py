@@ -1524,6 +1524,81 @@ class KeenableSearchToolTest(unittest.TestCase):
         self.request.assert_not_called()
 
 
+
+class FirecrawlSearchToolTest(unittest.TestCase):
+    def setUp(self) -> None:
+        self.request = Mock(return_value=httpx.Response(
+            200, json={"success": True, "data": {"web": []}},
+        ))
+        client_type = httpx.Client
+        self.client = self.enterContext(patch(
+            "agent_core.tools.builtin.web_search.httpx.Client",
+            side_effect=lambda **options: client_type(
+                transport=httpx.MockTransport(self.request), **options,
+            ),
+        ))
+
+    def tool(self, api_key=None):
+        return _Bound(WebSearchTool(), _TMP_WORKSPACE, tool_settings=ToolSettings(
+            web_search=WebSearchConfig(provider="firecrawl", api_key=api_key),
+        ))
+
+    def test_keyless_search_sends_no_authorization_and_does_not_fall_back(self) -> None:
+        self.request.return_value = httpx.Response(200, json={"success": True, "data": {"web": [
+            {"title": "Coroutines and Tasks", "url": "https://docs.python.org/3/library/asyncio-task.html",
+             "description": "x" * 1200, "position": 1},
+            {"title": "asyncio", "url": "https://docs.python.org/3/library/asyncio.html",
+             "description": "Asynchronous I/O"},
+        ]}})
+        with patch("ddgs.DDGS") as ddgs:
+            result = self.tool().execute({"query": "asyncio taskgroup", "num_results": 2})
+            ddgs.assert_not_called()
+        self.client.assert_called_once_with(timeout=20.0)
+        request = self.request.call_args.args[0]
+        self.assertEqual(str(request.url), "https://api.firecrawl.dev/v2/search")
+        self.assertEqual(request.method, "POST")
+        self.assertNotIn("authorization", request.headers)
+        self.assertEqual(json.loads(request.content), {
+            "query": "asyncio taskgroup", "limit": 2,
+        })
+        self.assertEqual(result, {
+            "query": "asyncio taskgroup", "results": [
+                {"title": "Coroutines and Tasks",
+                 "url": "https://docs.python.org/3/library/asyncio-task.html",
+                 "published_date": None, "highlights": ["x" * 1000]},
+                {"title": "asyncio", "url": "https://docs.python.org/3/library/asyncio.html",
+                 "published_date": None, "highlights": ["Asynchronous I/O"]},
+            ],
+        })
+
+    def test_keyed_search_sends_bearer_token(self) -> None:
+        self.tool("firecrawl-key").execute({"query": "python"})
+        request = self.request.call_args.args[0]
+        self.assertEqual(request.headers["authorization"], "Bearer firecrawl-key")
+        self.assertEqual(json.loads(request.content)["limit"], 5)
+
+    def test_rejected_key_falls_back_once_without_leaking_it(self) -> None:
+        self.request.return_value = httpx.Response(401, json={"error": "invalid-key"})
+        with patch("ddgs.DDGS") as ddgs:
+            ddgs.return_value.text.return_value = [{"title": "Python", "href": "https://python.org"}]
+            result = self.tool("invalid-key").execute({"query": "python", "num_results": 2})
+        self.request.assert_called_once()
+        self.assertEqual(result["provider"], "duckduckgo")
+        self.assertEqual(result["fallback"], {"from": "firecrawl", "reason": "authentication_failed"})
+        self.assertNotIn("invalid-key", json.dumps(result))
+
+    def test_other_errors_propagate_without_fallback(self) -> None:
+        with patch("ddgs.DDGS") as ddgs:
+            for status in (400, 429, 500):
+                with self.subTest(status=status):
+                    self.request.reset_mock()
+                    self.request.return_value = httpx.Response(status)
+                    with self.assertRaises(httpx.HTTPStatusError):
+                        self.tool().execute({"query": "python"})
+                    self.request.assert_called_once()
+            ddgs.assert_not_called()
+
+
 class DuckDuckGoSearchToolTest(unittest.TestCase):
     def test_default_provider_returns_shared_result_format_without_api_key(self) -> None:
         tool = _Bound(WebSearchTool(), _TMP_WORKSPACE)
@@ -1555,7 +1630,7 @@ class DuckDuckGoSearchToolTest(unittest.TestCase):
 
     def test_schema_follows_context_for_shared_tool(self) -> None:
         shared = WebSearchTool()
-        for provider in ("duckduckgo", "exa", "deepseek", "keenable"):
+        for provider in ("duckduckgo", "exa", "deepseek", "keenable", "firecrawl"):
             with self.subTest(provider=provider):
                 tool = _Bound(shared, _TMP_WORKSPACE, tool_settings=ToolSettings(
                     web_search=WebSearchConfig(provider=provider),

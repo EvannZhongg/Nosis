@@ -23,7 +23,7 @@ Feishu ── IM adapter ─────────┘
 
 - **Controlled local execution**: A session supports three permission presets — `Ask for approval`, `Workspace Access`, and `Full Access`. Shell enters the workspace sandbox or the host environment according to scope, while file tools are always confined to the current workspace.
 - **Desktop automation**: The main agent can take screenshots, launch apps, open web URLs, and control the mouse and keyboard through `computer_screenshot` and `computer_action`. Actions report the fraction of the screen that changed and mark pointer targets with a red crosshair. Use `settle_ms` to adjust the delay before capture. Windows supports window-scoped capture and input. Both tools are enabled by default, visible only to the main agent, and confirmed according to the current permission preset.
-- **Web research**: `web_fetch` reads public pages directly or via DeepSeek; `web_search`, when enabled, queries DuckDuckGo by default and can switch to Exa, DeepSeek or Keenable.
+- **Web research**: `web_fetch` reads public pages directly or via DeepSeek; `web_search`, when enabled, queries DuckDuckGo by default and can switch to Exa, DeepSeek, Keenable or Firecrawl (Firecrawl also works without a key).
 - **A complete agent loop**: streaming responses, tool batches, context compaction, steer, cancel, plans, and background jobs.
 - **Resumable sessions**: conversation and execution events are written to an append-only JSONL journal, and the TUI and GUI can read the same kind of session.
 - **Memory and scheduled tasks**: global and workspace-scoped long-term memory, plus one-shot, interval, and cron tasks.
