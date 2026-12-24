@@ -147,7 +147,7 @@ Session 与 Workspace 数据由 Core 持久化层写入 `sessions/` 和 `directo
 
 仓库内的 [`defaults/`](defaults) 是首次初始化时的安装源。已有配置、Prompt、Skill 或 Plugin 目录不会被默认资源覆盖。
 
-`tool_config.json` 提供 `web_search` 和 `web_fetch` 两个配置段。搜索默认使用无需密钥的 `duckduckgo`，也可选择 `exa`、`deepseek` 或 `keenable`（未配置密钥时请求按 IP 限速的公共端点，搜索内容按默认数据策略记录）；抓取默认使用 `direct`，也可选择 `deepseek`：
+`tool_config.json` 提供 `web_search` 和 `web_fetch` 两个配置段。搜索默认使用无需密钥的 `duckduckgo`，也可选择 `exa`、`deepseek` 或 `keenable`（未配置密钥时请求按 IP 限速的公共端点，搜索内容按默认数据策略记录），也可选择 `firecrawl`（无需密钥即可使用，填写密钥后随请求发送）；抓取默认使用 `direct`，也可选择 `deepseek`：
 
 ```json
 {
@@ -156,7 +156,8 @@ Session 与 Workspace 数据由 Core 持久化层写入 `sessions/` 和 `directo
     "providers": {
       "exa": {"key": "${EXA_API_KEY}"},
       "deepseek": {"key": "${DEEPSEEK_API_KEY}"},
-      "keenable": {"key": "${KEENABLE_API_KEY}"}
+      "keenable": {"key": "${KEENABLE_API_KEY}"},
+      "firecrawl": {"key": "${FIRECRAWL_API_KEY}"}
     }
   },
   "web_fetch": {

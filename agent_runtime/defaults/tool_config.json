@@ -10,6 +10,9 @@
       },
       "keenable": {
         "key": "${KEENABLE_API_KEY}"
+      },
+      "firecrawl": {
+        "key": "${FIRECRAWL_API_KEY}"
       }
     }
   },
