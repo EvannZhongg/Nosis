@@ -21,6 +21,9 @@ KEENABLE_SEARCH_URL = "https://api.keenable.ai/v1/search"
 KEENABLE_PUBLIC_SEARCH_URL = "https://api.keenable.ai/v1/search/public"
 KEENABLE_APP_TITLE = "Nosis"
 KEENABLE_MAX_OBJECTIVE_CHARACTERS = 1000
+SEARCHAPI_SEARCH_URL = "https://www.searchapi.io/api/v1/search"
+SEARCHAPI_NO_RESULTS = "Google didn't return any results."
+GOOGLE_REDIRECT_PREFIX = "https://www.google.com/goto?"
 # Model-facing description of the Keenable-only ``objective`` argument.
 KEENABLE_OBJECTIVE_DESCRIPTION = (
     "Strongly encouraged: always fill this in. Write 2-3 natural sentences, with no field labels and no line breaks, that cover: the facts, figures, dates or names a useful page would state (only ones you actually know; never guess); task context the query does not state (who, where, when, eligibility, date window); which kinds of sources count or must be excluded; what is already established from earlier steps; and what is still unknown. Do not paste the conversation. At most 1,000 characters."
@@ -151,7 +154,7 @@ class WebSearchTool(Tool):
                 )
 
         fallback_reason = None
-        if provider in ("exa", "deepseek") and not config.api_key:
+        if provider in ("exa", "deepseek", "searchapi") and not config.api_key:
             fallback_reason = "missing_api_key"
         else:
             try:
@@ -167,6 +170,10 @@ class WebSearchTool(Tool):
                 elif provider == "keenable":
                     results = _search_keenable(
                         query, num_results, config.api_key, objective,
+                    )
+                elif provider == "searchapi":
+                    results = _search_searchapi(
+                        query, num_results, cast(str, config.api_key),
                     )
                 else:
                     results = _search_duckduckgo(query, num_results)
@@ -319,6 +326,38 @@ def _search_keenable(
             "title": item.get("title"),
             "url": item.get("url"),
             "published_date": item.get("published_at"),
+            "highlights": [snippet] if snippet else None,
+        })
+    return results
+
+
+def _search_searchapi(query: str, num_results: int, api_key: str) -> list[JSONValue]:
+    with httpx.Client(timeout=20.0) as client:
+        response = client.get(
+            SEARCHAPI_SEARCH_URL,
+            headers={"Authorization": f"Bearer {api_key}"},
+            params={"engine": "google", "q": query},
+        )
+        response.raise_for_status()
+        data = response.json()
+
+    # A 200 response can still carry a failed search.
+    status = data["search_metadata"]["status"]
+    if status != "Success" or data.get("error") not in (None, SEARCHAPI_NO_RESULTS):
+        raise RuntimeError(f"SearchApi search failed (search status: {status})")
+
+    results: list[JSONValue] = []
+    for item in data.get("organic_results", [])[:num_results]:
+        title, url = item.get("title", ""), item["link"]
+        # Google returns some links as redirects, so name the site they point to.
+        site = item.get("domain") or item.get("source")
+        if site and url.startswith(GOOGLE_REDIRECT_PREFIX):
+            title = f"{title} ({site.removeprefix('www.')})"
+        snippet = item.get("snippet", "")[:MAX_HIGHLIGHT_CHARACTERS]
+        results.append({
+            "title": title,
+            "url": url,
+            "published_date": item.get("date"),
             "highlights": [snippet] if snippet else None,
         })
     return results

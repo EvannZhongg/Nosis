@@ -1524,6 +1524,97 @@ class KeenableSearchToolTest(unittest.TestCase):
         self.request.assert_not_called()
 
 
+class SearchApiSearchToolTest(unittest.TestCase):
+    REDIRECT = "https://www.google.com/goto?url=CAESabc"
+
+    def setUp(self) -> None:
+        self.request = Mock()
+        self.respond()
+        client_type = httpx.Client
+        self.enterContext(patch(
+            "agent_core.tools.builtin.web_search.httpx.Client",
+            side_effect=lambda **options: client_type(
+                transport=httpx.MockTransport(self.request), **options,
+            ),
+        ))
+        self.ddgs = self.enterContext(patch("ddgs.DDGS"))
+
+    def respond(self, status_code=200, *, status="Success", **body) -> None:
+        self.request.return_value = httpx.Response(
+            status_code, json={"search_metadata": {"status": status}, **body},
+        )
+
+    def tool(self, api_key="searchapi-key"):
+        return _Bound(WebSearchTool(), _TMP_WORKSPACE, tool_settings=ToolSettings(
+            web_search=WebSearchConfig(provider="searchapi", api_key=api_key),
+        ))
+
+    def test_maps_google_results_and_names_the_site_behind_redirects(self) -> None:
+        image = "data:image/png;base64,AAAA"
+        self.respond(knowledge_graph={"image": image}, organic_results=[
+            {"title": "asyncio", "link": "https://docs.python.org/3/library/asyncio.html",
+             "favicon": image, "thumbnail": image, "sitelinks": {"inline": [{"image": image}]},
+             "domain": "docs.python.org", "snippet": "x" * 1200, "date": "Jan 8, 2025"},
+            {"title": "Guide", "link": self.REDIRECT, "domain": "www.example.com", "source": "Example"},
+            {"title": "Post", "link": self.REDIRECT, "source": "Example Blog"},
+            {"title": "Unknown", "link": self.REDIRECT},
+            {"title": "Beyond the limit", "link": "https://example.org/"},
+        ])
+        result = self.tool().execute({"query": "asyncio & tasks", "num_results": 4})
+
+        request = self.request.call_args.args[0]
+        self.assertEqual(request.method, "GET")
+        self.assertEqual(str(request.url).split("?")[0], "https://www.searchapi.io/api/v1/search")
+        self.assertEqual(dict(request.url.params), {"engine": "google", "q": "asyncio & tasks"})
+        self.assertEqual(request.headers["authorization"], "Bearer searchapi-key")
+        self.assertEqual(result, {"query": "asyncio & tasks", "results": [
+            {"title": "asyncio", "url": "https://docs.python.org/3/library/asyncio.html",
+             "published_date": "Jan 8, 2025", "highlights": ["x" * 1000]},
+            {"title": "Guide (example.com)", "url": self.REDIRECT,
+             "published_date": None, "highlights": None},
+            {"title": "Post (Example Blog)", "url": self.REDIRECT,
+             "published_date": None, "highlights": None},
+            {"title": "Unknown", "url": self.REDIRECT,
+             "published_date": None, "highlights": None},
+        ]})
+        self.assertNotIn("data:image", json.dumps(result))
+        self.ddgs.assert_not_called()
+
+    def test_no_matches_return_empty_results(self) -> None:
+        self.respond(error="Google didn't return any results.")
+        self.assertEqual(
+            self.tool().execute({"query": "python"}), {"query": "python", "results": []},
+        )
+        self.ddgs.assert_not_called()
+
+    def test_missing_or_rejected_key_falls_back_without_leaking_it(self) -> None:
+        self.respond(401, error="Invalid API key: searchapi-key")
+        self.ddgs.return_value.text.return_value = [{"title": "Python", "href": "https://python.org"}]
+        for api_key, reason, requests in (
+            (None, "missing_api_key", 0), ("searchapi-key", "authentication_failed", 1),
+        ):
+            with self.subTest(reason=reason):
+                result = self.tool(api_key).execute({"query": "python"})
+                self.assertEqual(self.request.call_count, requests)
+                self.assertEqual(result["provider"], "duckduckgo")
+                self.assertEqual(result["fallback"], {"from": "searchapi", "reason": reason})
+                self.assertNotIn("searchapi-key", json.dumps(result))
+
+    def test_other_errors_propagate_without_fallback(self) -> None:
+        row = {"title": "Python", "link": "https://python.org"}
+        for status_code in (400, 429, 500):
+            with self.subTest(status_code=status_code):
+                self.respond(status_code, organic_results=[row])
+                with self.assertRaises(httpx.HTTPStatusError):
+                    self.tool().execute({"query": "python"})
+        for body in ({"status": "Error"}, {"error": "Something broke"}):
+            with self.subTest(body=body):
+                self.respond(organic_results=[row], **body)
+                with self.assertRaisesRegex(RuntimeError, "SearchApi search failed"):
+                    self.tool().execute({"query": "python"})
+        self.ddgs.assert_not_called()
+
+
 class DuckDuckGoSearchToolTest(unittest.TestCase):
     def test_default_provider_returns_shared_result_format_without_api_key(self) -> None:
         tool = _Bound(WebSearchTool(), _TMP_WORKSPACE)
@@ -1555,7 +1646,7 @@ class DuckDuckGoSearchToolTest(unittest.TestCase):
 
     def test_schema_follows_context_for_shared_tool(self) -> None:
         shared = WebSearchTool()
-        for provider in ("duckduckgo", "exa", "deepseek", "keenable"):
+        for provider in ("duckduckgo", "exa", "deepseek", "keenable", "searchapi"):
             with self.subTest(provider=provider):
                 tool = _Bound(shared, _TMP_WORKSPACE, tool_settings=ToolSettings(
                     web_search=WebSearchConfig(provider=provider),
