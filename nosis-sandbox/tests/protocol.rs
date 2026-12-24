@@ -57,6 +57,174 @@ fn run(request: Value) -> Value {
     serde_json::from_slice(output.stdout.splitn(2, |b| *b == b'\n').nth(1).unwrap()).unwrap()
 }
 
+#[cfg(windows)]
+#[test]
+fn host_protocol_pipes_close_while_a_descendant_is_alive() {
+    use std::{
+        os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle},
+        sync::mpsc,
+        thread,
+        time::{Duration, Instant},
+    };
+    use windows_sys::Win32::{
+        Foundation::{WAIT_OBJECT_0, WAIT_TIMEOUT},
+        System::Threading::{OpenProcess, PROCESS_SYNCHRONIZE, WaitForSingleObject},
+    };
+
+    let workspace = tempdir().unwrap();
+    let mut request = request(workspace.path(), "host handle inheritance");
+    request["argv"] = json!([
+        std::env::current_exe().unwrap(),
+        "--exact",
+        "host_handle_inheritance_worker",
+        "--ignored",
+        "--nocapture"
+    ]);
+    let mut helper = Command::new(env!("CARGO_BIN_EXE_nosis-sandbox"))
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let _control = {
+        let mut control = helper.stdin.take().unwrap();
+        writeln!(control, "{request}").unwrap();
+        control
+    };
+    let deadline = Instant::now() + Duration::from_secs(10);
+    let helper_exited = loop {
+        if helper.try_wait().unwrap().is_some() {
+            break true;
+        }
+        if Instant::now() >= deadline {
+            break false;
+        }
+        thread::sleep(Duration::from_millis(10));
+    };
+    let descendant = std::fs::read_to_string(workspace.path().join("descendant-ready"))
+        .ok()
+        .and_then(|pid| pid.parse().ok())
+        .map(|pid| unsafe { OpenProcess(PROCESS_SYNCHRONIZE, 0, pid) })
+        .filter(|handle| !handle.is_null())
+        .map(|handle| unsafe { OwnedHandle::from_raw_handle(handle) });
+    let descendant_alive = descendant.as_ref().is_some_and(|process| {
+        let status = unsafe { WaitForSingleObject(process.as_raw_handle(), 0) };
+        status == WAIT_TIMEOUT
+    });
+    let (finished, completion) = mpsc::channel();
+    let reader = thread::spawn(move || {
+        finished.send(helper.wait_with_output()).unwrap();
+    });
+    let output = completion.recv_timeout(Duration::from_secs(4));
+    std::fs::write(workspace.path().join("release-descendant"), "release").unwrap();
+    reader.join().unwrap();
+    if let Some(process) = descendant {
+        assert_eq!(
+            unsafe { WaitForSingleObject(process.as_raw_handle(), 2000) },
+            WAIT_OBJECT_0
+        );
+    }
+    assert!(
+        helper_exited,
+        "helper did not exit while the descendant ran"
+    );
+    let output = output
+        .expect("helper protocol pipes stayed open after exit")
+        .unwrap();
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let result: Value =
+        serde_json::from_slice(output.stdout.splitn(2, |b| *b == b'\n').nth(1).unwrap()).unwrap();
+    assert_eq!(result["exit_code"], 0, "{result}");
+    assert!(
+        descendant_alive,
+        "the descendant should still be running at EOF"
+    );
+}
+
+#[cfg(windows)]
+#[test]
+#[ignore = "fixture for the host handle inheritance test"]
+fn host_handle_inheritance_worker() {
+    use std::{
+        io,
+        os::windows::io::AsRawHandle,
+        thread,
+        time::{Duration, Instant},
+    };
+    use windows_sys::Win32::Foundation::{HANDLE_FLAG_INHERIT, SetHandleInformation};
+
+    let deadline = Instant::now() + Duration::from_secs(20);
+    if std::env::var_os("NOSIS_TEST_HANDLE_DESCENDANT").is_some() {
+        std::fs::write("descendant-ready", std::process::id().to_string()).unwrap();
+        while !Path::new("release-descendant").exists() && Instant::now() < deadline {
+            thread::sleep(Duration::from_millis(10));
+        }
+        return;
+    }
+    // Close inheritance for the command's own pipes, leaving any stray
+    // handles from the helper eligible for inheritance by the descendant.
+    for stdio in [
+        io::stdin().as_raw_handle(),
+        io::stdout().as_raw_handle(),
+        io::stderr().as_raw_handle(),
+    ] {
+        assert_ne!(
+            unsafe { SetHandleInformation(stdio, HANDLE_FLAG_INHERIT, 0) },
+            0
+        );
+    }
+    let _descendant = Command::new(std::env::current_exe().unwrap())
+        .args([
+            "--exact",
+            "host_handle_inheritance_worker",
+            "--ignored",
+            "--nocapture",
+        ])
+        .env("NOSIS_TEST_HANDLE_DESCENDANT", "1")
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn()
+        .unwrap();
+    while std::fs::read_to_string("descendant-ready")
+        .ok()
+        .and_then(|pid| pid.parse::<u32>().ok())
+        .is_none()
+    {
+        assert!(Instant::now() < deadline, "descendant did not start");
+        thread::sleep(Duration::from_millis(10));
+    }
+}
+
+#[cfg(windows)]
+#[test]
+fn host_finds_batch_scripts_on_path_and_keeps_literal_arguments() {
+    let workspace = tempdir().unwrap();
+    std::fs::write(
+        workspace.path().join("batch test.cmd"),
+        "@echo off\r\necho %~1\r\n",
+    )
+    .unwrap();
+    let mut request = request(workspace.path(), "batch test");
+    request["argv"] = json!(["batch test.cmd", "%NOSIS_BATCH_TEST%"]);
+    request["environment"]
+        .as_object_mut()
+        .unwrap()
+        .retain(|key, _| !key.eq_ignore_ascii_case("PATH"));
+    request["environment"]["PATH"] = json!(workspace.path());
+    request["environment"]["NOSIS_BATCH_TEST"] = json!("unexpected expansion");
+    let result = run(request);
+    assert_eq!(result["exit_code"], 0, "{result}");
+    assert_eq!(
+        result["stdout"].as_str().unwrap().trim(),
+        "%NOSIS_BATCH_TEST%"
+    );
+}
+
 #[test]
 fn handshake_precedes_request_and_rejects_missing_or_wrong_version() {
     for version in [None, Some(1), Some(999)] {

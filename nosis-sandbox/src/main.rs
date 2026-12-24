@@ -1,17 +1,17 @@
 use base64::{Engine, engine::general_purpose::STANDARD};
 use serde::{Deserialize, Serialize};
 use std::collections::VecDeque;
+#[cfg(not(windows))]
+use std::process::{Command, Stdio};
+#[cfg(unix)]
+use std::sync::atomic::Ordering;
 use std::{
     collections::HashMap,
     fs::{self, File},
     io::{self, BufRead, Read, Write},
     path::{Path, PathBuf},
-    process::{Command, Stdio},
     sync::mpsc::{self, Receiver, Sender},
-    sync::{
-        Arc,
-        atomic::{AtomicU32, Ordering},
-    },
+    sync::{Arc, atomic::AtomicU32},
     thread,
     time::Duration,
 };
@@ -485,42 +485,59 @@ fn execute(
             policy,
         );
     }
+    #[cfg(windows)]
+    let (child_stdin, stdout, stderr, wait, job) = {
+        let _ = child_pid;
+        let child = windows::spawn_host(program, args, cwd, env)?;
+        (
+            child.stdin,
+            child.stdout,
+            child.stderr,
+            move || windows::wait_for_exit(child.process),
+            child.job,
+        )
+    };
     #[cfg(not(windows))]
-    let _ = windows_policy;
-    let mut command = Command::new(program);
-    command
-        .args(args)
-        .current_dir(cwd)
-        .env_clear()
-        .envs(env)
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped());
-    #[cfg(unix)]
-    {
+    let (child_stdin, stdout, stderr, wait, pid) = {
+        let _ = windows_policy;
         use std::os::unix::process::CommandExt;
-        command.process_group(0);
-    }
-    let mut child = command.spawn()?;
-    child_pid.store(child.id(), Ordering::Release);
+        let mut child = Command::new(program)
+            .args(args)
+            .current_dir(cwd)
+            .env_clear()
+            .envs(env)
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .process_group(0)
+            .spawn()?;
+        let pid = child.id();
+        child_pid.store(pid, Ordering::Release);
+        (
+            child.stdin.take().unwrap(),
+            child.stdout.take().unwrap(),
+            child.stderr.take().unwrap(),
+            move || {
+                let mut child = child;
+                child.wait().map(|status| status.code().unwrap_or(1))
+            },
+            pid,
+        )
+    };
     if let Some(input) = stdin {
-        if let Some(mut pipe) = child.stdin.take() {
-            thread::spawn(move || {
-                let _ = pipe.write_all(&input);
-            });
-        }
+        let mut pipe = child_stdin;
+        thread::spawn(move || {
+            let _ = pipe.write_all(&input);
+        });
     } else {
-        drop(child.stdin.take());
+        drop(child_stdin);
     }
-    let stdout = child.stdout.take().unwrap();
-    let stderr = child.stderr.take().unwrap();
     let out_path = spool_directory.join(format!("nosis-shell-{}-stdout", uuid::Uuid::new_v4()));
     let err_path = spool_directory.join(format!("nosis-shell-{}-stderr", uuid::Uuid::new_v4()));
     let out_thread = thread::spawn(move || capture(stdout, &out_path));
     let err_thread = thread::spawn(move || capture(stderr, &err_path));
-    let pid = child.id();
     let waiter = thread::spawn(move || {
-        let status = child.wait();
+        let status = wait();
         let _ = events.send(ProcessEvent::Exited);
         status
     });
@@ -531,9 +548,12 @@ fn execute(
         Ok(ProcessEvent::TimedOut) | Err(mpsc::RecvTimeoutError::Timeout)
     );
     if cancelled || timed_out {
+        #[cfg(windows)]
+        windows::terminate_job(&job);
+        #[cfg(unix)]
         kill_tree(pid);
     }
-    let status = waiter.join().map_err(|_| "process wait failed")??;
+    let exit_code = waiter.join().map_err(|_| "process wait failed")??;
     let out = out_thread.join().map_err(|_| "stdout capture failed")??;
     let err = err_thread.join().map_err(|_| "stderr capture failed")??;
     let (stdout, stdout_spool) = output(out, locale_encoding)?;
@@ -548,7 +568,7 @@ fn execute(
         return Err("command cancelled".into());
     }
     Ok((
-        status.code().unwrap_or(1),
+        exit_code,
         stdout,
         stderr,
         timed_out,
@@ -707,14 +727,5 @@ fn kill_tree(pid: u32) {
         let _ = killpg(pid as i32, 9);
     }
 }
-#[cfg(windows)]
-fn kill_tree(pid: u32) {
-    let _ = Command::new("taskkill")
-        .args(["/F", "/T", "/PID", &pid.to_string()])
-        .stdout(Stdio::null())
-        .stderr(Stdio::null())
-        .status();
-}
-
 #[cfg(windows)]
 mod windows;

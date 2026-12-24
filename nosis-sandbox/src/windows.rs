@@ -1,13 +1,16 @@
 use super::*;
 use std::{
     ffi::OsStr,
-    os::windows::{ffi::OsStrExt, io::AsRawHandle},
+    os::windows::{
+        ffi::OsStrExt,
+        io::{AsRawHandle, FromRawHandle, OwnedHandle},
+    },
     ptr::{null, null_mut},
 };
 use windows_sys::Win32::{
     Foundation::{
-        CloseHandle, FILETIME, GetLastError, HANDLE, LUID, LocalFree, SetLastError, WAIT_ABANDONED,
-        WAIT_OBJECT_0, WAIT_TIMEOUT,
+        CloseHandle, DUPLICATE_SAME_ACCESS, DuplicateHandle, FILETIME, GetLastError, HANDLE, LUID,
+        LocalFree, SetLastError, WAIT_ABANDONED, WAIT_OBJECT_0, WAIT_TIMEOUT,
     },
     Security::Authorization::{
         ConvertStringSidToSidW, EXPLICIT_ACCESS_W, GRANT_ACCESS, GetNamedSecurityInfoW,
@@ -37,12 +40,12 @@ use windows_sys::Win32::{
         },
         Threading::{
             CREATE_NEW_PROCESS_GROUP, CREATE_SUSPENDED, CREATE_UNICODE_ENVIRONMENT, CreateMutexW,
-            CreateProcessAsUserW, DeleteProcThreadAttributeList, EXTENDED_STARTUPINFO_PRESENT,
-            GetCurrentProcess, GetCurrentProcessId, GetExitCodeProcess, GetProcessTimes, INFINITE,
-            InitializeProcThreadAttributeList, OpenProcess, OpenProcessToken,
-            PROC_THREAD_ATTRIBUTE_HANDLE_LIST, PROCESS_INFORMATION,
+            CreateProcessAsUserW, CreateProcessW, DeleteProcThreadAttributeList,
+            EXTENDED_STARTUPINFO_PRESENT, GetCurrentProcess, GetCurrentProcessId,
+            GetExitCodeProcess, GetProcessTimes, INFINITE, InitializeProcThreadAttributeList,
+            OpenProcess, OpenProcessToken, PROC_THREAD_ATTRIBUTE_HANDLE_LIST, PROCESS_INFORMATION,
             PROCESS_QUERY_LIMITED_INFORMATION, ReleaseMutex, ResumeThread, STARTF_USESTDHANDLES,
-            STARTUPINFOEXW, UpdateProcThreadAttribute, WaitForSingleObject,
+            STARTUPINFOEXW, TerminateProcess, UpdateProcThreadAttribute, WaitForSingleObject,
         },
     },
 };
@@ -72,7 +75,7 @@ pub(super) fn execute(
     receiver: &Receiver<ProcessEvent>,
     policy: WindowsPolicy,
 ) -> Result<(i32, String, String, bool, Option<Spool>, Option<Spool>), Box<dyn std::error::Error>> {
-    let mut sandbox = Sandbox::new(&policy.workspace, &policy.private_tmp)?;
+    let sandbox = Sandbox::new(&policy.workspace, &policy.private_tmp)?;
     let result = sandbox.run(
         program,
         args,
@@ -94,26 +97,82 @@ pub(super) fn execute(
 }
 
 struct Sandbox {
-    token: HANDLE,
+    token: OwnedHandle,
     leases: Vec<PathBuf>,
-    job: HANDLE,
 }
 
-struct OwnedHandle(HANDLE);
-impl OwnedHandle {
-    fn into_raw(mut self) -> HANDLE {
-        let raw = self.0;
-        self.0 = null_mut();
-        raw
-    }
+pub(super) struct HostChild {
+    pub(super) stdin: io::PipeWriter,
+    pub(super) stdout: io::PipeReader,
+    pub(super) stderr: io::PipeReader,
+    pub(super) process: OwnedHandle,
+    pub(super) job: OwnedHandle,
 }
-impl Drop for OwnedHandle {
-    fn drop(&mut self) {
-        if !self.0.is_null() {
-            unsafe {
-                CloseHandle(self.0);
-            }
-        }
+
+pub(super) fn spawn_host(
+    program: &str,
+    args: &[String],
+    cwd: &Path,
+    env: &HashMap<String, String>,
+) -> io::Result<HostChild> {
+    let mut application = host_application(program, env)?;
+    let command = if application
+        .extension()
+        .and_then(OsStr::to_str)
+        .is_some_and(|ext| ext.eq_ignore_ascii_case("cmd") || ext.eq_ignore_ascii_case("bat"))
+    {
+        let command = batch_command_line(&application, args)?;
+        let system_root = std::env::var_os("SystemRoot").ok_or_else(|| {
+            io::Error::new(
+                io::ErrorKind::NotFound,
+                "SystemRoot is required to locate cmd.exe",
+            )
+        })?;
+        application = PathBuf::from(system_root).join(r"System32\cmd.exe");
+        command
+    } else {
+        command_line(program, args)?
+    };
+    let (input, stdin) = io::pipe()?;
+    let (stdout, output) = io::pipe()?;
+    let (stderr, error) = io::pipe()?;
+    let job = create_job(false)?;
+    let process = spawn_process(
+        Some(&application),
+        command,
+        cwd,
+        env,
+        [
+            input.as_raw_handle(),
+            output.as_raw_handle(),
+            error.as_raw_handle(),
+        ],
+        None,
+        &job,
+    )?;
+    Ok(HostChild {
+        stdin,
+        stdout,
+        stderr,
+        process,
+        job,
+    })
+}
+
+pub(super) fn wait_for_exit(process: OwnedHandle) -> io::Result<i32> {
+    if unsafe { WaitForSingleObject(process.as_raw_handle(), INFINITE) } != WAIT_OBJECT_0 {
+        return Err(last_error("WaitForSingleObject"));
+    }
+    let mut code = 1;
+    if unsafe { GetExitCodeProcess(process.as_raw_handle(), &mut code) } == 0 {
+        return Err(last_error("GetExitCodeProcess"));
+    }
+    Ok(code as i32)
+}
+
+pub(super) fn terminate_job(job: &OwnedHandle) {
+    unsafe {
+        TerminateJobObject(job.as_raw_handle(), 1);
     }
 }
 
@@ -135,14 +194,14 @@ impl Sandbox {
         let nonce = uuid::Uuid::new_v4().to_string();
         let workspace_sid = capability_sid(workspace, false, &nonce);
         let temporary_sid = capability_sid(private_tmp, true, &nonce);
-        let current_token = OwnedHandle(open_current_token(
+        let current_token = open_current_token(
             TOKEN_QUERY
                 | TOKEN_DUPLICATE
                 | TOKEN_ASSIGN_PRIMARY
                 | TOKEN_ADJUST_PRIVILEGES
                 | TOKEN_ADJUST_DEFAULT,
-        )?);
-        let groups = token_info(current_token.0, TokenGroups)?;
+        )?;
+        let groups = token_info(current_token.as_raw_handle(), TokenGroups)?;
         let group_count = unsafe { *(groups.as_ptr() as *const u32) } as usize;
         let first = unsafe { groups.as_ptr().cast::<u8>().add(8) as *const SID_AND_ATTRIBUTES };
         let logon = (0..group_count)
@@ -198,7 +257,7 @@ impl Sandbox {
         let mut token: HANDLE = null_mut();
         if unsafe {
             CreateRestrictedToken(
-                current_token.0,
+                current_token.as_raw_handle(),
                 DISABLE_MAX_PRIVILEGE | LUA_TOKEN | WRITE_RESTRICTED,
                 0,
                 null(),
@@ -216,12 +275,12 @@ impl Sandbox {
             }
             return Err(error.into());
         }
-        let token = OwnedHandle(token);
+        let token = unsafe { OwnedHandle::from_raw_handle(token) };
         let token_setup = (|| {
-            let user_info = token_info(current_token.0, TokenUser)?;
+            let user_info = token_info(current_token.as_raw_handle(), TokenUser)?;
             let user_sid = unsafe { (*(user_info.as_ptr() as *const TOKEN_USER)).User.Sid };
             set_default_dacl(
-                token.0,
+                token.as_raw_handle(),
                 &[
                     logon,
                     world_buf.as_mut_ptr().cast(),
@@ -230,7 +289,7 @@ impl Sandbox {
                     user_sid,
                 ],
             )?;
-            enable_privilege(token.0, "SeChangeNotifyPrivilege")
+            enable_privilege(token.as_raw_handle(), "SeChangeNotifyPrivilege")
         })();
         if let Err(error) = token_setup {
             for marker in leases.drain(..).rev() {
@@ -241,39 +300,11 @@ impl Sandbox {
         drop(current_token);
         drop(ws_sid);
         drop(tmp_sid);
-        let raw_job = unsafe { CreateJobObjectW(null(), null()) };
-        if raw_job.is_null() {
-            for marker in leases.drain(..).rev() {
-                let _ = release_lease(&marker);
-            }
-            return Err(last_error("CreateJobObjectW").into());
-        }
-        let job = OwnedHandle(raw_job);
-        let mut limits: JOBOBJECT_EXTENDED_LIMIT_INFORMATION = unsafe { std::mem::zeroed() };
-        limits.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE;
-        if unsafe {
-            SetInformationJobObject(
-                job.0,
-                JobObjectExtendedLimitInformation,
-                (&limits as *const _) as _,
-                std::mem::size_of_val(&limits) as u32,
-            )
-        } == 0
-        {
-            for marker in leases.drain(..).rev() {
-                let _ = release_lease(&marker);
-            }
-            return Err(last_error("SetInformationJobObject").into());
-        }
-        Ok(Self {
-            token: token.into_raw(),
-            leases,
-            job: job.into_raw(),
-        })
+        Ok(Self { token, leases })
     }
 
     fn run(
-        &mut self,
+        &self,
         program: &str,
         args: &[String],
         cwd: &Path,
@@ -295,106 +326,22 @@ impl Sandbox {
         let err_path = spool.join(format!("nosis-shell-{}-stderr", uuid::Uuid::new_v4()));
         let out = File::create(&out_path)?;
         let err = File::create(&err_path)?;
-        let handles = [
-            input.as_raw_handle() as HANDLE,
-            out.as_raw_handle() as HANDLE,
-            err.as_raw_handle() as HANDLE,
-        ];
-        for h in handles {
-            set_inheritable(h)?;
-        }
-        let mut size = 0usize;
-        unsafe {
-            InitializeProcThreadAttributeList(null_mut(), 1, 0, &mut size);
-        }
-        let mut attr_mem = vec![0u128; (size + 15) / 16];
-        let attr = attr_mem.as_mut_ptr().cast();
-        if unsafe { InitializeProcThreadAttributeList(attr, 1, 0, &mut size) } == 0 {
-            return Err(last_error("InitializeProcThreadAttributeList").into());
-        }
-        if unsafe {
-            UpdateProcThreadAttribute(
-                attr,
-                0,
-                PROC_THREAD_ATTRIBUTE_HANDLE_LIST as usize,
-                handles.as_ptr().cast(),
-                std::mem::size_of_val(&handles),
-                null_mut(),
-                null(),
-            )
-        } == 0
-        {
-            unsafe {
-                DeleteProcThreadAttributeList(attr);
-            }
-            return Err(last_error("UpdateProcThreadAttribute").into());
-        }
-        let mut startup: STARTUPINFOEXW = unsafe { std::mem::zeroed() };
-        startup.StartupInfo.cb = std::mem::size_of::<STARTUPINFOEXW>() as u32;
-        startup.StartupInfo.dwFlags = STARTF_USESTDHANDLES;
-        startup.StartupInfo.hStdInput = handles[0];
-        startup.StartupInfo.hStdOutput = handles[1];
-        startup.StartupInfo.hStdError = handles[2];
-        startup.lpAttributeList = attr;
-        let env_block = environment_block(env);
-        let mut command = command_line(program, args);
-        let cwd = wide(cwd.as_os_str());
-        let mut info: PROCESS_INFORMATION = unsafe { std::mem::zeroed() };
-        let created = unsafe {
-            CreateProcessAsUserW(
-                self.token,
-                null(),
-                command.as_mut_ptr(),
-                null(),
-                null(),
-                1,
-                CREATE_NEW_PROCESS_GROUP
-                    | CREATE_SUSPENDED
-                    | CREATE_UNICODE_ENVIRONMENT
-                    | EXTENDED_STARTUPINFO_PRESENT,
-                env_block.as_ptr().cast(),
-                cwd.as_ptr(),
-                (&startup as *const STARTUPINFOEXW).cast(),
-                &mut info,
-            )
-        };
-        unsafe {
-            DeleteProcThreadAttributeList(attr);
-        }
-        for h in handles {
-            clear_inheritable(h);
-        }
-        if created == 0 {
-            return Err(last_error("CreateProcessAsUserW").into());
-        }
-        if unsafe { AssignProcessToJobObject(self.job, info.hProcess) } == 0 {
-            unsafe {
-                TerminateJobObject(self.job, 1);
-                CloseHandle(info.hThread);
-                CloseHandle(info.hProcess);
-            }
-            return Err(last_error("AssignProcessToJobObject").into());
-        }
-        if unsafe { ResumeThread(info.hThread) } == u32::MAX {
-            let error = last_error("ResumeThread");
-            unsafe {
-                TerminateJobObject(self.job, 1);
-                CloseHandle(info.hThread);
-                CloseHandle(info.hProcess);
-            }
-            return Err(error.into());
-        }
-        unsafe {
-            CloseHandle(info.hThread);
-        }
-        let process_handle = info.hProcess as usize;
+        let job = create_job(true)?;
+        let process = spawn_process(
+            None,
+            command_line(program, args)?,
+            cwd,
+            env,
+            [
+                input.as_raw_handle(),
+                out.as_raw_handle(),
+                err.as_raw_handle(),
+            ],
+            Some(self.token.as_raw_handle()),
+            &job,
+        )?;
         let waiter = thread::spawn(move || {
-            let status = unsafe { WaitForSingleObject(process_handle as HANDLE, INFINITE) };
-            let result = if status == WAIT_OBJECT_0 {
-                Ok(())
-            } else {
-                Err(last_error("WaitForSingleObject"))
-            };
+            let result = wait_for_exit(process);
             let _ = events.send(ProcessEvent::Exited);
             result
         });
@@ -405,22 +352,10 @@ impl Sandbox {
             Ok(ProcessEvent::TimedOut) | Err(mpsc::RecvTimeoutError::Timeout)
         );
         if cancelled || timed_out {
-            unsafe {
-                TerminateJobObject(self.job, 1);
-            }
+            terminate_job(&job);
         }
-        let waited = waiter.join().map_err(|_| "process wait failed")?;
-        let mut code = 1u32;
-        let exit_read = unsafe { GetExitCodeProcess(info.hProcess, &mut code) };
-        unsafe {
-            CloseHandle(info.hProcess);
-            CloseHandle(self.job);
-        }
-        self.job = null_mut();
-        waited?;
-        if exit_read == 0 {
-            return Err(last_error("GetExitCodeProcess").into());
-        }
+        let code = waiter.join().map_err(|_| "process wait failed")??;
+        drop(job);
         drop((input, out, err));
         if input_path.exists() {
             let _ = fs::remove_file(input_path);
@@ -436,16 +371,11 @@ impl Sandbox {
             }
             return Err("command cancelled".into());
         }
-        Ok((code as i32, a.0, b.0, timed_out, a.1, b.1))
+        Ok((code, a.0, b.0, timed_out, a.1, b.1))
     }
 
-    fn close(&mut self) -> io::Result<()> {
-        unsafe {
-            CloseHandle(self.token);
-            if !self.job.is_null() {
-                CloseHandle(self.job);
-            }
-        }
+    fn close(mut self) -> io::Result<()> {
+        drop(self.token);
         let mut failures = Vec::new();
         for marker in self.leases.drain(..).rev() {
             if let Err(error) = release_lease(&marker) {
@@ -477,13 +407,13 @@ fn last_error(operation: &str) -> io::Error {
         }),
     )
 }
-fn open_current_token(rights: u32) -> io::Result<HANDLE> {
+fn open_current_token(rights: u32) -> io::Result<OwnedHandle> {
     let mut token = null_mut();
     let process = unsafe { GetCurrentProcess() };
     if unsafe { OpenProcessToken(process, rights, &mut token) } == 0 {
         Err(last_error("OpenProcessToken"))
     } else {
-        Ok(token)
+        Ok(unsafe { OwnedHandle::from_raw_handle(token) })
     }
 }
 fn token_info(token: HANDLE, kind: i32) -> io::Result<Vec<u64>> {
@@ -930,19 +860,213 @@ fn acl_update(path: &Path, sid: *mut core::ffi::c_void, add: bool) -> io::Result
         Err(io::Error::from_raw_os_error(r as i32))
     }
 }
-fn set_inheritable(h: HANDLE) -> io::Result<()> {
-    use windows_sys::Win32::Foundation::{HANDLE_FLAG_INHERIT, SetHandleInformation};
-    if unsafe { SetHandleInformation(h, HANDLE_FLAG_INHERIT, HANDLE_FLAG_INHERIT) } == 0 {
-        Err(last_error("SetHandleInformation"))
-    } else {
-        Ok(())
+fn create_job(kill_on_close: bool) -> io::Result<OwnedHandle> {
+    let job = unsafe { CreateJobObjectW(null(), null()) };
+    if job.is_null() {
+        return Err(last_error("CreateJobObjectW"));
     }
+    let job = unsafe { OwnedHandle::from_raw_handle(job) };
+    if kill_on_close {
+        let mut limits: JOBOBJECT_EXTENDED_LIMIT_INFORMATION = unsafe { std::mem::zeroed() };
+        limits.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE;
+        if unsafe {
+            SetInformationJobObject(
+                job.as_raw_handle(),
+                JobObjectExtendedLimitInformation,
+                (&limits as *const JOBOBJECT_EXTENDED_LIMIT_INFORMATION).cast(),
+                std::mem::size_of_val(&limits) as u32,
+            )
+        } == 0
+        {
+            return Err(last_error("SetInformationJobObject"));
+        }
+    }
+    Ok(job)
 }
-fn clear_inheritable(h: HANDLE) {
-    use windows_sys::Win32::Foundation::{HANDLE_FLAG_INHERIT, SetHandleInformation};
-    unsafe {
-        SetHandleInformation(h, HANDLE_FLAG_INHERIT, 0);
+
+fn duplicate_inheritable(handle: HANDLE) -> io::Result<OwnedHandle> {
+    let process = unsafe { GetCurrentProcess() };
+    let mut duplicate = null_mut();
+    if unsafe {
+        DuplicateHandle(
+            process,
+            handle,
+            process,
+            &mut duplicate,
+            0,
+            1,
+            DUPLICATE_SAME_ACCESS,
+        )
+    } == 0
+    {
+        return Err(last_error("DuplicateHandle"));
     }
+    Ok(unsafe { OwnedHandle::from_raw_handle(duplicate) })
+}
+
+fn spawn_process(
+    application: Option<&Path>,
+    mut command: Vec<u16>,
+    cwd: &Path,
+    env: &HashMap<String, String>,
+    [stdin, stdout, stderr]: [HANDLE; 3],
+    token: Option<HANDLE>,
+    job: &OwnedHandle,
+) -> io::Result<OwnedHandle> {
+    // The helper's protocol pipes can also be inheritable. List only the
+    // command's stdio, without changing inheritance on the original handles.
+    let stdio = [
+        duplicate_inheritable(stdin)?,
+        duplicate_inheritable(stdout)?,
+        duplicate_inheritable(stderr)?,
+    ];
+    let handles = stdio.each_ref().map(AsRawHandle::as_raw_handle);
+    let env_block = environment_block(env);
+    let application = application.map(|path| wide(path.as_os_str()));
+    let application = application.as_ref().map_or(null(), |path| path.as_ptr());
+    let cwd = wide(cwd.as_os_str());
+
+    let mut size = 0;
+    unsafe {
+        InitializeProcThreadAttributeList(null_mut(), 1, 0, &mut size);
+    }
+    let mut attr_mem = vec![0u128; size.div_ceil(16)];
+    let attr = attr_mem.as_mut_ptr().cast();
+    if unsafe { InitializeProcThreadAttributeList(attr, 1, 0, &mut size) } == 0 {
+        return Err(last_error("InitializeProcThreadAttributeList"));
+    }
+    let created = (|| {
+        if unsafe {
+            UpdateProcThreadAttribute(
+                attr,
+                0,
+                PROC_THREAD_ATTRIBUTE_HANDLE_LIST as usize,
+                handles.as_ptr().cast(),
+                std::mem::size_of_val(&handles),
+                null_mut(),
+                null(),
+            )
+        } == 0
+        {
+            return Err(last_error("UpdateProcThreadAttribute"));
+        }
+        let mut startup: STARTUPINFOEXW = unsafe { std::mem::zeroed() };
+        startup.StartupInfo.cb = std::mem::size_of::<STARTUPINFOEXW>() as u32;
+        startup.StartupInfo.dwFlags = STARTF_USESTDHANDLES;
+        [
+            startup.StartupInfo.hStdInput,
+            startup.StartupInfo.hStdOutput,
+            startup.StartupInfo.hStdError,
+        ] = handles;
+        startup.lpAttributeList = attr;
+        let startup = (&startup as *const STARTUPINFOEXW).cast();
+        let flags = CREATE_SUSPENDED | CREATE_UNICODE_ENVIRONMENT | EXTENDED_STARTUPINFO_PRESENT;
+        let mut info: PROCESS_INFORMATION = unsafe { std::mem::zeroed() };
+        let (result, operation) = unsafe {
+            if let Some(token) = token {
+                (
+                    CreateProcessAsUserW(
+                        token,
+                        application,
+                        command.as_mut_ptr(),
+                        null(),
+                        null(),
+                        1,
+                        flags | CREATE_NEW_PROCESS_GROUP,
+                        env_block.as_ptr().cast(),
+                        cwd.as_ptr(),
+                        startup,
+                        &mut info,
+                    ),
+                    "CreateProcessAsUserW",
+                )
+            } else {
+                (
+                    CreateProcessW(
+                        application,
+                        command.as_mut_ptr(),
+                        null(),
+                        null(),
+                        1,
+                        flags,
+                        env_block.as_ptr().cast(),
+                        cwd.as_ptr(),
+                        startup,
+                        &mut info,
+                    ),
+                    "CreateProcessW",
+                )
+            }
+        };
+        if result == 0 {
+            Err(last_error(operation))
+        } else {
+            Ok(info)
+        }
+    })();
+    unsafe {
+        DeleteProcThreadAttributeList(attr);
+    }
+    let info = created?;
+    let process = unsafe { OwnedHandle::from_raw_handle(info.hProcess) };
+    let thread = unsafe { OwnedHandle::from_raw_handle(info.hThread) };
+    if unsafe { AssignProcessToJobObject(job.as_raw_handle(), process.as_raw_handle()) } == 0 {
+        let error = last_error("AssignProcessToJobObject");
+        unsafe {
+            TerminateProcess(process.as_raw_handle(), 1);
+        }
+        return Err(error);
+    }
+    if unsafe { ResumeThread(thread.as_raw_handle()) } == u32::MAX {
+        let error = last_error("ResumeThread");
+        terminate_job(job);
+        return Err(error);
+    }
+    Ok(process)
+}
+
+fn host_application(program: &str, env: &HashMap<String, String>) -> io::Result<PathBuf> {
+    if program.is_empty() || program.contains('\0') {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "invalid executable name",
+        ));
+    }
+    let mut executable = PathBuf::from(program);
+    if executable.components().count() != 1 || executable.has_root() {
+        if !program.to_ascii_lowercase().ends_with(".exe") {
+            let with_suffix = PathBuf::from(format!("{program}.exe"));
+            if with_suffix.is_file() {
+                return std::path::absolute(with_suffix);
+            }
+        }
+        return std::path::absolute(executable);
+    }
+    if !program.contains('.') {
+        executable.set_extension("exe");
+    }
+
+    let path = env.iter().find(|(key, _)| key.eq_ignore_ascii_case("PATH"));
+    let helper = std::env::current_exe()?;
+    let system_root = std::env::var_os("SystemRoot").map(PathBuf::from);
+    let parent_path = std::env::var_os("PATH");
+    path.into_iter()
+        .flat_map(|(_, value)| std::env::split_paths(value))
+        .chain(helper.parent().map(Path::to_path_buf))
+        .chain(system_root.as_ref().map(|root| root.join("System32")))
+        .chain(system_root)
+        .chain(parent_path.iter().flat_map(std::env::split_paths))
+        .filter(|dir| !dir.as_os_str().is_empty())
+        .map(|dir| dir.join(&executable))
+        .find(|candidate| candidate.is_file())
+        .map(std::path::absolute)
+        .transpose()?
+        .ok_or_else(|| {
+            io::Error::new(
+                io::ErrorKind::NotFound,
+                format!("executable not found: {program}"),
+            )
+        })
 }
 fn environment_block(env: &HashMap<String, String>) -> Vec<u16> {
     let mut entries = env
@@ -957,7 +1081,13 @@ fn environment_block(env: &HashMap<String, String>) -> Vec<u16> {
         .join("\0");
     text.encode_utf16().chain([0, 0]).collect()
 }
-fn command_line(program: &str, args: &[String]) -> Vec<u16> {
+fn command_line(program: &str, args: &[String]) -> io::Result<Vec<u16>> {
+    if program.contains('\0') || args.iter().any(|arg| arg.contains('\0')) {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "command contains a NUL character",
+        ));
+    }
     let mut all = vec![program.to_owned()];
     all.extend(args.iter().cloned());
     let mut out = String::new();
@@ -967,7 +1097,57 @@ fn command_line(program: &str, args: &[String]) -> Vec<u16> {
         }
         out.push_str(&quote_arg(arg));
     }
-    out.encode_utf16().chain(Some(0)).collect()
+    Ok(out.encode_utf16().chain(Some(0)).collect())
+}
+fn batch_command_line(script: &Path, args: &[String]) -> io::Result<Vec<u16>> {
+    let script = script.to_string_lossy();
+    if script.contains(['\0', '"', '^', '%'])
+        || args.iter().any(|arg| arg.contains(['\0', '\r', '\n']))
+    {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "invalid batch script path or argument",
+        ));
+    }
+    let mut command = format!("cmd.exe /e:on /v:off /d /c \"\"{script}\"");
+    for arg in args {
+        command.push(' ');
+        let quoted = arg.is_empty()
+            || arg.ends_with('\\')
+            || arg.chars().any(|ch| {
+                ch.is_control()
+                    || (ch.is_ascii()
+                        && !ch.is_ascii_alphanumeric()
+                        && !r"#$*+-./:?@\_".contains(ch))
+            });
+        if quoted {
+            command.push('"');
+        }
+        let mut backslashes = 0;
+        for ch in arg.chars() {
+            match ch {
+                '\\' => backslashes += 1,
+                '"' => {
+                    command.extend(std::iter::repeat_n('\\', backslashes));
+                    command.push('"');
+                    backslashes = 0;
+                }
+                '%' => {
+                    // Insert an empty expansion to prevent cmd from expanding the argument.
+                    command.push_str("%%cd:~,");
+                    backslashes = 0;
+                }
+                _ => backslashes = 0,
+            }
+            command.push(ch);
+        }
+        if quoted {
+            command.extend(std::iter::repeat_n('\\', backslashes));
+            command.push('"');
+        }
+    }
+    command.push('"');
+    Ok(command.encode_utf16().chain(Some(0)).collect())
 }
 fn quote_arg(arg: &str) -> String {
     if !arg.is_empty() && !arg.chars().any(|c| c == ' ' || c == '\t' || c == '"') {
