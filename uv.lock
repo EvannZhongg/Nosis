@@ -1585,6 +1585,23 @@ wheels = [
 ]
 
 [[package]]
+name = "nimble-python"
+version = "1.6.0"
+source = { registry = "https://pypi.org/simple" }
+dependencies = [
+    { name = "anyio" },
+    { name = "distro" },
+    { name = "httpx" },
+    { name = "pydantic" },
+    { name = "sniffio" },
+    { name = "typing-extensions" },
+]
+sdist = { url = "https://files.pythonhosted.org/packages/c4/91/988c3173670bb1f1682ba497f5aeecf58ebfd9072253b3ef3f126d46e77f/nimble_python-1.6.0.tar.gz", hash = "sha256:f746b55244034e2ec427ed04c8fe0a5ff8f05d78e4a0e94ffa6870493b90734f", size = 325482, upload-time = "2026-09-07T13:54:48.917Z" }
+wheels = [
+    { url = "https://files.pythonhosted.org/packages/af/2d/e95228afc8b64bfa0a5327978a44ae9d57b16f633caef16b7f7aa49a3260/nimble_python-1.6.0-py3-none-any.whl", hash = "sha256:b0f0700232e19d45e59dd24fd748c5b0f9bd796520aa878e3a2ef2c7ef82a2d1", size = 265483, upload-time = "2026-09-07T13:54:49.907Z" },
+]
+
+[[package]]
 name = "nosis-agent"
 version = "0.1.2"
 source = { editable = "." }
@@ -1616,6 +1633,9 @@ server = [
     { name = "python-multipart" },
     { name = "uvicorn" },
     { name = "websockets" },
+]
+webrouter = [
+    { name = "webrouter" },
 ]
 
 [package.dev-dependencies]
@@ -1652,9 +1672,10 @@ requires-dist = [
     { name = "tiktoken", specifier = ">=0.14.0" },
     { name = "tzdata", specifier = ">=2022.1" },
     { name = "uvicorn", marker = "extra == 'server'", specifier = ">=0.30" },
+    { name = "webrouter", marker = "extra == 'webrouter'", specifier = ">=0.17,<0.19" },
     { name = "websockets", marker = "extra == 'server'", specifier = ">=13" },
 ]
-provides-extras = ["server"]
+provides-extras = ["webrouter", "server"]
 
 [package.metadata.requires-dev]
 dev = [
@@ -2738,6 +2759,20 @@ wheels = [
 ]
 
 [[package]]
+name = "tavily-python"
+version = "0.8.5"
+source = { registry = "https://pypi.org/simple" }
+dependencies = [
+    { name = "httpx" },
+    { name = "requests" },
+    { name = "tiktoken" },
+]
+sdist = { url = "https://files.pythonhosted.org/packages/2f/39/3aff85cb3b45cab3ef9578560364b893baa34e79744e99567a825dbadf57/tavily_python-0.8.5.tar.gz", hash = "sha256:1795965c3ffe5654856244d637daa816a4ee947aca57d0588b731c69e75e71fe", size = 35634, upload-time = "2026-10-06T15:11:34.827Z" }
+wheels = [
+    { url = "https://files.pythonhosted.org/packages/2f/c5/fc13567e2a1d3671f51252d44f580bf3ab3c0a6ec90a6553f5c67ba87208/tavily_python-0.8.5-py3-none-any.whl", hash = "sha256:f8d2880f5aa67cf3ee2eb1f7c9336ea50dc331eb1e406688391badb0140599a7", size = 24629, upload-time = "2026-10-06T15:11:33.854Z" },
+]
+
+[[package]]
 name = "tiktoken"
 version = "0.14.0"
 source = { registry = "https://pypi.org/simple" }
@@ -2896,6 +2931,22 @@ dependencies = [
 sdist = { url = "https://files.pythonhosted.org/packages/5d/ad/04bbb797c84fc1f26cb171f7394716f4865ffb8d8c5e1eef42565c2dfa6b/uvicorn-0.53.0.tar.gz", hash = "sha256:a9356f0cb89b3b8621529c5d5eebd69bfe154f4c3f68b4cf2de47e45fa855c2e", size = 110881, upload-time = "2026-09-14T07:44:23.815Z" }
 wheels = [
     { url = "https://files.pythonhosted.org/packages/76/18/0eea75741ee812e9f598b687619ce2454f6c3a1c5cd21ea990ec6bd26f45/uvicorn-0.53.0-py3-none-any.whl", hash = "sha256:e8dca71ec86dce5f04e333f0d56cdedf942446e6643b9cea1af0d6d3a02cb03e", size = 87081, upload-time = "2026-09-14T07:44:22.179Z" },
+]
+
+[[package]]
+name = "webrouter"
+version = "0.18.0"
+source = { registry = "https://pypi.org/simple" }
+dependencies = [
+    { name = "httpx" },
+    { name = "nimble-python" },
+    { name = "pydantic" },
+    { name = "tavily-python" },
+    { name = "typing-extensions" },
+]
+sdist = { url = "https://files.pythonhosted.org/packages/f8/d3/16f77631fd75434e42e72bcdfe69414ea4cc4761c151d8642a5ffc16fc3c/webrouter-0.18.0.tar.gz", hash = "sha256:e7abdac73f1779f75d6e63322e9bbed72acc421fcb933f3aeb1857ef0beeda10", size = 2711640, upload-time = "2026-12-07T14:27:29.17Z" }
+wheels = [
+    { url = "https://files.pythonhosted.org/packages/21/7b/a74ccb69851342d33ca6aa1e1aec62b848bfff41ebf2df9d9d88fb1252d2/webrouter-0.18.0-py3-none-any.whl", hash = "sha256:ae70d0ae4b45db689569fc39924ab84844c0ab355ea54ec838b0a2fc50cf6ebc", size = 2231937, upload-time = "2026-12-07T14:27:27.537Z" },
 ]
 
 [[package]]

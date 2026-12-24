@@ -997,6 +997,14 @@ class ToolSettingsTest(unittest.TestCase):
         self.assertEqual(initialize_config_directory(self.root), ())
         self.assertEqual(self.path.read_bytes(), before)
 
+    def test_selects_webrouter_without_a_key(self) -> None:
+        self.document["web_search"]["provider"] = "webrouter"
+        with patch.dict(os.environ, {"EXA_API_KEY": "synthetic-key"}):
+            config = self.load()
+        self.assertEqual(config.provider, "webrouter")
+        self.assertIsNone(config.api_key)
+        self.assertEqual(load_tool_settings(self.path).web_fetch.provider, "direct")
+
     def test_resolves_only_the_selected_provider_key(self) -> None:
         for provider in ("exa", "deepseek", "keenable"):
             with self.subTest(provider=provider), patch.dict(os.environ, {"SEARCH_KEY": "secret"}):

@@ -33,6 +33,7 @@ dependencies = [
 ]
 
 [project.optional-dependencies]
+webrouter = ["webrouter>=0.17,<0.19"]
 server = ["fastapi>=0.115", "uvicorn>=0.30", "websockets>=13", "python-multipart>=0.0.9"]
 
 [dependency-groups]
