@@ -10,6 +10,9 @@
       },
       "keenable": {
         "key": "${KEENABLE_API_KEY}"
+      },
+      "searchapi": {
+        "key": "${SEARCHAPI_API_KEY}"
       }
     }
   },
