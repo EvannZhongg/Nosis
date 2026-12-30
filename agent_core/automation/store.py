@@ -7,7 +7,9 @@ from dataclasses import asdict
 from pathlib import Path
 
 from ..jsonl import prepare_append
-from .models import AgentTurnAction, Automation, AutomationRun, _dt, _parse_dt, parse_trigger_input, trigger_to_dict
+from .models import (
+    AgentTurnAction, Automation, AutomationRun, ProbeTrigger, _dt, _parse_dt, parse_trigger_input, trigger_to_dict,
+)
 
 
 def automation_to_dict(task: Automation) -> dict:
@@ -22,6 +24,8 @@ def automation_to_dict(task: Automation) -> dict:
 
 def run_to_dict(run: AutomationRun) -> dict:
     result = asdict(run)
+    # The dispatch record already contains the action alongside the run.
+    result.pop("queued_action")
     for key in ("scheduled_for", "started_at", "finished_at"):
         result[key] = _dt(getattr(run, key))
     if run.status != "queued" and not (run.status == "failed" and run.started_at is None):
@@ -88,12 +92,18 @@ class AutomationStore:
                 self.inbox.pop(key, None)
                 self.pending_ids.pop(key, None)
                 self.recent.pop(key, None)
+            # Another process editing the prompt cannot see the scheduler's in-memory progress.
+            if (record["op"] == "update" and previous and isinstance(task.trigger, ProbeTrigger)
+                    and not task.needs_rescheduling(previous)):
+                task.next_run_at = previous.next_run_at
             self.tasks[key] = task
         if record["op"] == "receive":
             key = record["automation_id"]
             task = self.tasks[key]
-            for name, value in record["state"].items():
-                setattr(task, name, _parse_dt(value) if name == "next_run_at" else value)
+            state = record["state"]
+            for name in ("matched", "trigger_error", "cursor", "truncated"):
+                if name in state:
+                    setattr(task, name, state[name])
             for event in record["events"]:
                 self.inbox[key].append(event)
                 if "eventId" in event:
@@ -106,6 +116,8 @@ class AutomationStore:
             self.runs[run.run_id] = run
             if record["op"] == "dispatch":
                 key = run.automation_id
+                if run.status == "queued" and run.events:
+                    run.queued_action = self.tasks[key].action
                 for _ in run.events:
                     event = self.inbox[key].popleft()
                     if "eventId" in event:

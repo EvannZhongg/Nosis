@@ -17,7 +17,7 @@ from . import schedule
 from .models import (
     AgentTurnAction, Automation, AutomationRun, AutomationRunner,
     IntervalTrigger, McpEventTrigger, OneShotTrigger, ProbeTrigger, TimeTrigger, Trigger,
-    _dt, _require_aware, parse_automation_enabled_input, parse_automation_id_input,
+    _require_aware, parse_automation_enabled_input, parse_automation_id_input,
     parse_automation_prompt_input, parse_automation_title_input, parse_max_runs_input,
 )
 from .store import AutomationStore, automation_to_dict, run_to_dict
@@ -38,6 +38,15 @@ _UNSET = _Unset()
 def _initial_time(trigger: Trigger, end_at: datetime | None, now: datetime) -> datetime | None:
     after = now if isinstance(trigger, (IntervalTrigger, ProbeTrigger)) else now - timedelta(seconds=1)
     return schedule.next_occurrence(trigger, end_at, after)
+
+
+def _scheduled_view(task: Automation, now: datetime) -> Automation:
+    # Readers outside the scheduler only have the last persisted schedule. Never skip
+    # an overdue check by advancing the actual task during a read.
+    if isinstance(task.trigger, ProbeTrigger) and task.next_run_at is not None and task.next_run_at < now:
+        upcoming = schedule.next_probe_time(task.trigger, task.next_run_at, now, task.end_at)
+        return replace(task, next_run_at=upcoming)
+    return task
 
 
 class AutomationService:
@@ -63,7 +72,8 @@ class AutomationService:
     def automations(self) -> list[Automation]:
         with self._lock:
             self.store.sync()
-            return list(self.store.tasks.values())
+            now = datetime.now(timezone.utc)
+            return [_scheduled_view(task, now) for task in self.store.tasks.values()]
 
     @property
     def runs(self) -> list[AutomationRun]:
@@ -78,18 +88,18 @@ class AutomationService:
             automation = self.store.tasks.get(automation_id)
             if automation is None:
                 raise ValueError("automation not found")
-            return automation
+            return _scheduled_view(automation, datetime.now(timezone.utc))
 
     def list_automations(self, *, include_inactive: bool = False) -> list[Automation]:
         with self._lock:
-            self.store.sync()
+            tasks = self.automations
             active_ids = {
                 run.automation_id for run in self.store.runs.values()
                 if run.status in {"queued", "running"}
             }
             now = datetime.now(timezone.utc)
             automations = [
-                automation for automation in self.store.tasks.values()
+                automation for automation in tasks
                 if include_inactive or automation.automation_id in active_ids or (
                     automation.active(now)
                     and (automation.next_run_at is not None or isinstance(automation.trigger, McpEventTrigger))
@@ -153,10 +163,7 @@ class AutomationService:
                 updated.max_runs = parse_max_runs_input(max_runs)
             if updated.exhausted:
                 updated.next_run_at = None
-            elif (
-                updated.trigger != task.trigger or updated.end_at != task.end_at
-                or task.exhausted or (updated.enabled and not task.enabled)
-            ):
+            elif updated.needs_rescheduling(task):
                 updated.next_run_at = _initial_time(updated.trigger, updated.end_at, datetime.now(timezone.utc))
             self.store.append({"op": "update", "automation": automation_to_dict(updated)})
             self._wake.set()
@@ -216,24 +223,21 @@ class AutomationService:
             task = self.store.tasks.get(key)
             if not task or not task.active(now) or task.trigger != previous.trigger or task.next_run_at != previous.next_run_at:
                 continue
-            # Keep the original period when a check completes between two scheduler ticks.
             due = task.next_run_at
             assert due is not None and isinstance(task.trigger, ProbeTrigger)
-            period = timedelta(seconds=task.trigger.seconds)
-            upcoming = due + max(1, (now - due) // period) * period
-            if upcoming < now:
-                upcoming += period
-            state = {"next_run_at": _dt(upcoming if task.end_at is None or upcoming <= task.end_at else None)}
             events = []
             try:
                 matched, data = future.result()
             except Exception as exc:
-                state["trigger_error"] = str(exc)
+                matched, error = task.matched, str(exc)
             else:
-                state.update(matched=matched, trigger_error=None)
+                error = None
                 if matched and not task.matched:
                     events.append({"data": data, "timestamp": now.isoformat()})
-            self.store.append({"op": "receive", "automation_id": key, "state": state, "events": events})
+            if matched != task.matched or error != task.trigger_error:
+                state = {"matched": matched, "trigger_error": error}
+                self.store.append({"op": "receive", "automation_id": key, "state": state, "events": events})
+            task.next_run_at = schedule.next_probe_time(task.trigger, due, now, task.end_at)
 
     def _due(self, task: Automation, now: datetime) -> AutomationRun | None:
         key = task.automation_id
@@ -277,6 +281,8 @@ class AutomationService:
             updated.run_count += 1
             if updated.exhausted:
                 updated.next_run_at = None
+            if events:
+                run.queued_action = task.action
             self._pending.add(key)
         self.store.append({"op": "dispatch", "automation": automation_to_dict(updated), "run": run_to_dict(run)})
         return run
@@ -354,8 +360,9 @@ class AutomationService:
                     continue
                 task = self.store.tasks.get(run.automation_id)
                 if run.status == "queued" and run.events and task and task.enabled and self.runner:
+                    assert run.queued_action is not None
                     self._pending.add(task.automation_id)
-                    queued.append((task, run))
+                    queued.append((replace(task, action=run.queued_action), run))
                     continue
                 run.status = "interrupted"
                 run.error = "automation service stopped before the run finished"

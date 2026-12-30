@@ -52,11 +52,17 @@ for line in sys.stdin:
             })
         elif method == "events/stream":
             meta = {"io.modelcontextprotocol/subscriptionId": key}
+            disconnect = params["arguments"].get("topic") == "disconnect"
+            resumed = disconnect and params["cursor"] == "alive"
             emit(method="notifications/events/active", params={
-                "_meta": meta, "cursor": None, "truncated": False, "heartbeatMs": 30000,
+                "_meta": meta, "cursor": params["cursor"], "truncated": False, "heartbeatMs": 30000,
             })
             emit(method="notifications/events/event", params={**event, "_meta": meta, "cursor": "after"})
-            emit(method="notifications/events/heartbeat", params={"_meta": meta, "cursor": "alive"})
+            emit(method="notifications/events/heartbeat", params={
+                "_meta": meta, "cursor": "resumed" if resumed else "alive",
+            })
+            if disconnect and not resumed:
+                break
         elif method == "events/subscribe":
             if params["arguments"].get("topic") == "reject":
                 emit(id=key, error={"code": -32027, "message": str(params["delivery"])})

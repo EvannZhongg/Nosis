@@ -35,6 +35,15 @@ def next_occurrence(
     return candidate
 
 
+def next_probe_time(trigger: ProbeTrigger, due: datetime, now: datetime, end_at: datetime | None) -> datetime | None:
+    """Advance at least one interval without drifting when a check finishes between ticks."""
+    period = timedelta(seconds=trigger.seconds)
+    upcoming = due + max(1, (now - due) // period) * period
+    if upcoming < now:
+        upcoming += period
+    return upcoming if end_at is None or upcoming <= end_at else None
+
+
 def missed(trigger: Trigger, scheduled_for: datetime, now: datetime) -> str | None:
     if isinstance(trigger, CronTrigger) and scheduled_for < now - timedelta(minutes=1):
         return "missed cron occurrence"

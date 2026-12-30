@@ -132,6 +132,12 @@ class Automation:
     def active(self, now: datetime) -> bool:
         return self.enabled and not self.exhausted and (self.end_at is None or now <= self.end_at)
 
+    def needs_rescheduling(self, previous: Automation) -> bool:
+        return (
+            self.trigger != previous.trigger or self.end_at != previous.end_at
+            or self.exhausted != previous.exhausted or (self.enabled and not previous.enabled)
+        )
+
     def __post_init__(self) -> None:
         parse_max_runs_input(self.max_runs)
         if self.end_at is not None:
@@ -153,6 +159,7 @@ class AutomationRun:
     status: str = "queued"
     error: str | None = None
     events: list[dict] = field(default_factory=list)
+    queued_action: AgentTurnAction | None = None
 
 
 AutomationRunner = Callable[[Automation, AutomationRun, Callable[[], None]], Future[None]]

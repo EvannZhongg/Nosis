@@ -4,6 +4,7 @@ import sys
 import time
 from concurrent.futures import Future
 from contextlib import asynccontextmanager
+from dataclasses import replace
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from unittest.mock import Mock, patch
@@ -64,6 +65,37 @@ def test_buffer_merge_dedup_and_recovery(tmp_path):
     restored = AutomationService(path).automations[0]
     assert restored.truncated and restored.cursor == "three"
     assert restored.run_count == 2
+
+
+def test_recovery_uses_dispatched_instructions_without_reverting_task_edits(tmp_path):
+    path = tmp_path / "automation.jsonl"
+    pending = Future()
+    service = AutomationService(path, runner=lambda *_: pending)
+    task = create(service, tmp_path, McpEventTrigger("s", "new"))
+    service.receive_events(task, [event("queued")], "one")
+    run, = service.poll_once()
+    edited = service.update_automation(task.automation_id, prompt="new instructions")
+    service.receive_events(edited, [event("later")], "two")
+    service.close()
+    pending.cancel()
+
+    submitted = []
+    def submit(task, run, started):
+        submitted.append((task.action.prompt, run.turn_id, run.events))
+        started()
+        future = Future()
+        future.set_result(None)
+        return future
+
+    restarted = AutomationService(path, runner=submit)
+    try:
+        restarted._recover()
+        assert submitted == [("local prompt only", run.turn_id, [event("queued")])]
+        later, = restarted.poll_once()
+        assert submitted[1] == ("new instructions", later.turn_id, [event("later")])
+        assert restarted.automations[0].action == edited.action
+    finally:
+        restarted.close()
 
 
 def test_burst_preserves_pending_ids_and_the_last_committed_cursor(tmp_path):
@@ -244,12 +276,204 @@ def test_probe_edges_survive_errors_and_restart(tmp_path):
         service.close()
 
 
+def test_probe_only_journals_transitions_and_rising_edge_data(tmp_path):
+    path = tmp_path / "automation.jsonl"
+
+    def check(task):
+        if isinstance(result, Exception):
+            raise result
+        return result, {"sample": index}
+
+    pending = Future()
+    service = AutomationService(path, runner=lambda *_: pending, probe=check)
+    task = create(service, tmp_path, ProbeTrigger("probe.py", 10))
+    try:
+        due = task.next_run_at
+        for index, result in enumerate([
+            False, False, True, True, ValueError("bad"), ValueError("bad"),
+            ValueError("different"), True, True, False, False,
+        ]):
+            before = path.stat().st_size
+            service.poll_once(due)
+            service._checks[task.automation_id][1].exception(timeout=2)
+            service.poll_once(due + timedelta(milliseconds=50))
+            due += timedelta(seconds=10)
+            assert service.automations[0].next_run_at == due
+            if index in {0, 1, 3, 5, 8, 10}:
+                assert path.stat().st_size == before
+        records = [json.loads(line) for line in path.read_text(encoding="utf-8").splitlines()]
+        changes = [r for r in records if r["op"] == "receive"]
+        assert [r["state"] for r in changes] == [
+            {"matched": True, "trigger_error": error} for error in (None, "bad", "different", None)
+        ] + [{"matched": False, "trigger_error": None}]
+        assert [e["data"] for r in changes for e in r["events"]] == [{"sample": 2}]
+        assert len(service.runs) == 1
+    finally:
+        pending.set_result(None)
+        service.close()
+
+
+def test_probe_readers_project_schedule_without_skipping_or_repeating_checks(tmp_path):
+    path = tmp_path / "automation.jsonl"
+    probe = Mock(return_value=(False, None))
+    service = AutomationService(path, probe=probe)
+    task = create(service, tmp_path, ProbeTrigger("probe.py", 10))
+    key = task.automation_id
+    service.close()
+
+    service = AutomationService(path, probe=probe)
+    reader = AutomationService(path)
+    try:
+        now = task.next_run_at + timedelta(days=1, seconds=3)
+        upcoming = now + timedelta(seconds=7)
+        with patch("agent_core.automation.service.datetime", wraps=datetime) as clock:
+            clock.now.return_value = now
+            for current in (service, reader):
+                assert current.automations[0].next_run_at == upcoming
+                assert current.get_automation(key).next_run_at == upcoming
+                assert current.list_automations()[0].next_run_at == upcoming
+            service.poll_once(now)
+            service._checks[key][1].result(timeout=2)
+            reader.update_automation(key, title="edited")
+            service.poll_once(now)
+            assert key not in service._checks
+            assert service.automations[0].title == "edited"
+            assert service.store.tasks[key].next_run_at == upcoming
+            reader.update_automation(key, prompt="updated")
+            service.poll_once(upcoming - timedelta(milliseconds=1))
+            assert probe.call_count == 1
+            service.poll_once(upcoming)
+            service._checks[key][1].result(timeout=2)
+            assert probe.call_count == 2
+            assert probe.call_args.args[0].action.prompt == "updated"
+    finally:
+        reader.close()
+        service.close()
+
+
 def peer(tmp_path, mode, capabilities=None):
     config = McpServerConfig(
         "test", "stdio", command=sys.executable,
         args=(str(Path(__file__).with_name("fake_mcp_events.py")), str(tmp_path / "requests"), mode),
     )
     return McpEvents(lambda: McpConfig(True, (config,)), capabilities=capabilities)
+
+
+def test_stream_reconnects_from_last_committed_cursor_after_task_edit(tmp_path):
+    service = AutomationService(tmp_path / "automation.jsonl", events=peer(tmp_path, "push"))
+    task = create(service, tmp_path, McpEventTrigger("test", "changed", {"topic": "disconnect"}))
+    # Replacing the stored task leaves the original watcher with an older object.
+    original = service.receive_events
+    def receive(subscription, batch, cursor, *args, **kwargs):
+        if cursor == "after":
+            service.update_automation(task.automation_id, title="edited")
+        return original(subscription, batch, cursor, *args, **kwargs)
+
+    try:
+        with patch.object(service, "receive_events", receive):
+            service.poll_once()
+        deadline = time.monotonic() + 10
+        while service.automations[0].cursor != "resumed":
+            assert time.monotonic() < deadline, service.automations[0].trigger_error
+            time.sleep(0.02)
+        assert service.automations[0].trigger_error is None
+        assert len(service.store.inbox[task.automation_id]) == 1
+    finally:
+        service.close()
+    frames = [json.loads(line) for line in (tmp_path / "requests").read_text().splitlines()]
+    assert [f["params"]["cursor"] for f in frames if f["method"] == "events/stream"] == [None, "alive"]
+
+
+def test_reconcile_tracks_only_the_resolved_server_and_stops_on_config_errors(tmp_path):
+    server = McpServerConfig("s", "streamable_http", url="https://example.org", headers={"key": "first"})
+    other = replace(server, name="other")
+    configured = Mock(return_value=McpConfig(True, (server, other)))
+    events = McpEvents(configured)
+    service = AutomationService(tmp_path / "automation.jsonl")
+    task = create(service, tmp_path, McpEventTrigger("s", "changed"))
+    started, stopped = [], []
+
+    async def subscribe(config, task, commit, capabilities):
+        started.append(config)
+        try:
+            await asyncio.Event().wait()
+        finally:
+            stopped.append(config)
+            commit([event("stale")], "late")
+
+    async def sync():
+        events._reconcile(service.automations, service.receive_events)
+        await asyncio.sleep(0)
+
+    async def exercise():
+        await sync()
+        configured.return_value = McpConfig(True, (server, replace(other, enabled=False)))
+        await sync()
+        assert started == [server] and not stopped
+        server.headers["key"] = "second"
+        await sync()
+        assert [config.headers["key"] for config in started] == ["first", "second"]
+        assert stopped == started[:1]
+        for disabled in (McpConfig(False, (server,)), McpConfig(True, (replace(server, enabled=False),)), McpConfig(True)):
+            configured.return_value = disabled
+            await sync()
+            assert stopped == started
+            assert "disabled or unknown" in service.automations[0].trigger_error
+            configured.return_value = McpConfig(True, (server,))
+            await sync()
+            assert len(started) == len(stopped) + 1
+        configured.side_effect = ValueError("invalid configuration")
+        await sync()
+        assert stopped == started
+        assert service.automations[0].trigger_error == "invalid configuration"
+        assert not service.store.inbox[task.automation_id]
+        assert service.automations[0].cursor is None
+
+    with patch("agent_core.mcp.events._subscribe", subscribe):
+        asyncio.run(exercise())
+    service.close()
+
+
+def test_watch_retries_only_disconnects_and_cancels_pending_backoff(tmp_path):
+    server = McpServerConfig("s", "stdio", command="test")
+    events = McpEvents(lambda: McpConfig(True, (server,)))
+    service = AutomationService(tmp_path / "automation.jsonl")
+    create(service, tmp_path, McpEventTrigger("s", "changed"))
+
+    async def exercise():
+        sleeping = asyncio.Event()
+        delays = []
+
+        async def sleep(delay):
+            delays.append(delay)
+            if len(delays) == 3:
+                sleeping.set()
+                await asyncio.Event().wait()
+
+        async def subscribe(config, task, commit, capabilities):
+            if len(delays) == 2:
+                assert commit([], "connected")
+            raise TimeoutError("lost connection")
+
+        with patch("agent_core.mcp.events._subscribe", subscribe), patch("asyncio.sleep", sleep):
+            events._reconcile(service.automations, service.receive_events)
+            await asyncio.wait_for(sleeping.wait(), 2)
+            watcher, = events._watchers
+            events._reconcile([], service.receive_events)
+            await asyncio.gather(watcher, return_exceptions=True)
+            assert watcher.cancelled()
+            assert delays == [1, 2, 1]
+            assert service.automations[0].cursor == "connected"
+        with patch("agent_core.mcp.events._subscribe", side_effect=ValueError("bad event")) as attempt:
+            events._reconcile(service.automations, service.receive_events)
+            await asyncio.wait_for(asyncio.gather(*events._watchers), 2)
+            events._reconcile(service.automations, service.receive_events)
+            assert service.automations[0].trigger_error == "bad event"
+            assert not events._watchers
+            attempt.assert_awaited_once()
+
+    asyncio.run(exercise())
+    service.close()
 
 
 @pytest.mark.parametrize(("offered", "streaming", "mode"), [

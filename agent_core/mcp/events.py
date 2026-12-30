@@ -9,7 +9,7 @@ import secrets
 import threading
 from collections.abc import Awaitable, Callable, Mapping
 from contextlib import AbstractAsyncContextManager
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Literal
@@ -17,7 +17,7 @@ from urllib.parse import urlsplit
 
 from ..automation.models import Automation, McpEventTrigger
 from .config import McpConfig, McpServerConfig
-from .errors import exception_message
+from .errors import exception_message, unwrap_exception_group
 
 
 EventDeliveryMode = Literal["poll", "push", "webhook"]
@@ -191,7 +191,17 @@ async def _webhook(session, params: dict, timeout: int, receiver: WebhookReceive
                 }, timeout)
 
 
-async def _subscribe(config: McpServerConfig, task: Automation, receive: Callable,
+def _disconnected(error: Exception) -> bool:
+    from httpx2 import TransportError
+    from mcp import MCPError, types
+
+    cause = unwrap_exception_group(error)
+    return isinstance(cause, (ConnectionError, TimeoutError, EOFError, TransportError)) or (
+        isinstance(cause, MCPError) and cause.code in {types.CONNECTION_CLOSED, types.REQUEST_TIMEOUT}
+    )
+
+
+async def _subscribe(config: McpServerConfig, task: Automation, commit: Callable,
                      capabilities: McpEventCapabilities) -> None:
     from jsonschema import Draft202012Validator
     from referencing import Registry
@@ -201,14 +211,13 @@ async def _subscribe(config: McpServerConfig, task: Automation, receive: Callabl
     assert isinstance(trigger, McpEventTrigger)
     queue = asyncio.Queue()
     connection = McpConnection(config, Path(task.workspace), events=queue)
-    cursor = task.cursor
     mode: EventDeliveryMode | None = None
     try:
         async with connection.startup() as session:
             items = await _list(session, config, capabilities)
         item = _select(items, trigger)
         validator = Draft202012Validator(item["payloadSchema"], registry=Registry())
-        params = {"name": trigger.name, "arguments": trigger.arguments, "cursor": cursor}
+        params = {"name": trigger.name, "arguments": trigger.arguments, "cursor": task.cursor}
         timeout = config.call_timeout_seconds
         mode = item["delivery"]
         if mode == "webhook":
@@ -220,7 +229,8 @@ async def _subscribe(config: McpServerConfig, task: Automation, receive: Callabl
         try:
             async for page in source:
                 if "error" in page:
-                    receive(task, [], cursor, error=page["error"])
+                    if not commit([], task.cursor, error=page["error"]):
+                        return
                     continue
                 batch = []
                 for raw in page["events"]:
@@ -236,15 +246,16 @@ async def _subscribe(config: McpServerConfig, task: Automation, receive: Callabl
                 position = page["cursor"]
                 if position is not None and not isinstance(position, str):
                     raise ValueError("invalid MCP event cursor")
-                if not receive(task, batch, position, page["truncated"]):
+                if not commit(batch, position, page["truncated"]):
                     return
-                cursor = position
         finally:
             await source.aclose()
     except Exception as error:
+        if mode != "webhook":
+            raise
         # A gateway or an RPC error can echo the callback URL and signing secret.
-        detail = "MCP event subscription failed" if mode == "webhook" else exception_message(error)[:512]
-        receive(task, [], cursor, error=detail)
+        failure = ConnectionError if _disconnected(error) else RuntimeError
+        raise failure("MCP event subscription failed") from None
     finally:
         await connection.close()
 
@@ -257,7 +268,7 @@ class McpEvents:
         self._loop: asyncio.AbstractEventLoop | None = None
         self._thread: threading.Thread | None = None
         self._watchers: set[asyncio.Task] = set()
-        self._subscriptions: dict[str, tuple[McpEventTrigger, asyncio.Task]] = {}
+        self._subscriptions: dict[str, tuple[McpEventTrigger, McpServerConfig, asyncio.Task]] = {}
 
     def _servers(self) -> dict[str, McpServerConfig]:
         config = self._configured()
@@ -299,30 +310,60 @@ class McpEvents:
         self._loop.call_soon_threadsafe(self._reconcile, tasks, receive)
 
     def _reconcile(self, tasks: list[Automation], receive: Callable) -> None:
+        config_error = None
+        try:
+            servers = self._servers() if tasks else {}
+        except Exception as error:
+            servers = {}
+            config_error = exception_message(error)[:512]
         desired = {task.automation_id: task for task in tasks}
-        for key, (trigger, subscription) in list(self._subscriptions.items()):
+        for key, (trigger, config, subscription) in list(self._subscriptions.items()):
             # Pause and resume can both be committed between two polls.
             target = desired.get(key)
-            if (target is None or target.trigger != trigger
+            if (target is None or target.trigger != trigger or servers.get(trigger.server) != config
                     or (subscription.done() and target.trigger_error is None)):
                 subscription.cancel()
                 del self._subscriptions[key]
         for key, task in desired.items():
-            if key not in self._subscriptions:
-                watcher = asyncio.create_task(self._watch(task, receive))
-                self._subscriptions[key] = task.trigger, watcher
-                self._watchers.add(watcher)
-                watcher.add_done_callback(self._watchers.discard)
-
-    async def _watch(self, task: Automation, receive: Callable) -> None:
-        try:
-            servers = self._servers()
+            if key in self._subscriptions:
+                continue
             config = servers.get(task.trigger.server)
             if config is None:
-                raise ValueError(f"MCP server is disabled or unknown: {task.trigger.server}")
-            await _subscribe(config, task, receive, self._capabilities)
-        except Exception as error:
-            receive(task, [], task.cursor, error=exception_message(error)[:512])
+                detail = config_error or f"MCP server is disabled or unknown: {task.trigger.server}"
+                if task.trigger_error != detail:
+                    receive(task, [], task.cursor, error=detail)
+                continue
+            config = replace(config, headers=config.headers.copy(), env=config.env.copy())
+            watcher = asyncio.create_task(self._watch(config, replace(task), receive))
+            self._subscriptions[key] = task.trigger, config, watcher
+            self._watchers.add(watcher)
+            watcher.add_done_callback(self._watchers.discard)
+
+    async def _watch(self, config: McpServerConfig, task: Automation, receive: Callable) -> None:
+        watcher = asyncio.current_task()
+        assert watcher is not None
+        delay = 1
+
+        def commit(events: list[dict], cursor: str | None, truncated=False, error=None) -> bool:
+            nonlocal delay
+            # A cancelled transport may still deliver a final page or an unsubscribe error.
+            if watcher.cancelling() or not receive(task, events, cursor, truncated, error=error):
+                return False
+            if error is None:
+                task.cursor = cursor
+                delay = 1
+            return True
+
+        while True:
+            try:
+                await _subscribe(config, task, commit, self._capabilities)
+                return
+            except Exception as error:
+                detail = exception_message(error)[:512]
+                if not commit([], task.cursor, error=detail) or not _disconnected(error):
+                    return
+            await asyncio.sleep(delay)
+            delay = min(delay * 2, 60)
 
     def close(self) -> None:
         if self._loop is None:
