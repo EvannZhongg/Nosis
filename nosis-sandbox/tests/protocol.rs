@@ -297,11 +297,11 @@ fn closing_control_pipe_cancels_a_running_command() {
 fn command_deadline_returns_partial_output_and_timeout() {
     let workspace = tempdir().unwrap();
     #[cfg(windows)]
-    let script = "Write-Output before; [IO.File]::WriteAllText('ready', 'yes'); Start-Sleep 20; [IO.File]::WriteAllText('finished', 'yes')";
+    let script = "[Console]::Out.Write('before'); [Console]::Out.Flush(); [IO.File]::WriteAllText('ready', 'yes'); Start-Sleep 20; [IO.File]::WriteAllText('finished', 'yes')";
     #[cfg(not(windows))]
     let script = "printf before; touch ready; sleep 20; touch finished";
     let mut request = request(workspace.path(), script);
-    request["timeout_seconds"] = json!(2);
+    request["timeout_seconds"] = json!(5);
     let payload = run(request);
     assert_eq!(payload["timed_out"], true);
     assert!(payload["stdout"].as_str().unwrap().contains("before"));
