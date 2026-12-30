@@ -14,7 +14,7 @@ import zipfile
 from filesystem_fixtures import sandbox_directory
 
 
-HELPER_PROTOCOL_VERSION = 2
+HELPER_PROTOCOL_VERSION = 3
 
 
 def run_helper(helper: Path, request: dict) -> dict:
@@ -28,6 +28,8 @@ def run_helper(helper: Path, request: dict) -> dict:
         # Keep the control pipe open: EOF cancels the command.
         process.wait(timeout=15)
         assert process.returncode == 0, process.stderr.read().decode("utf-8")
+        for phase in ("running", "cleanup"):
+            assert json.loads(process.stdout.readline()) == {"phase": phase}
         result = json.loads(process.stdout.read())
     assert result["protocol_version"] == HELPER_PROTOCOL_VERSION, result
     assert result["command"] == request["command"], result

@@ -2,13 +2,14 @@
 
 from pathlib import Path
 import json
+import os
 from contextlib import contextmanager
 from threading import RLock
 from typing import Callable
 
 from agent_core import (
     Automation, AutomationService, ExecutionRouter, HostCommandExecutor, JsonlSessionStore,
-    McpConfig, ProbeTrigger, SandboxedCommandExecutor, Workspace, load_agent_config,
+    McpConfig, ProbeTrigger, SandboxBackend, SandboxedCommandExecutor, Workspace, load_agent_config,
     platform_workspace_sandbox_backend,
 )
 from agent_core.automation.probe import run_probe
@@ -34,6 +35,7 @@ class RuntimeServices:
             probe=self._probe, events=McpEvents(self._mcp_config, capabilities=event_capabilities),
         )
         self._automation_service_started = False
+        self._probe_backend: SandboxBackend | None = None
         self.session_lock = RLock()
         self.sessions: dict[str, SessionRuntimeController] = {}
 
@@ -53,9 +55,15 @@ class RuntimeServices:
         workspace = Workspace(Path(task.workspace))
         if store.workspace_for(task.target_session_id) != str(workspace.path):
             raise PermissionError("probe workspace differs from target session")
+        # Only Windows allocates a fresh private temp directory per command.
+        # Keep its workspace leases until all probe workers have stopped.
+        if os.name == "nt":
+            with self.session_lock:
+                if self._probe_backend is None:
+                    self._probe_backend = platform_workspace_sandbox_backend()
         router = ExecutionRouter(
             SandboxedCommandExecutor(
-                workspace.path, platform_workspace_sandbox_backend(),
+                workspace.path, self._probe_backend or platform_workspace_sandbox_backend(),
                 excluded_environment_names=self.environment.loaded_names,
             ),
             HostCommandExecutor(workspace.path),
@@ -64,7 +72,8 @@ class RuntimeServices:
         try:
             return run_probe(workspace, task.trigger, router)
         finally:
-            router.close()
+            if self._probe_backend is None:
+                router.close()
 
     @contextmanager
     def session_permissions(self, session_id: str, caller: SessionRuntimeController):
@@ -98,6 +107,9 @@ class RuntimeServices:
         if self._owns_automation_service or self._automation_service_started:
             self.automation_service.close()
             self._automation_service_started = False
+        if self._probe_backend is not None:
+            self._probe_backend.close()
+            self._probe_backend = None
 
     def warmup(self) -> None:
         """Load the default provider's code and vocabulary before accepting sessions."""

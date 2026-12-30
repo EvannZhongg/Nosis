@@ -224,15 +224,15 @@ Shell 通过 `ExecutionRouter` 根据 `ExecutionScope` 和当前 `ExecutionAutho
 
 `approval.py` 生成审批提示与审批历史的有界摘要：路径、字节与行数、每个文本字段的前 3 行预览，整体不超过 2048 字符，patch 最多列出 8 个文件操作并说明省略数量。完整参数保留在原始 Tool Call 中，不重复写入用户交互记录。
 
-`execution/` 构造 `nosis-sandbox` 的策略 JSON 并解析结构化结果，同时监督 helper 的总执行期限（包括初始化和清理）。取消通知不执行阻塞 I/O；helper 在 2 秒宽限期内未退出时强制终止进程树，进程与管道线程回收也有期限。Windows 的父级 kill-on-close Job Object 同时覆盖 host/workspace scope 的 helper 及其后代。Rust helper 负责子进程生命周期、超时、取消、输出 spool 和平台沙箱，独立取消监视器为初始化和清理提供退出边界：
+`execution/` 构造 `nosis-sandbox` 的策略 JSON 并解析结构化结果，分别监督握手（5 秒）、准备（30 秒）、命令运行和清理（30 秒）。命令超时由 Rust 在子进程启动后计时。Python 为运行阶段另留 2 秒上报宽限，helper 卡住时报告所在阶段的错误。取消通知不执行阻塞 I/O；helper 在 2 秒宽限期内未退出时强制终止进程树，进程与管道线程回收也有期限。Windows 的父级 kill-on-close Job Object 同时覆盖 host/workspace scope 的 helper 及其后代。Rust helper 负责子进程生命周期、超时、取消、输出 spool 和平台沙箱，独立取消监视器为初始化和清理提供退出边界：
 
 - macOS 使用 Seatbelt；Linux 使用 bubblewrap，缺失或 namespace 初始化失败时保留错误，不回退宿主执行。
-- Windows 使用 Restricted Token、受限 SID、目录 capability ACL、可回收 lease 和 kill-on-close Job Object；Shell 方言为 PowerShell 7。
+- Windows 使用 Restricted Token、受限 SID、目录 capability ACL 和 kill-on-close Job Object。沙箱后端按工作区持有租约，同一路径的后端共享一条授权，最后一个后端关闭时撤销。各规范路径独立加锁。helper 按 PID 和进程创建时间回收失效租约。私有临时目录随每次命令创建和清理。Shell 方言为 PowerShell 7。
 - Windows 的 host/workspace Shell 统一启用 `ErrorActionPreference=Stop`、严格模式与原生命令错误处理；清理脚本须使用任务专用变量并先验证目标路径边界，不得吞掉初始化或删除错误。
 
 平台授权行为由 Rust 集成测试启动 helper 并检查真实子进程的文件访问结果；Python 测试覆盖策略装配、结果解析、helper 监督、进程树回收与 Windows 沙箱初始化期间的取消。
 
-helper 协议版本为 2：helper 先输出一行 JSON `protocol_version` 问候，再接收一条以换行结束的 JSON 请求，最后返回一条携带相同版本号的 JSON 结果。Python 在发送命令前校验问候；helper 在解析执行字段或初始化沙箱前校验请求版本。请求之后 stdin 是控制通道：字节 `0` 或 EOF 取消命令，字节 `1` 表示超时并保留已捕获输出，需保持打开直到执行结束。修改契约时同步更新并递增 `agent_core/execution/process.py` 的 `HELPER_PROTOCOL_VERSION`、`nosis-sandbox/src/main.rs` 的 `PROTOCOL_VERSION` 与 `tests/smoke_wheel.py` 中的请求；Python 执行器只接受配套 helper，须一并重新构建或安装。
+helper 协议版本为 3。helper 先输出一行 JSON `protocol_version` 问候，再接收一条以换行结束的 JSON 请求。Python 在发送请求前校验问候，helper 在初始化前校验请求版本。命令请求后，helper 在 stdout 依次输出 `{"phase":"running"}`、`{"phase":"cleanup"}` 两行和携带版本号的结果。stdin 保持打开，写入字节 `0` 或 EOF 取消命令。Windows 策略的 `lease` 指定后端标识和所有者 PID。独立的 `release_windows_lease` 请求只释放对应工作区租约，成功时只返回版本号。修改契约时同步更新并递增 `agent_core/execution/process.py` 的 `HELPER_PROTOCOL_VERSION`、`nosis-sandbox/src/main.rs` 的 `PROTOCOL_VERSION` 与 `tests/smoke_wheel.py` 中的请求；Python 执行器只接受配套 helper，须一并重新构建或安装。
 
 ## Provider 与模型协议
 

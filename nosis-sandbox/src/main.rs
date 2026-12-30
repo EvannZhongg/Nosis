@@ -17,11 +17,10 @@ use std::{
 };
 
 const OUTPUT_LIMIT: usize = 50 * 1024;
-const PROTOCOL_VERSION: u64 = 2;
+const PROTOCOL_VERSION: u64 = 3;
 
 enum ProcessEvent {
     Cancelled,
-    TimedOut,
     Exited,
 }
 
@@ -55,8 +54,16 @@ enum Policy {
     Windows {
         workspace: PathBuf,
         private_tmp: Option<PathBuf>,
+        lease: Option<WorkspaceLease>,
     },
     Host,
+}
+
+#[derive(Clone, Deserialize)]
+#[cfg_attr(not(windows), allow(dead_code))]
+struct WorkspaceLease {
+    id: String,
+    pid: u32,
 }
 
 #[derive(Serialize)]
@@ -102,6 +109,12 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
             "nosis-sandbox protocol mismatch: expected {PROTOCOL_VERSION}; reinstall the matching nosis-agent wheel or rebuild with cargo build --release --manifest-path nosis-sandbox/Cargo.toml"
         ).into());
     }
+    #[cfg(windows)]
+    if let Some(release) = value.get("release_windows_lease") {
+        windows::release_workspace(serde_json::from_value(release.clone())?)?;
+        println!("{{\"protocol_version\":{PROTOCOL_VERSION}}}");
+        return Ok(());
+    }
     let request: Request = serde_json::from_value(value)?;
     debug_assert_eq!(request.protocol_version, PROTOCOL_VERSION);
     if request.argv.is_empty() || request.timeout_seconds == 0 {
@@ -114,12 +127,8 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
     let (_finished, finished) = mpsc::channel::<()>();
     thread::spawn(move || {
         // EOF also cancels, so a disappearing parent releases sandbox resources.
-        let mut reason = [0u8; 1];
-        let event = match control.read(&mut reason) {
-            Ok(1) if reason[0] == 1 => ProcessEvent::TimedOut,
-            _ => ProcessEvent::Cancelled,
-        };
-        let _ = cancellation.send(event);
+        let _ = control.read(&mut [0u8; 1]);
+        let _ = cancellation.send(ProcessEvent::Cancelled);
         // Cancellation also bounds setup, output capture and ACL cleanup,
         // which run outside the command's event wait.
         if matches!(
@@ -376,6 +385,7 @@ fn prepare(
         Policy::Windows {
             workspace,
             private_tmp,
+            lease,
         } => {
             let workspace = dunce::canonicalize(workspace)?;
             let (private_tmp, private_tmp_owner) = match private_tmp {
@@ -399,7 +409,8 @@ fn prepare(
                 Some(WindowsPolicy {
                     workspace,
                     private_tmp,
-                    _private_tmp_owner: private_tmp_owner,
+                    private_tmp_owner,
+                    lease: lease.clone(),
                 }),
             ))
         }
@@ -450,10 +461,20 @@ fn which(name: &str) -> Option<String> {
 struct WindowsPolicy {
     workspace: PathBuf,
     private_tmp: PathBuf,
-    _private_tmp_owner: Option<tempfile::TempDir>,
+    private_tmp_owner: Option<tempfile::TempDir>,
+    lease: Option<WorkspaceLease>,
 }
 #[cfg(not(windows))]
 type WindowsPolicy = ();
+
+fn wait_for_command(receiver: &Receiver<ProcessEvent>, timeout: u64) -> (bool, bool) {
+    println!(r#"{{"phase":"running"}}"#);
+    let event = receiver.recv_timeout(Duration::from_secs(timeout));
+    let cancelled = matches!(event, Ok(ProcessEvent::Cancelled));
+    let timed_out = matches!(event, Err(mpsc::RecvTimeoutError::Timeout));
+    println!(r#"{{"phase":"cleanup"}}"#);
+    (cancelled, timed_out)
+}
 
 fn execute(
     program: &str,
@@ -541,12 +562,7 @@ fn execute(
         let _ = events.send(ProcessEvent::Exited);
         status
     });
-    let event = receiver.recv_timeout(Duration::from_secs(timeout));
-    let cancelled = matches!(event, Ok(ProcessEvent::Cancelled));
-    let timed_out = matches!(
-        event,
-        Ok(ProcessEvent::TimedOut) | Err(mpsc::RecvTimeoutError::Timeout)
-    );
+    let (cancelled, timed_out) = wait_for_command(receiver, timeout);
     if cancelled || timed_out {
         #[cfg(windows)]
         windows::terminate_job(&job);

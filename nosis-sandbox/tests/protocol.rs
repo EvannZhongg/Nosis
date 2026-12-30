@@ -26,7 +26,7 @@ fn argv(script: &str) -> Vec<String> {
 
 fn request(workspace: &Path, script: &str) -> Value {
     json!({
-        "protocol_version": 2,
+        "protocol_version": 3,
         "command": script,
         "argv": argv(script),
         "cwd": workspace,
@@ -54,7 +54,12 @@ fn run(request: Value) -> Value {
         "{}",
         String::from_utf8_lossy(&output.stderr)
     );
-    serde_json::from_slice(output.stdout.splitn(2, |b| *b == b'\n').nth(1).unwrap()).unwrap()
+    let mut lines = output.stdout.split(|b| *b == b'\n').skip(1);
+    for phase in ["running", "cleanup"] {
+        let event: Value = serde_json::from_slice(lines.next().unwrap()).unwrap();
+        assert_eq!(event, json!({"phase": phase}));
+    }
+    serde_json::from_slice(lines.next().unwrap()).unwrap()
 }
 
 #[cfg(windows)]
@@ -137,7 +142,7 @@ fn host_protocol_pipes_close_while_a_descendant_is_alive() {
         String::from_utf8_lossy(&output.stderr)
     );
     let result: Value =
-        serde_json::from_slice(output.stdout.splitn(2, |b| *b == b'\n').nth(1).unwrap()).unwrap();
+        serde_json::from_slice(output.stdout.rsplit(|b| *b == b'\n').next().unwrap()).unwrap();
     assert_eq!(result["exit_code"], 0, "{result}");
     assert!(
         descendant_alive,
@@ -239,7 +244,7 @@ fn handshake_precedes_request_and_rejects_missing_or_wrong_version() {
         output.read_line(&mut greeting).unwrap();
         assert_eq!(
             serde_json::from_str::<Value>(&greeting).unwrap()["protocol_version"],
-            2
+            3
         );
         // Other required fields are deliberately absent: version validation
         // must happen before schema decoding, platform setup or execution.
@@ -289,37 +294,15 @@ fn closing_control_pipe_cancels_a_running_command() {
 }
 
 #[test]
-fn control_pipe_deadline_returns_partial_output_and_timeout() {
+fn command_deadline_returns_partial_output_and_timeout() {
     let workspace = tempdir().unwrap();
     #[cfg(windows)]
     let script = "Write-Output before; [IO.File]::WriteAllText('ready', 'yes'); Start-Sleep 20; [IO.File]::WriteAllText('finished', 'yes')";
     #[cfg(not(windows))]
     let script = "printf before; touch ready; sleep 20; touch finished";
-    let mut helper = Command::new(env!("CARGO_BIN_EXE_nosis-sandbox"))
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .spawn()
-        .unwrap();
-    let mut control = helper.stdin.take().unwrap();
-    writeln!(control, "{}", request(workspace.path(), script)).unwrap();
-    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
-    while !workspace.path().join("ready").exists() {
-        assert!(
-            std::time::Instant::now() < deadline,
-            "command did not start"
-        );
-        std::thread::sleep(std::time::Duration::from_millis(10));
-    }
-    control.write_all(&[1]).unwrap();
-    let output = helper.wait_with_output().unwrap();
-    assert!(
-        output.status.success(),
-        "{}",
-        String::from_utf8_lossy(&output.stderr)
-    );
-    let payload: Value =
-        serde_json::from_slice(output.stdout.splitn(2, |b| *b == b'\n').nth(1).unwrap()).unwrap();
+    let mut request = request(workspace.path(), script);
+    request["timeout_seconds"] = json!(2);
+    let payload = run(request);
     assert_eq!(payload["timed_out"], true);
     assert!(payload["stdout"].as_str().unwrap().contains("before"));
     assert!(!workspace.path().join("finished").exists());

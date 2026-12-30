@@ -1,5 +1,6 @@
 import asyncio
 import json
+import subprocess
 import sys
 import time
 from concurrent.futures import Future
@@ -218,6 +219,45 @@ def test_windows_probe_reads_and_updates_existing_workspace_file():
             assert marker.read_text(encoding="utf-8") == "updated"
         finally:
             router.close()
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="Windows workspace leases")
+def test_windows_probe_reuses_acl_until_last_backend_closes(tmp_path):
+    defaults = Path(__file__).resolve().parents[1] / "agent_runtime/defaults/agent_config.json"
+    (tmp_path / "agent_config.json").write_bytes(defaults.read_bytes())
+    with sandbox_directory() as root:
+        (root / "probe.py").write_text(
+            "import json, os\nprint(json.dumps({'matched': False, 'data': os.environ['TEMP']}))"
+        )
+        store = JsonlSessionStore(tmp_path / "sessions")
+        store.bind_workspace("target", root)
+        store.set_permission_preset("target", PermissionPreset.WORKSPACE_ACCESS, root)
+        services = RuntimeServices(tmp_path)
+        task = create(services.automation_service, root, ProbeTrigger("probe.py", 30))
+        other = SandboxedCommandExecutor(root, WindowsSandboxBackend())
+
+        def capabilities():
+            return [line.strip() for line in subprocess.check_output(["icacls", str(root)]).splitlines()
+                    if b"S-1-4-" in line]
+
+        baseline = set(capabilities())
+        try:
+            _, first = services._probe(task)
+            granted = set(capabilities()) - baseline
+            assert len(granted) == 1
+            _, second = services._probe(task)
+            assert first != second
+            assert not Path(first).exists() and not Path(second).exists()
+            assert set(capabilities()) - baseline == granted
+            assert other.execute((sys.executable, "-c", "pass")).exit_code == 0
+            assert set(capabilities()) - baseline == granted
+            services.close()
+            assert set(capabilities()) - baseline == granted
+            assert other.execute((sys.executable, "-c", "open('marker','w').close()")).exit_code == 0
+        finally:
+            services.close()
+            other.close()
+        assert set(capabilities()) == baseline
 
 
 def test_runtime_rechecks_permissions_and_workspace_before_every_probe(tmp_path):

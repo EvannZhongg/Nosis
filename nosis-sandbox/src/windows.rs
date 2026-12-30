@@ -75,7 +75,7 @@ pub(super) fn execute(
     receiver: &Receiver<ProcessEvent>,
     policy: WindowsPolicy,
 ) -> Result<(i32, String, String, bool, Option<Spool>, Option<Spool>), Box<dyn std::error::Error>> {
-    let sandbox = Sandbox::new(&policy.workspace, &policy.private_tmp)?;
+    let sandbox = Sandbox::new(&policy)?;
     let result = sandbox.run(
         program,
         args,
@@ -98,7 +98,7 @@ pub(super) fn execute(
 
 struct Sandbox {
     token: OwnedHandle,
-    leases: Vec<PathBuf>,
+    leases: Vec<Lease>,
 }
 
 pub(super) struct HostChild {
@@ -188,12 +188,9 @@ impl Drop for OwnedSid {
 }
 
 impl Sandbox {
-    fn new(workspace: &Path, private_tmp: &Path) -> Result<Self, Box<dyn std::error::Error>> {
-        validate_workspace(workspace)?;
+    fn new(policy: &WindowsPolicy) -> Result<Self, Box<dyn std::error::Error>> {
+        validate_workspace(&policy.workspace)?;
         cleanup_stale_leases()?;
-        let nonce = uuid::Uuid::new_v4().to_string();
-        let workspace_sid = capability_sid(workspace, false, &nonce);
-        let temporary_sid = capability_sid(private_tmp, true, &nonce);
         let current_token = open_current_token(
             TOKEN_QUERY
                 | TOKEN_DUPLICATE
@@ -224,18 +221,14 @@ impl Sandbox {
         {
             return Err(last_error("CreateWellKnownSid").into());
         }
-        let ws_sid = OwnedSid(sid_from_string(&workspace_sid)?);
-        let tmp_sid = OwnedSid(sid_from_string(&temporary_sid)?);
-        let mut leases = vec![acquire_lease(workspace, &workspace_sid, false)?];
-        match acquire_lease(private_tmp, &temporary_sid, true) {
-            Ok(marker) => leases.push(marker),
-            Err(error) => {
-                for marker in leases.drain(..).rev() {
-                    let _ = release_lease(&marker);
-                }
-                return Err(error.into());
-            }
-        }
+        let mut leases = Vec::new();
+        let ws_sid = acquire_lease(&policy.workspace, policy.lease.as_ref(), false, &mut leases)?;
+        let tmp_sid = acquire_lease(
+            &policy.private_tmp,
+            None,
+            policy.private_tmp_owner.is_some(),
+            &mut leases,
+        )?;
         let restrict = [
             SID_AND_ATTRIBUTES {
                 Sid: logon,
@@ -269,34 +262,22 @@ impl Sandbox {
             )
         } == 0
         {
-            let error = last_error("CreateRestrictedToken");
-            for marker in leases.drain(..).rev() {
-                let _ = release_lease(&marker);
-            }
-            return Err(error.into());
+            return Err(last_error("CreateRestrictedToken").into());
         }
         let token = unsafe { OwnedHandle::from_raw_handle(token) };
-        let token_setup = (|| {
-            let user_info = token_info(current_token.as_raw_handle(), TokenUser)?;
-            let user_sid = unsafe { (*(user_info.as_ptr() as *const TOKEN_USER)).User.Sid };
-            set_default_dacl(
-                token.as_raw_handle(),
-                &[
-                    logon,
-                    world_buf.as_mut_ptr().cast(),
-                    ws_sid.0,
-                    tmp_sid.0,
-                    user_sid,
-                ],
-            )?;
-            enable_privilege(token.as_raw_handle(), "SeChangeNotifyPrivilege")
-        })();
-        if let Err(error) = token_setup {
-            for marker in leases.drain(..).rev() {
-                let _ = release_lease(&marker);
-            }
-            return Err(error.into());
-        }
+        let user_info = token_info(current_token.as_raw_handle(), TokenUser)?;
+        let user_sid = unsafe { (*(user_info.as_ptr() as *const TOKEN_USER)).User.Sid };
+        set_default_dacl(
+            token.as_raw_handle(),
+            &[
+                logon,
+                world_buf.as_mut_ptr().cast(),
+                ws_sid.0,
+                tmp_sid.0,
+                user_sid,
+            ],
+        )?;
+        enable_privilege(token.as_raw_handle(), "SeChangeNotifyPrivilege")?;
         drop(current_token);
         drop(ws_sid);
         drop(tmp_sid);
@@ -317,6 +298,9 @@ impl Sandbox {
         receiver: &Receiver<ProcessEvent>,
     ) -> Result<(i32, String, String, bool, Option<Spool>, Option<Spool>), Box<dyn std::error::Error>>
     {
+        if let Ok(ProcessEvent::Cancelled) = receiver.try_recv() {
+            return Err("command cancelled".into());
+        }
         let input_path = spool.join(format!("nosis-shell-{}-stdin", uuid::Uuid::new_v4()));
         if let Some(data) = stdin {
             fs::write(&input_path, data)?;
@@ -345,12 +329,7 @@ impl Sandbox {
             let _ = events.send(ProcessEvent::Exited);
             result
         });
-        let event = receiver.recv_timeout(Duration::from_secs(timeout));
-        let cancelled = matches!(event, Ok(ProcessEvent::Cancelled));
-        let timed_out = matches!(
-            event,
-            Ok(ProcessEvent::TimedOut) | Err(mpsc::RecvTimeoutError::Timeout)
-        );
+        let (cancelled, timed_out) = wait_for_command(receiver, timeout);
         if cancelled || timed_out {
             terminate_job(&job);
         }
@@ -377,8 +356,8 @@ impl Sandbox {
     fn close(mut self) -> io::Result<()> {
         drop(self.token);
         let mut failures = Vec::new();
-        for marker in self.leases.drain(..).rev() {
-            if let Err(error) = release_lease(&marker) {
+        for mut lease in self.leases.drain(..).rev() {
+            if let Err(error) = lease.release() {
                 failures.push(error.to_string());
             }
         }
@@ -521,33 +500,73 @@ fn capability_sid(path: &Path, temp: bool, nonce: &str) -> String {
     format!("S-1-4-{a}-{b}{}", if temp { "-1" } else { "" })
 }
 
-#[derive(serde::Serialize, serde::Deserialize, Clone)]
-struct LeaseRecord {
-    path: String,
-    sid: String,
+#[derive(Clone, Serialize, Deserialize, PartialEq)]
+struct Owner {
+    id: String,
     pid: u32,
     process_started: u64,
-    managed: bool,
-    released: bool,
+}
+
+impl Owner {
+    fn new(lease: Option<&WorkspaceLease>) -> io::Result<Self> {
+        let (pid, id) = match lease {
+            Some(lease) => (lease.pid, lease.id.clone()),
+            None => (
+                unsafe { GetCurrentProcessId() },
+                uuid::Uuid::new_v4().to_string(),
+            ),
+        };
+        let process_started = process_identity(pid)?
+            .ok_or_else(|| io::Error::other("cannot identify sandbox lease owner"))?;
+        Ok(Self {
+            id,
+            pid,
+            process_started,
+        })
+    }
+
+    fn active(&self) -> bool {
+        // A process we cannot query may still hold the capability.
+        process_identity(self.pid).map_or(true, |start| start == Some(self.process_started))
+    }
+}
+
+#[derive(Serialize, Deserialize)]
+struct LeaseRecord {
+    path: PathBuf,
+    sid: String,
+    owners: Vec<Owner>,
+    granted: bool,
     temporary: bool,
+}
+
+fn lease_key(path: &Path) -> String {
+    use sha2::{Digest, Sha256};
+    format!(
+        "{:x}",
+        Sha256::digest(path.to_string_lossy().to_lowercase().as_bytes())
+    )
 }
 
 struct CapabilityMutex(HANDLE);
 impl CapabilityMutex {
-    fn acquire() -> io::Result<Self> {
-        let name = wide(OsStr::new("Local\\NosisCapabilityLeases"));
+    fn acquire(key: &str, timeout: u32) -> io::Result<Option<Self>> {
+        let name = wide(OsStr::new(&format!("Local\\NosisCapability-{key}")));
         let handle = unsafe { CreateMutexW(null(), 0, name.as_ptr()) };
         if handle.is_null() {
             return Err(last_error("CreateMutexW"));
         }
-        let status = unsafe { WaitForSingleObject(handle, INFINITE) };
+        let status = unsafe { WaitForSingleObject(handle, timeout) };
         if status != WAIT_OBJECT_0 && status != WAIT_ABANDONED {
             unsafe {
                 CloseHandle(handle);
             }
+            if status == WAIT_TIMEOUT {
+                return Ok(None);
+            }
             return Err(last_error("WaitForSingleObject(CapabilityMutex)"));
         }
-        Ok(Self(handle))
+        Ok(Some(Self(handle)))
     }
 }
 impl Drop for CapabilityMutex {
@@ -560,7 +579,7 @@ impl Drop for CapabilityMutex {
 }
 
 fn lease_directory() -> PathBuf {
-    std::env::temp_dir().join("nosis-capability-leases")
+    std::env::temp_dir().join("nosis-workspace-leases")
 }
 fn process_identity(pid: u32) -> io::Result<Option<u64>> {
     const ERROR_INVALID_PARAMETER: u32 = 87;
@@ -601,12 +620,14 @@ fn process_identity(pid: u32) -> io::Result<Option<u64>> {
         ((created.dwHighDateTime as u64) << 32) | created.dwLowDateTime as u64,
     ))
 }
-fn current_process_identity() -> io::Result<u64> {
-    process_identity(unsafe { GetCurrentProcessId() })?
-        .ok_or_else(|| io::Error::other("cannot identify sandbox lease owner"))
-}
-fn marker_read(path: &Path) -> io::Result<LeaseRecord> {
-    serde_json::from_slice(&fs::read(path)?).map_err(io::Error::other)
+fn marker_read(path: &Path) -> io::Result<Option<LeaseRecord>> {
+    match fs::read(path) {
+        Ok(data) => Ok(Some(
+            serde_json::from_slice(&data).map_err(io::Error::other)?,
+        )),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(None),
+        Err(error) => Err(error),
+    }
 }
 fn marker_write(path: &Path, record: &LeaseRecord) -> io::Result<()> {
     let pending = path.with_extension("tmp");
@@ -632,139 +653,160 @@ fn marker_write(path: &Path, record: &LeaseRecord) -> io::Result<()> {
     let _ = fs::remove_file(&pending);
     result
 }
-fn lease_active(marker: &Path, record: &LeaseRecord) -> io::Result<bool> {
-    if record.released {
-        return Ok(false);
-    }
-    const LEASE_TTL: u64 = 24 * 60 * 60;
-    let age = marker
-        .metadata()?
-        .modified()?
-        .elapsed()
-        .unwrap_or_default()
-        .as_secs();
-    match process_identity(record.pid) {
-        Ok(identity) => {
-            if identity != Some(record.process_started) {
-                return Ok(false);
-            }
-            Ok(true)
-        }
-        Err(_) => Ok(age < LEASE_TTL),
+
+struct Lease {
+    marker: PathBuf,
+    owner: Option<Owner>,
+}
+
+impl Lease {
+    fn release(&mut self) -> io::Result<()> {
+        let Some(owner) = self.owner.take() else {
+            return Ok(());
+        };
+        release_lease(&self.marker, Some(&owner))
     }
 }
-fn cleanup_stale_leases() -> io::Result<()> {
-    let _guard = CapabilityMutex::acquire()?;
-    cleanup_stale_leases_locked()
+
+impl Drop for Lease {
+    fn drop(&mut self) {
+        let _ = self.release();
+    }
 }
-fn cleanup_stale_leases_locked() -> io::Result<()> {
-    let directory = lease_directory();
-    fs::create_dir_all(&directory)?;
-    let mut records = Vec::new();
-    for entry in fs::read_dir(&directory)? {
-        let marker = entry?.path();
-        if marker.extension().and_then(|s| s.to_str()) != Some("lease") {
-            continue;
+
+#[derive(Deserialize)]
+pub(super) struct ReleaseWorkspace {
+    workspace: PathBuf,
+    lease: WorkspaceLease,
+}
+
+pub(super) fn release_workspace(request: ReleaseWorkspace) -> io::Result<()> {
+    let key = lease_key(&request.workspace);
+    let marker = lease_directory().join(format!("{key}.json"));
+    release_lease(&marker, Some(&Owner::new(Some(&request.lease))?))
+}
+
+fn release_lease(marker: &Path, owner: Option<&Owner>) -> io::Result<()> {
+    let key = marker.file_stem().unwrap().to_string_lossy();
+    // Opportunistic recovery never waits behind another workspace's ACL update.
+    let Some(_guard) = CapabilityMutex::acquire(&key, if owner.is_some() { INFINITE } else { 0 })?
+    else {
+        return Ok(());
+    };
+    let Some(record) = marker_read(marker)? else {
+        return Ok(());
+    };
+    release_lease_locked(marker, record, owner)
+}
+
+fn release_lease_locked(
+    marker: &Path,
+    mut record: LeaseRecord,
+    owner: Option<&Owner>,
+) -> io::Result<()> {
+    let count = record.owners.len();
+    record
+        .owners
+        .retain(|entry| Some(entry) != owner && entry.active());
+    if !record.owners.is_empty() {
+        if record.owners.len() != count {
+            marker_write(marker, &record)?;
         }
-        match marker_read(&marker) {
-            Ok(record) => records.push((marker, record)),
-            Err(_) => {
-                fs::remove_file(marker)?;
-            }
-        }
+        return Ok(());
     }
-    let mut groups: HashMap<(String, String), Vec<usize>> = HashMap::new();
-    for (i, (_, record)) in records.iter().enumerate() {
-        groups
-            .entry((record.path.clone(), record.sid.clone()))
-            .or_default()
-            .push(i);
-    }
-    let mut stale_by_path: HashMap<String, Vec<usize>> = HashMap::new();
-    for ((path, sid), indices) in groups {
-        let mut stale = Vec::new();
-        for index in &indices {
-            if !lease_active(&records[*index].0, &records[*index].1)? {
-                stale.push(*index);
-            }
+    // Persist the last release before touching the DACL, so interrupted
+    // cleanup can be finished by a later helper.
+    marker_write(marker, &record)?;
+    let path = &record.path;
+    if path.try_exists()? {
+        let attrs = unsafe { GetFileAttributesW(wide(path.as_os_str()).as_ptr()) };
+        if attrs == INVALID_FILE_ATTRIBUTES || attrs & FILE_ATTRIBUTE_REPARSE_POINT != 0 {
+            return Err(io::Error::other("invalid sandbox lease directory"));
         }
-        if stale.len() != indices.len() {
-            continue;
-        }
-        let managed = indices.iter().any(|i| records[*i].1.managed);
-        let path_buf = PathBuf::from(&path);
-        if managed && path_buf.exists() {
-            let sid_ptr = sid_from_string(&sid)?;
-            let revoke_result = revoke(&path_buf, sid_ptr);
-            unsafe {
-                LocalFree(sid_ptr);
-            }
-            revoke_result?;
-        }
-        stale_by_path.entry(path).or_default().extend(stale);
-    }
-    for (path_value, indices) in stale_by_path {
-        let path = PathBuf::from(&path_value);
-        let any_active_for_path = records.iter().any(|(marker, record)| {
-            record.path == path_value && lease_active(marker, record).unwrap_or(false)
-        });
-        let path_wide = wide(path.as_os_str());
-        let attributes = unsafe { GetFileAttributesW(path_wide.as_ptr()) };
-        let is_not_reparse =
-            attributes != INVALID_FILE_ATTRIBUTES && attributes & FILE_ATTRIBUTE_REPARSE_POINT == 0;
-        let should_remove_tmp = !any_active_for_path
-            && indices.iter().all(|i| records[*i].1.temporary)
+        if record.temporary
             && path.parent() == Some(dunce::canonicalize(std::env::temp_dir())?.as_path())
             && path
                 .file_name()
-                .and_then(|s| s.to_str())
+                .and_then(OsStr::to_str)
                 .is_some_and(|s| s.starts_with("nosis-sandbox-tmp-"))
-            && is_not_reparse;
-        if should_remove_tmp && path.exists() {
-            fs::remove_dir_all(&path)?;
+        {
+            fs::remove_dir_all(path)?;
+        } else {
+            let sid = OwnedSid(sid_from_string(&record.sid)?);
+            acl_update(path, sid.0, false)?;
         }
-        for index in indices {
-            fs::remove_file(&records[index].0)?;
+    }
+    fs::remove_file(marker)
+}
+
+fn cleanup_stale_leases() -> io::Result<()> {
+    let directory = lease_directory();
+    fs::create_dir_all(&directory)?;
+    for entry in fs::read_dir(directory)? {
+        let marker = entry?.path();
+        if marker.extension().and_then(OsStr::to_str) != Some("json") {
+            continue;
+        }
+        let Some(key) = marker.file_stem().and_then(OsStr::to_str) else {
+            continue;
+        };
+        // marker_write replaces the file without delete sharing, so never read
+        // a live marker without holding the same per-workspace lock.
+        let Some(_guard) = CapabilityMutex::acquire(key, 0)? else {
+            continue;
+        };
+        match marker_read(&marker) {
+            Ok(Some(record)) => {
+                if !record.owners.iter().any(Owner::active) {
+                    release_lease_locked(&marker, record, None)?;
+                }
+            }
+            Ok(None) => {}
+            Err(_) => fs::remove_file(&marker)?,
         }
     }
     Ok(())
 }
-fn acquire_lease(path: &Path, sid: &str, temporary: bool) -> io::Result<PathBuf> {
-    let _guard = CapabilityMutex::acquire()?;
-    cleanup_stale_leases_locked()?;
-    let directory = lease_directory();
-    fs::create_dir_all(&directory)?;
-    let marker = directory.join(format!("{}.lease", uuid::Uuid::new_v4()));
-    let record = LeaseRecord {
-        path: dunce::canonicalize(path)?.to_string_lossy().to_lowercase(),
-        sid: sid.to_owned(),
-        pid: unsafe { GetCurrentProcessId() },
-        process_started: current_process_identity()?,
-        managed: true,
-        released: false,
+
+fn acquire_lease(
+    path: &Path,
+    persistent: Option<&WorkspaceLease>,
+    temporary: bool,
+    leases: &mut Vec<Lease>,
+) -> io::Result<OwnedSid> {
+    let key = lease_key(path);
+    let marker = lease_directory().join(format!("{key}.json"));
+    let owner = Owner::new(persistent)?;
+    let _guard = CapabilityMutex::acquire(&key, INFINITE)?.unwrap();
+    let mut record = marker_read(&marker)?.unwrap_or_else(|| LeaseRecord {
+        path: path.to_owned(),
+        sid: capability_sid(path, temporary, &uuid::Uuid::new_v4().to_string()),
+        owners: Vec::new(),
+        granted: false,
         temporary,
-    };
-    marker_write(&marker, &record)?;
-    let sid_ptr = sid_from_string(sid)?;
-    let result = grant(path, sid_ptr);
-    unsafe {
-        LocalFree(sid_ptr);
+    });
+    let sid = OwnedSid(sid_from_string(&record.sid)?);
+    if !record.owners.contains(&owner) {
+        record.owners.push(owner.clone());
+        if record.owners.len() == 1 {
+            record.granted = false;
+        }
+        marker_write(&marker, &record)?;
     }
-    if let Err(error) = result {
-        let _ = fs::remove_file(&marker);
-        return Err(error);
+    if !record.granted {
+        acl_update(path, sid.0, true)?;
+        record.granted = true;
+        marker_write(&marker, &record)?;
     }
-    Ok(marker)
+    if persistent.is_none() {
+        leases.push(Lease {
+            marker,
+            owner: Some(owner),
+        });
+    }
+    Ok(sid)
 }
-fn release_lease(marker: &Path) -> io::Result<()> {
-    let _guard = CapabilityMutex::acquire()?;
-    if marker.exists() {
-        let mut record = marker_read(marker)?;
-        record.released = true;
-        marker_write(marker, &record)?;
-    }
-    cleanup_stale_leases_locked()
-}
+
 fn validate_workspace(path: &Path) -> io::Result<()> {
     let p = wide(path.as_os_str());
     let h = unsafe {
@@ -791,12 +833,6 @@ fn validate_workspace(path: &Path) -> io::Result<()> {
         unsafe { CloseHandle(h) };
         Ok(())
     }
-}
-fn grant(path: &Path, sid: *mut core::ffi::c_void) -> io::Result<()> {
-    acl_update(path, sid, true)
-}
-fn revoke(path: &Path, sid: *mut core::ffi::c_void) -> io::Result<()> {
-    acl_update(path, sid, false)
 }
 fn acl_update(path: &Path, sid: *mut core::ffi::c_void, add: bool) -> io::Result<()> {
     let p = wide(path.as_os_str());
