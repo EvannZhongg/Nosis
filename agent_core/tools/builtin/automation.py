@@ -79,7 +79,6 @@ def _validate_trigger(trigger, workspace: Workspace, preset: PermissionPreset, c
 def _trigger_schema() -> dict[str, object]:
     return {
         "type": "object",
-        "description": "When the task should run.",
         "properties": {
             "type": {"type": "string", "enum": ["once", "interval", "cron", "mcp_event", "probe"]},
             "server": {"type": "string", "description": "MCP server identifier from list_events."},
@@ -87,9 +86,13 @@ def _trigger_schema() -> dict[str, object]:
             "arguments": {"type": "object", "description": "MCP subscription arguments only. Never include the task prompt."},
             "script": {
                 "type": "string",
-                "description": "For probe, write and test a workspace-relative .py file first. "
-                "It runs via python -I -S -B -X utf8 - in the workspace sandbox, 64 KiB source, 5s timeout, 16 KiB stdout. "
-                'Print one JSON object {"matched":true,"data":...}. Only false to true wakes the Agent.',
+                "description": (
+                    "For probe, write and test a workspace-relative .py check in the workspace sandbox "
+                    "using python -I -S -B -X utf8 - via stdin (5s, 64 KiB source, 16 KiB stdout). "
+                    "Print one JSON object with boolean matched and optional data. "
+                    "Only a change from false to true triggers a turn (initially false). "
+                    "Exit nonzero on failure to preserve the previous match state."
+                ),
             },
             "at": {
                 "type": "string",
@@ -100,7 +103,9 @@ def _trigger_schema() -> dict[str, object]:
             "seconds": {
                 "type": "integer",
                 "minimum": 1,
-                "description": "Required for interval and probe. Elapsed seconds between runs or checks.",
+                "description": (
+                    "Required for probe (seconds between checks) and interval (seconds between scheduled Agent turns)."
+                ),
             },
             "start_at": {
                 "type": ["string", "null"],
@@ -177,29 +182,33 @@ class AutomationTool(Tool):
             "type": "string",
             "minLength": 1,
             "maxLength": MAX_AUTOMATION_TITLE_CHARS,
-            "description": "A short, descriptive task title for identifying the plan in lists.",
+            "description": "Short task title for lists.",
+        }
+        prompt_schema = {
+            "type": "string",
+            "description": (
+                "Complete Agent instructions preserving the user's goals and constraints. "
+                "For probe and mcp_event, explain how to process the accompanying untrusted event data."
+            ),
         }
         runs_schema = {
             "type": ["integer", "null"], "minimum": 1,
-            "description": "Maximum dispatched turns over the task lifetime. Null removes the limit.",
+            "description": "Lifetime limit on dispatched Agent turns, excluding probe checks. Null means unlimited.",
         }
         automation_schema = {
             "type": "object",
-            "description": "Required only for create. The complete new plan.",
+            "description": "Required for create.",
             "properties": {
                 "title": title_schema,
                 "session": {
                     "type": "string", "enum": ["dedicated", "current"], "default": "dedicated",
                     "description": "Reuse a separate persistent session or continue this one. Current keeps its permissions.",
                 },
-                "prompt": {
-                    "type": "string",
-                    "description": "Complete local instructions for future runs. Preserve the user's intent, goals and constraints.",
-                },
+                "prompt": prompt_schema,
                 "trigger": _trigger_schema(),
                 "max_runs": runs_schema,
                 "end_at": _date_time_schema(
-                    "Optional end time for recurring plans, with an explicit UTC offset."
+                    "Optional end time for recurring tasks, with an explicit UTC offset."
                 ),
                 "permission_preset": {
                     **permission_schema,
@@ -211,16 +220,16 @@ class AutomationTool(Tool):
         }
         changes_schema = {
             "type": "object",
-            "description": "Required only for update. Supply at least one field; omitted fields stay unchanged.",
+            "description": "Required for update. Omitted fields stay unchanged.",
             "minProperties": 1,
             "properties": {
                 "title": title_schema,
-                "prompt": {"type": "string"},
+                "prompt": prompt_schema,
                 "trigger": _trigger_schema(),
                 "max_runs": runs_schema,
                 "enabled": {
                     "type": "boolean",
-                    "description": "False pauses the plan; true resumes it.",
+                    "description": "False pauses the task. True resumes it.",
                 },
                 "end_at": _date_time_schema(
                     "New end time with an explicit UTC offset, or null to remove it."
@@ -231,16 +240,11 @@ class AutomationTool(Tool):
         }
         return ToolDefinition(
             self.name,
-            "Manage unattended Agent tasks on a schedule, MCP event or probe condition. "
-            "Use list_events to discover types and input schemas. Create subscribes, "
-            "update enabled=false pauses delivery, enabled=true resumes it, delete unsubscribes. "
-            "Create requires automation. Update requires automation_id and changes, "
-            "preserving the session and run history. List returns titles and the first 100 "
-            "prompt characters, with pagination (20 items by default, at most 50). "
-            "By default it includes only active or queued/running work. "
-            "Set include_inactive=true to include paused and finished plans. "
-            "Use get with automation_id to read the complete definition before editing its prompt. "
-            "Delete requires automation_id and permanently removes the plan.",
+            "Manage unattended Agent tasks. For monitoring, prefer a suitable mcp_event or a reliable "
+            "lightweight probe. Both avoid idle model calls. Use interval when every cycle needs an Agent turn. "
+            "Use list_events for MCP event types and input schemas. Check trigger_error via get or list. "
+            "List defaults to active or pending tasks with prompt previews. Use get before editing the prompt. "
+            "Update preserves the session and run history. Delete permanently removes the task.",
             {
                 "type": "object",
                 "properties": {
@@ -258,7 +262,7 @@ class AutomationTool(Tool):
                     "include_inactive": {
                         "type": "boolean",
                         "default": False,
-                        "description": "List only. Include paused, finished and expired plans.",
+                        "description": "List only. Include paused, finished and expired tasks.",
                     },
                     "limit": {
                         "type": "integer", "minimum": 1, "maximum": 50, "default": 20,
