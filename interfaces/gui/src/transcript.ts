@@ -82,8 +82,8 @@ export function applyMessage(
         permissionPreset: message.permission_preset,
       };
 
-    case "scheduled_turn_started":
-      return { items: [...items, { role: "user", content: message.text }] };
+    case "automation_turn_started":
+      return { items: [...items, { role: "user", origin: "automation", content: message.text }] };
 
     case "runtime_state":
       return {
@@ -189,7 +189,7 @@ export function applyMessage(
         feedback: {
           kind: "toast",
           level: "info",
-          text: "这条引导消息到达时本轮已结束，未写入上下文。",
+          text: "本轮已结束或不接受引导，消息未写入上下文。",
         },
       };
 
@@ -329,7 +329,7 @@ type OpenMessage = {
   role: ThreadMessageLike["role"];
   content: Part[];
   createdAt?: Date;
-  metadata: { custom: { itemIndexes: number[] } };
+  metadata: { custom: { itemIndexes: number[]; automation?: boolean } };
 };
 
 /** The parts one transcript item contributes, in the order the model emitted them. */
@@ -436,7 +436,7 @@ export function toMessages(items: TranscriptItem[], sessionId?: string): ThreadM
       id: String(index),
       role: item.role,
       content: parts,
-      metadata: { custom: { itemIndexes: [index] } },
+      metadata: { custom: { itemIndexes: [index], ...(item.origin === "automation" && { automation: true }) } },
       createdAt: item.timestamp_utc
         ? new Date(item.timestamp_utc)
         : undefined,

@@ -1,4 +1,4 @@
-"""Application runtime used directly by Bridge and scheduled workers."""
+"""Application runtime used directly by Bridge and automation workers."""
 
 from concurrent.futures import Future
 from dataclasses import replace
@@ -12,7 +12,7 @@ from uuid import uuid4
 from agent_core import (
     AgentEvent, AttachmentPart, CompositeToolPolicy, ContextWindowEvent,
     Session, McpApprovalPolicy,
-    PermissionPreset, SchedulerService, SessionInUseError, ShellApprovalPolicy,
+    PermissionPreset, AutomationService, SessionInUseError, ShellApprovalPolicy,
     ComputerApprovalPolicy, Workspace,
     FileWriteApprovalPolicy,
     UnitCompletedEvent,
@@ -23,7 +23,7 @@ from .callbacks import RuntimeCallbacks
 from .config import load_model_options
 from .plane_manager import ExecutionPlaneManager
 from .session_controller import SessionRuntimeController
-from .scheduled_turn import ScheduledTurn
+from .automation_turn import AutomationTurn
 from .services import RuntimeServices
 from .turn_runner import TurnResult, TurnRunner
 
@@ -34,7 +34,7 @@ class RuntimeHost:
         config_directory: Path,
         *,
         callbacks: RuntimeCallbacks | None = None,
-        scheduler: SchedulerService | None = None,
+        automation_service: AutomationService | None = None,
         services: RuntimeServices | None = None,
     ) -> None:
         self.config_directory = config_directory.resolve()
@@ -42,13 +42,13 @@ class RuntimeHost:
         runtime_callbacks = replace(self.callbacks, on_event=self.publish_event)
         self._owns_services = services is None
         self.services = services or RuntimeServices(
-            self.config_directory, scheduler=scheduler,
+            self.config_directory, automation_service=automation_service,
         )
         self.environment = self.services.environment
         self.settings = self.services.settings
-        self.scheduler = self.services.scheduler
+        self.automation_service = self.services.automation_service
         self.planes = ExecutionPlaneManager(
-            self.config_directory, self.environment, self.scheduler,
+            self.config_directory, self.environment, self.automation_service,
             runtime_callbacks,
             session_permissions=lambda session_id: self.services.session_permissions(session_id, self.sessions),
         )
@@ -71,7 +71,7 @@ class RuntimeHost:
         self.turns = TurnRunner(runtime_callbacks)
         self._work: Queue[Callable[[], None] | None] = Queue()
         self._work_lock = Lock()
-        self._scheduled: set[Future[None]] = set()
+        self._automation_turns: set[Future[None]] = set()
         # Coalesce queue entries only. The journal owns the pending results.
         self._queued_result_check: Session | None = None
 
@@ -109,20 +109,20 @@ class RuntimeHost:
             interactive=all(session.turns[job.origin_turn_id].interactive for job in pending),
         )
 
-    def submit_scheduled(self, turn: ScheduledTurn) -> None:
+    def submit_automation(self, turn: AutomationTurn) -> None:
         with self._work_lock:
             stopping = self.turns.stopped
             if not stopping:
-                self._scheduled.add(turn.completion)
-                self._work.put(partial(self.run_scheduled, turn))
+                self._automation_turns.add(turn.completion)
+                self._work.put(partial(self.run_automation, turn))
         if stopping:
             turn.completion.cancel()
         else:
-            turn.completion.add_done_callback(self._scheduled_done)
+            turn.completion.add_done_callback(self._automation_done)
 
-    def _scheduled_done(self, completion: Future[None]) -> None:
+    def _automation_done(self, completion: Future[None]) -> None:
         with self._work_lock:
-            self._scheduled.discard(completion)
+            self._automation_turns.discard(completion)
 
     @property
     def busy(self) -> bool:
@@ -133,7 +133,7 @@ class RuntimeHost:
         with self._work_lock:
             queued = self._queued_result_check
             return (
-                bool(self._scheduled) or self.turns.busy
+                bool(self._automation_turns) or self.turns.busy
                 or (queued is not None and queued is self.sessions.session)
             )
 
@@ -233,28 +233,27 @@ class RuntimeHost:
         input_source: TurnSource = "user",
         interactive: bool = True,
     ) -> TurnResult:
-        scheduled = input_source == "scheduled"
-        interactive = interactive and not scheduled
+        automation = input_source == "automation"
+        interactive = interactive and not automation
         self.sessions.record_activity()
         try:
-            self.callbacks.on_turn_start(turn_id, text, input_source)
             result = self.turns.run_turn(
                 turn_id, text,
                 lambda: self.planes.ensure(self.sessions, cancellation=self.turns.control),
                 attachments, input_source, interactive=interactive,
             )
-            if scheduled and result.startup_failed:
+            if automation and result.startup_failed:
                 session = self.sessions.session
                 if session is not None and turn_id not in session.turns:
                     session.begin_turn(turn_id, source=input_source, interactive=interactive)
-                    session.add_item("user", text)
+                    session.add_item("user", text, origin="automation")
                     session.finish_turn("failed", turn_id, error=result.error)
         finally:
             self.sessions.record_activity()
         self.callbacks.on_turn_finish(turn_id, result)
         return result
 
-    def run_scheduled(self, turn: ScheduledTurn) -> None:
+    def run_automation(self, turn: AutomationTurn) -> None:
         if self.turns.stopped:
             turn.completion.cancel()
             return
@@ -271,9 +270,9 @@ class RuntimeHost:
                 turn.completion.cancel()
                 return
             if self.sessions.session.session_id != turn.session_id:
-                raise RuntimeError("scheduled turn belongs to another Session Runtime")
+                raise RuntimeError("automation turn belongs to another Session Runtime")
             turn.started()
-            result = self.run_turn(turn.turn_id, turn.text, input_source="scheduled")
+            result = self.run_turn(turn.turn_id, turn.text, input_source="automation")
             if result.status == "cancelled":
                 turn.completion.cancel()
             elif result.status == "failed":
@@ -286,7 +285,7 @@ class RuntimeHost:
     def close(self) -> None:
         self.stop()
         with self._work_lock:
-            pending = tuple(self._scheduled)
+            pending = tuple(self._automation_turns)
         for completion in pending:
             completion.cancel()
         try:

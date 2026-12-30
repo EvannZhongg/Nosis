@@ -105,7 +105,7 @@ describe("SessionSocket synchronization", () => {
     }]);
 
     FakeWebSocket.latest.receive({
-      type: "session_ready", protocol_version: 12,
+      type: "session_ready", protocol_version: 13,
       session_id: "session-1",
       workspace: "/workspace",
       model_ref: "default",

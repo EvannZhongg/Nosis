@@ -1636,7 +1636,7 @@ requires-dist = [
     { name = "httpx2", specifier = ">=2.5" },
     { name = "jsonschema", specifier = ">=4.18" },
     { name = "litellm", specifier = ">=1.105" },
-    { name = "mcp", specifier = ">=2.0,<3" },
+    { name = "mcp", specifier = ">=2.2,<3" },
     { name = "mss", specifier = ">=10.2" },
     { name = "openai", specifier = ">=2.0" },
     { name = "pillow", specifier = ">=11.0" },

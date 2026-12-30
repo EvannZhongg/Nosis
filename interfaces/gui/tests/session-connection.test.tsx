@@ -98,7 +98,7 @@ describe("session connection recovery", () => {
   it("retains converted history when presentation and attachment state change", async () => {
     await synchronize();
     await act(async () => {
-      latest().receive({ type: "scheduled_turn_started", text: "earlier request", turn_id: "earlier" });
+      latest().receive({ type: "automation_turn_started", text: "earlier request", turn_id: "earlier" });
       latest().receive({ type: "assistant_message", content: "earlier answer", turn_id: "earlier", timestamp_utc: "2026-12-14T10:00:00Z", model_call_index: 1 });
     });
     const messages = runtime.assistantRuntime.thread.getState().messages;

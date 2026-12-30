@@ -317,6 +317,10 @@ function historyEntries(items: SessionItem[]): Entry[] {
     }
 
     const text = itemText(item.content);
+    if (item.origin === 'automation') {
+      entries.push({ kind: 'notice', id: nextId('notice'), level: 'info', text: 'Automation · ' + text });
+      continue;
+    }
     if (item.role === 'user') {
       if (text) entries.push({ kind: 'user', id: nextId('user'), text });
       const files = itemFilePaths(item.content);
@@ -676,12 +680,12 @@ function applyMessage(state: State, message: TerminalEvent): State {
     case 'job_result_turn_started':
       return { ...state, turnId: message.turn_id, status: 'starting' };
 
-    case 'scheduled_turn_started':
+    case 'automation_turn_started':
       return {
         ...state,
         turnId: message.turn_id,
         status: 'starting',
-        entries: [...state.entries, { kind: 'user', id: nextId('user'), text: message.text }],
+        entries: [...state.entries, { kind: 'notice', id: nextId('notice'), level: 'info', text: 'Automation · ' + message.text }],
       };
 
     case 'user_steer_applied':
@@ -704,7 +708,7 @@ function applyMessage(state: State, message: TerminalEvent): State {
             kind: 'notice',
             id: nextId('notice'),
             level: 'info',
-            text: 'Steering arrived after the turn finished and was not applied.',
+            text: 'The turn has finished or does not accept steering. Your message was not applied.',
           },
         ],
       };

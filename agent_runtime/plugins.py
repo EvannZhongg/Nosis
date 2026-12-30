@@ -10,6 +10,8 @@ import yaml
 
 from agent_core import (
     McpServerConfig,
+    McpConfig,
+    merge_mcp_servers,
     SkillLocation,
     load_mcp_server_map,
     namespace_mcp_servers,
@@ -227,6 +229,13 @@ class PluginManager:
                 continue
             tools.append(entries[0][1])
         return tuple(tools), tuple(warnings)
+
+    def mcp_config(self, configured: McpConfig) -> tuple[McpConfig, tuple[str, ...]]:
+        servers, warnings = self.load_mcp_servers() if configured.enabled else ((), ())
+        return McpConfig(
+            enabled=configured.enabled,
+            servers=merge_mcp_servers((configured.servers, servers)),
+        ), warnings
 
     def load_mcp_servers(
         self,

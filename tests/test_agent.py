@@ -255,7 +255,7 @@ class EmptyResponseTest(unittest.TestCase):
 
 
 class AgentTest(unittest.TestCase):
-    def test_scheduled_turn_window_uses_the_same_tools_as_the_model_request(self) -> None:
+    def test_automation_turn_window_uses_the_same_tools_as_the_model_request(self) -> None:
         from agent_core import JobManager
 
         class ToolCountingProvider(MockProvider):
@@ -273,9 +273,15 @@ class AgentTest(unittest.TestCase):
         tools = ToolCatalog((AskUserTool(),)).select(("ask_user",), context)
         agent = Agent(provider, "system", CONSOLIDATOR_PROMPT, AGENT_CONFIG, tools)
         events = []
-        agent.run("finish", turn_control=TurnControl(interactive=False),
-                  input_source="scheduled", on_event=events.append)
+        agent.run("finish", input_source="automation", on_event=events.append)
 
+        self.assertFalse(session.user_anchors)
+        self.assertEqual(session.items[0].origin, "automation")
+        self.assertFalse(next(iter(session.turns.values())).interactive)
+        context = next(msg for msg in provider.requests[0].messages if "unattended automation" in msg.content)
+        self.assertEqual(context.role, "system")
+        self.assertIn(session.items[0].timestamp_utc.astimezone().isoformat(timespec="seconds"), context.content)
+        self.assertNotIn("User message received", context.content)
         self.assertFalse(provider.requests[0].tools)
         self.assertEqual(
             [event.window.input_tokens for event in events if isinstance(event, ContextWindowEvent)],

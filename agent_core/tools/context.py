@@ -18,7 +18,7 @@ if TYPE_CHECKING:
     from ..mcp.manager import McpClientManager
     from ..plan import PlanManager
     from ..permissions import PermissionController
-    from ..scheduler import SchedulerService
+    from ..automation import AutomationService
     from ..session import Session
     from ..skills import SkillRegistry
     from ..subagent import SubagentRole, SubagentRuntime
@@ -105,7 +105,7 @@ class ToolRuntimeServices:
     skills: "SkillRegistry | None" = None
     plan: "PlanManager | None" = None
     ask_user: AskUserCallback | None = None
-    scheduler: "SchedulerService | None" = None
+    automation_service: "AutomationService | None" = None
     session_permissions: Callable[[str], "AbstractContextManager[PermissionController]"] | None = None
     memory: "MemoryManager | None" = None
     hooks: "HookRunner | None" = None
@@ -164,7 +164,7 @@ class ToolExecutionContext:
             input_modalities=role.provider.capabilities.input_modalities,
             vision_provider=role.vision_provider, max_generation_tokens=parent.max_generation_tokens,
             execution_router=parent.execution_router, mcp=parent.mcp, skills=parent.skills,
-            scheduler=parent.scheduler, session_permissions=parent.session_permissions,
+            automation_service=parent.automation_service, session_permissions=parent.session_permissions,
             hooks=parent.hooks, on_hook_event=parent.on_hook_event, tool_settings=parent.tool_settings,
         )
         return ToolExecutionContext(services, ToolInvocation(

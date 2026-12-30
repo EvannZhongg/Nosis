@@ -6,7 +6,7 @@
   <a href="https://deepwiki.com/EvannZhongg/Nosis"><img src="https://img.shields.io/badge/Ask_DeepWiki-007ec6" alt="Ask DeepWiki"></a>
 </div>
 
-Nosis 是一个开源的轻量级个人 Agent 应用。它提供本地 Workspace 操作、人工授权、会话持久化、上下文管理、长期记忆、计划、子 Agent、定时任务，以及 Skill、Plugin、MCP 扩展能力，并提供 TUI、GUI 和飞书移动端接入。
+Nosis 是一个开源的轻量级个人 Agent 应用。它提供本地 Workspace 操作、人工授权、会话持久化、上下文管理、长期记忆、计划、子 Agent、自动化任务，以及 Skill、Plugin、MCP 扩展能力，并提供 TUI、GUI 和飞书移动端接入。
 
 ```text
 TUI ──────────────────────────┐
@@ -26,10 +26,10 @@ GUI ── HTTP / WebSocket ──────┼── Bridge ── agent_runt
 - **Web 检索**：`web_fetch` 直接或通过 DeepSeek 读取公开网页；启用 `web_search` 后默认使用 DuckDuckGo 检索，也可切换为 Exa、DeepSeek 或 Keenable。
 - **完整 Agent Loop**：支持流式响应、Tool 批次、上下文压缩、steer、取消、计划和后台 Job。
 - **可恢复 Session**：对话和执行事件写入 append-only JSONL Journal，TUI 与 GUI 可读取同一类 Session。
-- **记忆与定时任务**：维护全局及 Workspace 长期记忆，并可创建 one-shot、interval 和 cron 任务。
+- **记忆与自动化任务**：维护全局及 Workspace 长期记忆，支持时间、MCP 事件和脚本条件触发的[自动化任务](docs/automation.md)。
 - **模型与媒体**：OpenAI-compatible 端点通过原生 OpenAI SDK 接入，其他路由及图片生成使用 LiteLLM；可为主 Agent、视觉、图片生成、辅助模型调用及不同子 Agent 角色独立路由 Provider。
 - **扩展系统**：支持 standalone Skill、Plugin 提供的 Skill / Agent / [命令工具](agent_runtime/defaults/skills/plugin-creator/references/plugin-json-spec.md#command-tools) / MCP / [Hook](docs/plugin-hooks.md) 组件，以及独立 MCP Server。
-- **多种前端**：TUI 适合终端工作流；GUI 提供多会话、附件、文件树、设置、记忆和定时任务管理；飞书支持工作区与会话选择、文本流式对话、提问和审批卡片。
+- **多种前端**：TUI 适合终端工作流；GUI 提供多会话、附件、文件树、设置、记忆和自动化任务管理；飞书支持工作区与会话选择、文本流式对话、提问和审批卡片。
 
 ## 快速开始
 

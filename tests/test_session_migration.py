@@ -88,12 +88,36 @@ class SessionMigrationTest(unittest.TestCase):
             run_migration(root)
             turns = JsonlSessionStore(root).load("main", recover=False).turns
             self.assertEqual([(t.source, t.interactive) for t in turns.values()], [
-                ("user", True), ("scheduled", False), ("job_result", False),
+                ("user", True), ("automation", False), ("job_result", False),
             ])
             nested = JsonlSessionStore(child.parent.parent, group_by_workspace=False)
             self.assertEqual(nested.load("child").turns["turn-1"].source, "delegation")
             self.assertIn("Migrated 0 Session journal(s)", run_migration(root).stdout)
             self.assertEqual(path.with_suffix(".jsonl.bak").read_bytes(), original)
+
+    def test_automation_origin_and_tool_settings_migrate_once(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory) / "sessions"
+            store = JsonlSessionStore(root)
+            store.bind_workspace("main", Path(directory))
+            journal = session_log_path(root, Path(directory), "main")
+            write_journal(journal, [
+                event(1, "turn_started", {"status": "running", "source": "scheduled", "interactive": True}),
+                event(2, "message_appended", {"message": {"role": "user", "content": "task"}}),
+                event(3, "turn_completed", {"status": "completed"}),
+            ])
+            config = root.parent / "agent_config.json"
+            original = '{"main_agent":{"tools":{"scheduled_task":true}}}'
+            config.write_text(original, encoding="utf-8")
+            run_migration(root)
+            session = store.load("main")
+            self.assertEqual(session.turns["turn-1"].source, "automation")
+            self.assertFalse(session.turns["turn-1"].interactive)
+            self.assertEqual(session.items[0].origin, "automation")
+            self.assertFalse(session.user_anchors)
+            self.assertIn("Migrated 0 Session journal(s)", run_migration(root).stdout)
+            self.assertEqual(json.loads(config.read_text())["main_agent"]["tools"], {"automation": True})
+            self.assertEqual(config.with_suffix(".json.bak").read_text(), original)
 
     def test_single_question_calls_and_synchronous_answers_migrate_together(
         self,

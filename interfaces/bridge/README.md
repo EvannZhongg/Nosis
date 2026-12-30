@@ -15,13 +15,13 @@ Bridge，无需了解内部模块路径。入口在保留协议 stdout 后调用
 
 `__main__.py` 在 import Provider 相关模块前保留专用 stdout 协议通道，并把普通 `print()` 和第三方库输出重定向到 stderr，防止日志破坏 JSON 消息流。它也统一处理 UTF-8 stdin、启动期中断和无法进入协议循环时的 `fatal` 错误。
 
-常驻宿主对 Bridge、Scheduler 与执行锁的管理见 [interfaces/README.md](../README.md)。
+常驻宿主对 Bridge、Automation 与执行锁的管理见 [interfaces/README.md](../README.md)。
 
 ## 连接与路由
 
 进程预热默认 Provider SDK、tokenizer 与 TLS 信任上下文后发送 `bridge_ready`，不解析凭据或调用模型。每条会话命令以 `channel_command` 携带 `channel_id` 与 `command`，事件以 `channel_event` 携带同一通道 ID 与 `event`。每个通道以 `open_session` 开始；Bridge 调用 `RuntimeHost.open_session()` 建立轻量 Session 控制面。消息顺序、打开失败恢复、结果 Turn 和附着规则以 [Bridge Public Client API](../../docs/bridge-protocol.md) 为准。
 
-Provider、MCP、Tool 和 Agent 由 Runtime 在首个交互、定时或结果 Turn 到来时延迟初始化。每个 Session 由一个 RuntimeHost 持有，用户输入、定时任务和异步结果共用该 Runtime 的工作队列；Scheduler 先打开的 Session 可以附着并复用其执行面，不同 Session 并发执行。通道绑定单个 Session，切换时使用目标 Session 的通道。
+Provider、MCP、Tool 和 Agent 由 Runtime 在首个交互、自动化或结果 Turn 到来时延迟初始化。每个 Session 由一个 RuntimeHost 持有，用户输入、自动化任务和异步结果共用该 Runtime 的工作队列；Automation 先打开的 Session 可以附着并复用其执行面，不同 Session 并发执行。通道绑定单个 Session，切换时使用目标 Session 的通道。
 
 GUI、TUI 和 SDK 都使用常驻服务端。TUI 为访问过的会话保留独立通道，切回时发送 `session_snapshot`，不释放 Agent、Jobs、Journal 或 MCP。
 

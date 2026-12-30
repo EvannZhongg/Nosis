@@ -4,7 +4,7 @@ from dataclasses import dataclass
 from typing import TYPE_CHECKING, Literal
 
 from ..execution.authority import ExecutionAuthority, WORKSPACE_ACCESS_AUTHORITY
-from ..scheduler import SchedulerService
+from ..automation import AutomationService
 
 if TYPE_CHECKING:
     from .context import ToolRuntimeServices
@@ -24,7 +24,7 @@ class ToolCapabilityFacts:
     jobs: bool
     plan: bool
     ask_user: bool
-    scheduler: bool
+    automation_service: bool
     screenshot: bool
     computer: bool
     computer_windows: bool
@@ -58,7 +58,7 @@ class ToolCapabilityFacts:
             jobs=services.jobs is not None,
             plan=services.plan is not None,
             ask_user=services.ask_user is not None and services.jobs is not None,
-            scheduler=isinstance(services.scheduler, SchedulerService),
+            automation_service=isinstance(services.automation_service, AutomationService),
             screenshot=services.screenshot is not None,
             computer=services.computer is not None,
             computer_windows=services.computer_windows,

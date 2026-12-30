@@ -1,6 +1,5 @@
 import io
 import json
-import subprocess
 import sys
 import tempfile
 import threading
@@ -12,7 +11,8 @@ from types import SimpleNamespace
 from unittest.mock import Mock, patch
 
 from tests.provider_fixtures import capabilities_stub, TEXT_MODEL, VISION_MODEL
-from tests.bridge_fixtures import BridgeTestCase, interaction_context, emitted, open_session_message, run_scheduled
+from tests.filesystem_fixtures import sandbox_directory
+from tests.bridge_fixtures import BridgeTestCase, interaction_context, emitted, open_session_message, run_automation
 
 from agent_core import (
     AgentRunResult,
@@ -54,12 +54,12 @@ from agent_core import (
 )
 from agent_core import workspace_metadata as workspace_metadata_module
 from agent_core import session_store as session_store_module
-from agent_core.scheduler import (
+from agent_core.automation import (
     AgentTurnAction,
     OneShotTrigger,
-    Schedule,
-    ScheduledRun,
-    SchedulerService,
+    Automation,
+    AutomationRun,
+    AutomationService,
 )
 from agent_core.usage import usage_to_dict
 from agent_core.session_paths import session_directory
@@ -438,7 +438,7 @@ class ProtocolTest(unittest.TestCase):
             ),
             {
                 "type": "session_ready",
-                "protocol_version": 12,
+                "protocol_version": 13,
                 "session_id": "s1",
                 "workspace": "/tmp/work",
                 "model_ref": "test/default",
@@ -533,13 +533,13 @@ class IsolatedBridgeTest(BridgeTestCase):
         self.assertEqual(state["runtime_warnings"], ["Unavailable"])
         self.assertEqual(state["permission_preset"], inactive_runtime_state()["permission_preset"])
 
-    def test_bridges_own_distinct_configuration_and_scheduler_storage(self) -> None:
+    def test_bridges_own_distinct_configuration_and_automation_service_storage(self) -> None:
         first, _ = self.make_bridge([])
         second, _ = self.make_bridge([])
         self.assertNotEqual(first.host.config_directory, second.host.config_directory)
         for bridge in (first, second):
             self.assertTrue(bridge.host.config_directory.is_dir())
-            self.assertEqual(bridge.host.scheduler.path.parent, bridge.host.config_directory)
+            self.assertEqual(bridge.host.automation_service.path.parent, bridge.host.config_directory)
 
 
 class PermissionProtocolTest(BridgeTestCase):
@@ -629,22 +629,8 @@ class PermissionProtocolTest(BridgeTestCase):
         )
 
     def test_workspace_access_routes_shell_without_host_approval(self) -> None:
-        # A restricted token cannot traverse an administrator-only temp parent.
-        directory = self.enterContext(tempfile.TemporaryDirectory(
-            dir=Path.home() if sys.platform == "win32" else None,
-        ))
-        root = Path(directory)
-        if sys.platform == "win32":
-            user = "*" + subprocess.run(
-                ["whoami", "/user", "/fo", "csv", "/nh"],
-                capture_output=True, check=True,
-                timeout=30,
-            ).stdout.split(b",")[-1].strip(b'"\r\n ').decode("ascii")
-            subprocess.run(
-                ["icacls", str(root), "/grant", f"{user}:(OI)(CI)F"],
-                capture_output=True, check=True,
-                timeout=30,
-            )
+        root = self.enterContext(sandbox_directory())
+        (root / "routed.txt").write_text("initial", encoding="utf-8")
         bridge, stdout = self.make_bridge([], root)
         bridge.open_session(
             open_session_message(
@@ -1899,7 +1885,7 @@ class InterruptedTurnTest(BridgeTestCase):
         )
 
 
-class ScheduledTaskPermissionTest(BridgeTestCase):
+class AutomationPermissionTest(BridgeTestCase):
     def setUp(self) -> None:
         self.root = Path(self.enterContext(tempfile.TemporaryDirectory()))
         self.bridge, _ = self.make_bridge([], self.root)
@@ -1910,35 +1896,35 @@ class ScheduledTaskPermissionTest(BridgeTestCase):
                 "max_same_tool_calls": 5,
                 "output_reserve_tokens": 100,
                 "workspace_instruction_files": [],
-                "main_agent": {"tools": {"scheduled_task": True}},
+                "main_agent": {"tools": {"automation": True}},
             },
         ))
         self.bridge.host.set_permission_preset(PermissionPreset.FULL_ACCESS)
         self.tools = self.bridge.host.planes.ensure(self.bridge.host.sessions).agent._tools
-        created = self.tools.execute(ToolCall("create", "scheduled_task", {
+        created = self.tools.execute(ToolCall("create", "automation", {
             "action": "create",
-            "schedule": {
-                "title": "Scheduled task",
-                "prompt": "scheduled work",
+            "automation": {
+                "title": "Automation",
+                "prompt": "automation work",
                 "trigger": {"type": "interval", "seconds": 60},
                 "permission_preset": "workspace_access",
             },
         }))
         self.assertIsNone(created.error)
         self.assertEqual(created.output["permission_preset"], "workspace_access")
-        self.schedule_id = created.output["schedule_id"]
-        self.session_id = created.output["schedule_session_id"]
+        self.automation_id = created.output["automation_id"]
+        self.session_id = created.output["target_session_id"]
         self.store = JsonlSessionStore(self.root / "sessions")
 
     def update(self, changes):
-        return self.tools.execute(ToolCall("update", "scheduled_task", {
-            "action": "update", "schedule_id": self.schedule_id, "changes": changes,
+        return self.tools.execute(ToolCall("update", "automation", {
+            "action": "update", "automation_id": self.automation_id, "changes": changes,
         }))
 
     def test_permission_update_persists_journal_without_rescheduling_and_is_used_next_run(self) -> None:
-        schedule = self.bridge.host.scheduler.schedules[0]
-        next_run_at = schedule.next_run_at
-        before = self.bridge.host.scheduler.path.read_text(encoding="utf-8")
+        automation = self.bridge.host.automation_service.automations[0]
+        next_run_at = automation.next_run_at
+        before = self.bridge.host.automation_service.path.read_text(encoding="utf-8")
         for preset in (PermissionPreset.FULL_ACCESS, PermissionPreset.WORKSPACE_ACCESS, PermissionPreset.ASK_FOR_APPROVAL):
             with self.subTest(preset=preset):
                 result = self.update({"permission_preset": preset.value})
@@ -1949,32 +1935,32 @@ class ScheduledTaskPermissionTest(BridgeTestCase):
                 self.assertEqual(stored.permission_preset, preset)
                 self.assertEqual(stored.journal[-1].event_type, "permission_preset_changed")
                 self.assertEqual(stored.journal[-1].payload["preset"], preset.value)
-                listed = self.tools.execute(ToolCall("list", "scheduled_task", {"action": "list"}))
+                listed = self.tools.execute(ToolCall("list", "automation", {"action": "list"}))
                 self.assertEqual(listed.output["items"][0]["permission_preset"], preset.value)
 
                 observed = []
                 def run_turn(worker, *args, **kwargs):
                     observed.append(worker.sessions.permissions.authority)
                     return SimpleNamespace(status="completed")
-                run = ScheduledRun(preset.value, self.schedule_id, self.session_id, preset.value, datetime.now(timezone.utc))
+                run = AutomationRun(preset.value, self.automation_id, self.session_id, preset.value, datetime.now(timezone.utc))
                 owner = RuntimeHost(self.root, services=self.bridge.host.services)
                 try:
                     owner.open_session(self.root, self.session_id)
                     with patch.object(RuntimeHost, "run_turn", run_turn):
-                        run_scheduled(owner, schedule, run)
+                        run_automation(owner, automation, run)
                 finally:
                     owner.close()
                 self.assertEqual(observed, [preset.authority])
-        self.assertEqual(self.bridge.host.scheduler.path.read_text(encoding="utf-8"), before)
+        self.assertEqual(self.bridge.host.automation_service.path.read_text(encoding="utf-8"), before)
 
-    def test_non_full_access_cannot_elevate_a_schedule_or_apply_other_changes(self) -> None:
+    def test_non_full_access_cannot_elevate_a_automation_or_apply_other_changes(self) -> None:
         for preset in (PermissionPreset.WORKSPACE_ACCESS, PermissionPreset.ASK_FOR_APPROVAL):
             with self.subTest(preset=preset):
                 self.bridge.host.set_permission_preset(preset)
                 result = self.update({"permission_preset": "full_access", "prompt": "changed"})
                 self.assertEqual(result.error.type, "PermissionError")
                 self.assertEqual(self.store.load(self.session_id).permission_preset, PermissionPreset.WORKSPACE_ACCESS)
-                self.assertEqual(self.bridge.host.scheduler.schedules[0].action.prompt, "scheduled work")
+                self.assertEqual(self.bridge.host.automation_service.automations[0].action.prompt, "automation work")
 
     def test_invalid_update_does_not_change_permission(self) -> None:
         for changes in (
@@ -2000,9 +1986,9 @@ class ScheduledTaskPermissionTest(BridgeTestCase):
         self.assertEqual(self.bridge.host.sessions.permissions.preset, PermissionPreset.WORKSPACE_ACCESS)
         self.assertEqual(plane.execution_router.authority, PermissionPreset.WORKSPACE_ACCESS.authority)
         self.assertEqual(self.store.load(self.session_id).permission_preset, PermissionPreset.WORKSPACE_ACCESS)
-        self.assertEqual(self.bridge.host.scheduler.schedules[0].action.prompt, "updated")
+        self.assertEqual(self.bridge.host.automation_service.automations[0].action.prompt, "updated")
 
-    def test_schedule_permission_update_uses_the_other_session_owner(self) -> None:
+    def test_automation_permission_update_uses_the_other_session_owner(self) -> None:
         owner = RuntimeHost(self.root, services=self.bridge.host.services)
         self.addCleanup(owner.close)
         owner.open_session(self.root, self.session_id)
@@ -2012,32 +1998,32 @@ class ScheduledTaskPermissionTest(BridgeTestCase):
         self.assertEqual(self.store.load(self.session_id).permission_preset, PermissionPreset.FULL_ACCESS)
 
     @unittest.skipUnless(sys.platform == "win32", "Windows journal ownership")
-    def test_occupied_target_rejects_permission_and_schedule_changes(self) -> None:
-        other = RuntimeHost(self.root, scheduler=self.bridge.host.scheduler)
+    def test_occupied_target_rejects_permission_and_automation_changes(self) -> None:
+        other = RuntimeHost(self.root, automation_service=self.bridge.host.automation_service)
         try:
             other.open_session(self.root, session_id=self.session_id)
             result = self.update({"permission_preset": "full_access", "prompt": "changed"})
             self.assertEqual(result.error.type, "SessionInUseError")
             self.assertEqual(other.sessions.permissions.preset, PermissionPreset.WORKSPACE_ACCESS)
             self.assertEqual(self.store.load(self.session_id).permission_preset, PermissionPreset.WORKSPACE_ACCESS)
-            self.assertEqual(self.bridge.host.scheduler.schedules[0].action.prompt, "scheduled work")
+            self.assertEqual(self.bridge.host.automation_service.automations[0].action.prompt, "automation work")
         finally:
             other.close()
 
 
-class ScheduledTurnTest(unittest.TestCase):
-    def test_scheduled_worker_preserves_manual_permission_changes_between_runs(self) -> None:
+class AutomationTurnTest(unittest.TestCase):
+    def test_automation_worker_preserves_manual_permission_changes_between_runs(self) -> None:
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
             open_session_message(root)
-            scheduler = SchedulerService(root / "schedule.jsonl")
-            schedule = Schedule(
-                "schedule", OneShotTrigger(datetime.now(timezone.utc)),
-                AgentTurnAction("scheduled prompt"), str(root), "origin", "scheduled-session", title="Scheduled task",
+            automation_service = AutomationService(root / "automation.jsonl")
+            automation = Automation(
+                "automation", OneShotTrigger(datetime.now(timezone.utc)),
+                AgentTurnAction("automation prompt"), str(root), "origin", "automation-session", title="Automation",
             )
             store = JsonlSessionStore(root / "sessions")
-            store.bind_workspace(schedule.schedule_session_id, root)
-            store.set_permission_preset(schedule.schedule_session_id, PermissionPreset.WORKSPACE_ACCESS, root)
+            store.bind_workspace(automation.target_session_id, root)
+            store.set_permission_preset(automation.target_session_id, PermissionPreset.WORKSPACE_ACCESS, root)
             captured = []
 
             def run_turn(worker, *args, **kwargs):
@@ -2053,19 +2039,19 @@ class ScheduledTurnTest(unittest.TestCase):
                     PermissionPreset.WORKSPACE_ACCESS,
                     PermissionPreset.ASK_FOR_APPROVAL,
                 )):
-                    interactive = RuntimeHost(root, scheduler=scheduler)
+                    interactive = RuntimeHost(root, automation_service=automation_service)
                     try:
-                        interactive.open_session(root, session_id=schedule.schedule_session_id)
+                        interactive.open_session(root, session_id=automation.target_session_id)
                         interactive.set_permission_preset(preset)
-                        before = len(store.load(schedule.schedule_session_id).journal)
-                        run = ScheduledRun(
-                            f"run-{index}", schedule.schedule_id, schedule.schedule_session_id,
+                        before = len(store.load(automation.target_session_id).journal)
+                        run = AutomationRun(
+                            f"run-{index}", automation.automation_id, automation.target_session_id,
                             f"turn-{index}", datetime.now(timezone.utc),
                         )
-                        run_scheduled(interactive, schedule, run)
+                        run_automation(interactive, automation, run)
                     finally:
                         interactive.close()
-                    stored = store.load(schedule.schedule_session_id)
+                    stored = store.load(automation.target_session_id)
                     self.assertEqual(stored.permission_preset, preset)
                     self.assertFalse(any(
                         event.event_type == "permission_preset_changed"
@@ -2073,13 +2059,13 @@ class ScheduledTurnTest(unittest.TestCase):
                     ))
                     self.assertEqual(captured[-1], preset.authority)
 
-    def test_scheduled_turn_uses_normal_runtime_and_persists_session(self) -> None:
+    def test_automation_turn_uses_normal_runtime_and_persists_session(self) -> None:
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
             open_session_message(root)
-            scheduler = SchedulerService(root / "schedule.jsonl")
+            automation_service = AutomationService(root / "automation.jsonl")
 
-            class ScheduledAgent:
+            class AutomationAgent:
                 def __init__(self, session: Session) -> None:
                     self.session = session
 
@@ -2089,9 +2075,9 @@ class ScheduledTurnTest(unittest.TestCase):
                         turn_id if isinstance(turn_id, str) else None
                     )
                     self.session.add_item("user", user_input)
-                    self.session.add_item("assistant", "scheduled answer")
+                    self.session.add_item("assistant", "automation answer")
                     self.session.finish_turn("completed")
-                    return AgentRunResult("scheduled answer")
+                    return AgentRunResult("automation answer")
 
             def execution_plane(manager, state, **kwargs) -> object:
                 assert state.session is not None
@@ -2099,7 +2085,7 @@ class ScheduledTurnTest(unittest.TestCase):
                     "Plane",
                     (),
                     {
-                        "agent": ScheduledAgent(state.session),
+                        "agent": AutomationAgent(state.session),
                         "summary_task": None,
                         "jobs": type("Jobs", (), {"snapshot": lambda self: []})(),
                         "memory": None,
@@ -2115,39 +2101,39 @@ class ScheduledTurnTest(unittest.TestCase):
                 bridge = Bridge(
                     io.StringIO(),
                     io.StringIO(),
-                    scheduler=scheduler,
+                    automation_service=automation_service,
                 )
                 cases = tuple(PermissionPreset)
                 store = JsonlSessionStore(root / "sessions")
                 for preset in cases:
-                    schedule = Schedule(
-                        f"schedule-{preset.value}",
+                    automation = Automation(
+                        f"automation-{preset.value}",
                         OneShotTrigger(datetime.now(timezone.utc)),
-                        AgentTurnAction(f"scheduled prompt {preset.value}"),
+                        AgentTurnAction(f"automation prompt {preset.value}"),
                         str(root),
                         "origin",
-                        f"scheduled-session-{preset.value}", title="Scheduled task",
+                        f"automation-session-{preset.value}", title="Automation",
                     )
-                    store.bind_workspace(schedule.schedule_session_id, root)
-                    store.set_permission_preset(schedule.schedule_session_id, preset, root)
-                    run = ScheduledRun(
+                    store.bind_workspace(automation.target_session_id, root)
+                    store.set_permission_preset(automation.target_session_id, preset, root)
+                    run = AutomationRun(
                         f"run-{preset.value}",
-                        schedule.schedule_id,
-                        schedule.schedule_session_id,
+                        automation.automation_id,
+                        automation.target_session_id,
                         f"turn-{preset.value}",
                         datetime.now(timezone.utc),
                     )
 
-                    bridge.host.open_session(root, schedule.schedule_session_id)
-                    run_scheduled(bridge.host, schedule, run)
+                    bridge.host.open_session(root, automation.target_session_id)
+                    run_automation(bridge.host, automation, run)
                 bridge.close()
 
             store = JsonlSessionStore(root / "sessions")
             for preset in cases:
-                stored = store.load(f"scheduled-session-{preset.value}")
+                stored = store.load(f"automation-session-{preset.value}")
                 self.assertEqual(
                     [item.content for item in stored.items],
-                    [f"scheduled prompt {preset.value}", "scheduled answer"],
+                    [f"automation prompt {preset.value}", "automation answer"],
                 )
                 self.assertEqual(
                     stored.turns[f"turn-{preset.value}"].status,
@@ -2157,8 +2143,8 @@ class ScheduledTurnTest(unittest.TestCase):
 
 
 class WorkspaceActivityTest(BridgeTestCase):
-    def test_interactive_and_scheduled_turns_write_activity_only_at_boundaries(self) -> None:
-        for source in ("user", "scheduled"):
+    def test_interactive_and_automation_turns_write_activity_only_at_boundaries(self) -> None:
+        for source in ("user", "automation"):
             for status in ("completed", "failed", "cancelled"):
                 with self.subTest(source=source, status=status):
                     root = Path(self.enterContext(tempfile.TemporaryDirectory()))
@@ -2221,13 +2207,13 @@ class WorkspaceActivityTest(BridgeTestCase):
             patch.object(bridge.host.planes, "ensure", side_effect=ValueError("startup failed")),
             patch.object(workspace_metadata_module, "write_workspace_metadata", wraps=workspace_metadata_module.write_workspace_metadata) as write,
         ):
-            result = bridge.host.run_turn("startup", "work", input_source="scheduled")
+            result = bridge.host.run_turn("startup", "work", input_source="automation")
             self.assertEqual(write.call_count, 2)
         self.assertTrue(result.startup_failed)
         self.assertEqual(result.status, "failed")
         turn = bridge.host.sessions.session.turns["startup"]
         self.assertEqual(turn.status, "failed")
-        self.assertEqual(turn.source, "scheduled")
+        self.assertEqual(turn.source, "automation")
         self.assertFalse(turn.interactive)
 
     def test_open_refreshes_activity_once_and_failed_open_does_not(self) -> None:

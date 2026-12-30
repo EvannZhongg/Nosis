@@ -7,7 +7,7 @@ from typing import TextIO
 
 from agent_core import runtime_error_info
 from agent_runtime.services import RuntimeServices
-from agent_runtime.scheduled_turn import ScheduledTurn
+from agent_runtime.automation_turn import AutomationTurn
 
 from .bridge import Bridge
 from .event_stream import EventStream
@@ -42,7 +42,7 @@ class BridgeServer:
     def serve(self) -> None:
         self.services.warmup()
         self.emit(type="bridge_ready", protocol_version=PROTOCOL_VERSION)
-        self.services.start_scheduling(self._submit_scheduled)
+        self.services.start_automation(self._submit_automation)
         for line in self._stdin:
             if not line.strip():
                 continue
@@ -85,7 +85,7 @@ class BridgeServer:
                 if session is None:
                     session = self._create_session(session_id)
                 first_attachment = session.bridge.attach(lambda event: self._emit_channel(session_id, event))
-                # The Scheduler may have opened this Runtime while the host was opening its channel.
+                # The AutomationService may have opened this Runtime while the host was opening its channel.
                 allow_existing_open = first_attachment or self._announce_sessions
             elif session is None or not session.bridge.attached:
                 raise ProtocolError("first channel command must be 'open_session'")
@@ -95,7 +95,7 @@ class BridgeServer:
                 session.bridge.emit("fatal", error=runtime_failure_to_dict(runtime_error_info(error)))
                 session.bridge.stop()
 
-    def _submit_scheduled(self, turn: ScheduledTurn) -> None:
+    def _submit_automation(self, turn: AutomationTurn) -> None:
         session_id = turn.session_id
         with self._lock:
             session = self._sessions.get(session_id)
@@ -104,7 +104,7 @@ class BridgeServer:
                 if self._announce_sessions:
                     self.emit(type="session_channel", channel_id=session_id)
                     session.bridge.attach(lambda event: self._emit_channel(session_id, event))
-            session.bridge.host.submit_scheduled(turn)
+            session.bridge.host.submit_automation(turn)
 
     def _create_session(self, session_id: str) -> _Session:
         bridge = Bridge(services=self.services, session_id=session_id)

@@ -79,7 +79,8 @@ python scripts/migrate_sessions.py --sessions-dir /path/to/sessions
 - 逐行校验 JSON；遇到非法事件立即中止，出错日志不改写。
 - 只处理会话自身的日志（文件名与所在目录同名），Artifact 等其它 `.jsonl` 不受影响。
 - 按 Session 加锁。Windows 下跳过仍由 Runtime 持有写入权的 Journal，并打印对应路径。
-- 为 `turn_started` 补齐缺失字段。嵌套在 `subagents` 下的会话使用 `delegation`。主会话按 `session_id` 和 `turn_id` 匹配会话根目录同级的 `schedule.jsonl` 运行记录，匹配到的 Turn 使用 `scheduled`，其余使用 `user`。缺失的 `interactive` 对定时 Turn 填 `false`，其他填 `true`。已有字段保留。迁移离线副本时请同时复制调度日志。
+- 迁移自动化来源。已有 `scheduled` 以及通过同级 `schedule.jsonl` 或 `automation.jsonl` 运行记录识别的无来源 Turn 会写入 `source=automation`、`interactive=false`，对应首条任务消息写入 `origin=automation`。子会话缺失来源时使用 `delegation`。离线迁移时请一并提供运行日志。
+- 同级 `agent_config.json` 中主 Agent 与角色的 `scheduled_task` 开关改名为 `automation`，保留显式指定的新值，修改前备份为 `agent_config.json.bak`。脚本不迁移旧任务定义。
 - 为 `model_completed.usage` 补充缺失的缓存读写字段，值为 `null`；已有数值（含 `0`）和 `usage: null` 保持不变。历史缓存命中量无法从总 token 数还原，不纳入会话命中率的分子和分母。
 - 将 `ask_user` 的历史单题参数改为 `questions` 数组，单题固定使用 `id: "q1"`、`multiple: false`，补齐 `allow_free_text`，移除旧的 `background` 参数。同步更新助手消息中的 Tool Call 和 `tool_started` 事件；无效参数原文和失败结果保留。
 - 将同步工具结果与后台 Job 的旧单题答案改为 `questions` / `answers`，选项答案保存为 `options: [{id, label}]`，文字答案保留原文。同步工具结果仍使用工具系统的 `ok/output` 包装。

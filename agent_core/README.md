@@ -19,7 +19,7 @@ interfaces → agent_runtime → agent_core
 - [Tool 系统](#tool-系统)
 - [命令执行与权限](#命令执行与权限)
 - [Provider 与模型协议](#provider-与模型协议)
-- [Memory、Job 与 Scheduler](#memoryjob-与-scheduler)
+- [Memory、Job 与 Automation](#memoryjob-与-automation)
 - [Workspace Instructions](#workspace-instructions)
 - [Skill、MCP 与子 Agent](#skillmcp-与子-agent)
 - [Hooks](#hooks)
@@ -178,7 +178,7 @@ Runtime 通过 `JsonlSessionStore.open_journal()` 持有当前 Session 的写入
 - Skill 读取和子 Agent 派发
 - 后台 Shell 与子 Agent Job 的查询和取消
 - 用户提问、计划更新与长期记忆写入
-- 定时任务创建、修改、查询和删除
+- 自动化任务创建、修改、查询和删除
 
 `ask_user`、`update_plan`、`remember`、`job_control` 等 Tool 依赖注入的 Runtime 能力，不把应用决策复制到 Tool 内。图片生成与桌面自动化只面向主 Agent；`job_control` 只能查看和取消父 Session 的 Job，子 Agent 角色不可见；角色可见性由装配阶段选择。
 
@@ -274,7 +274,7 @@ Responses 工具参数从 `response.completed` 的完整 output 读取，推理�
 | `providers/image_generation.py` | LiteLLM 图片生成实现 |
 | `auxiliary.py` | 辅助模型调用的耗时、结果与用量统计 |
 
-## Memory、Job 与 Scheduler
+## Memory、Job 与 Automation
 
 长期记忆分为全局和 Workspace 两层。`MemoryManager` 在 Turn 开始时提供记忆上下文，收集候选更新，并在成功结束后通过 `MemoryReconciler` 合并；失败或取消时丢弃待提交更新。
 
@@ -294,11 +294,9 @@ Runtime 注入的 `AskUserCallback` 注册整组问题及逐题 `on_answer` / `o
 
 执行面重建和 JobManager 关闭最多等待 10 秒回收后台任务。任务未停止或进程回收失败时，执行面禁止继续执行、重建或切换 Session，须重启该 Session Runtime；不会把仍运行的任务伪装为已取消并放行下一轮。取消订阅者在管理器锁外调用；取消后才返回的普通结果不再作为成功结果交付。
 
-`SchedulerService` 定义 one-shot、interval、cron trigger，以及任务、运行记录、错过执行的处理和 JSONL 持久化。它通过注入的 runner 发起 Agent Turn，但不负责组装应用 Runtime。领导权锁争用时继续轮询；其他文件系统错误会记录异常与调度数据路径，结束调度循环并释放领导权锁。
+任务由 `automation/` 的 `AutomationService` 管理。每个任务绑定一个触发器、一个本地 `AgentTurnAction` 和一个目标 Session。时间计算、Probe 执行、事件收件箱和 Journal 分别位于 `schedule.py`、`probe.py`、`store.py`。MCP 传输和订阅由 `mcp/events.py` 负责。只有持有领导权锁的进程运行触发器，文件锁保护定义、事件游标和运行状态的原子追加。所有来源通过注入的 runner 提交 Turn。
 
-`scheduled_task` 创建任务时必须提供 `schedule.title`（去除首尾空白后 1–80 字符）、`prompt` 与 `trigger`；`update` 可修改标题。`list` 仅返回标题、prompt 前 100 字符预览与调度元数据，默认包含仍有后续调度或排队、执行中的任务；`include_inactive=true` 可查询暂停、已结束及已到期任务。列表按下次触发时间、创建时间和 ID 排序，支持 `limit`（默认 20，范围 1–50）与 `offset`，返回 `items`、匹配总数 `total`、剩余数量 `remaining` 和 `next_offset`；结果接近工具输出预算时可提前结束当前页。`get` 根据 `schedule_id` 返回完整定义。此接口与持久化格式要求标题字段，不兼容缺少标题的旧任务记录；列表返回值由数组改为分页对象。
-
-相关模块为 `memory.py`、`jobs.py` 和 `scheduler.py`。
+`automation` 工具支持创建、更新、启停、删除、查询和 MCP 事件发现。见[自动化任务](../docs/automation.md)。自动化输入的消息来源是 `automation`，不会作为用户原话进入历史锚点。
 
 ## Workspace Instructions
 

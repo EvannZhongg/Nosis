@@ -27,6 +27,7 @@ class TurnRunner:
         self.callbacks = callbacks
         self.turn_id: str | None = None
         self.control: TurnControl | None = None
+        self._source: TurnSource | None = None
         self._lock = Lock()
         self._queued: set[str] = set()
         self._pending_steers: dict[str, deque[tuple[str, str]]] = {}
@@ -40,7 +41,7 @@ class TurnRunner:
     def steer(self, turn_id: str, steer_id: str, text: str) -> bool:
         with self._lock:
             if self.control is not None and turn_id == self.turn_id:
-                return self.control.steer(steer_id, text)
+                return self._source != "automation" and self.control.steer(steer_id, text)
             if turn_id in self._queued and not self._shutdown:
                 self._pending_steers.setdefault(turn_id, deque()).append((steer_id, text))
                 return True
@@ -84,6 +85,7 @@ class TurnRunner:
                 raise RuntimeError("a turn is already running")
             self.turn_id = turn_id
             self.control = control
+            self._source = input_source
             self._queued.discard(turn_id)
             for steer_id, steer_text in self._pending_steers.pop(turn_id, ()):
                 control.steer(steer_id, steer_text)
@@ -95,6 +97,8 @@ class TurnRunner:
         started = False
         warnings: list[str] = []
         try:
+            # The client can cancel as soon as it receives the start event.
+            self.callbacks.on_turn_start(turn_id, text, input_source)
             plane = ensure_plane()
             assert plane.agent is not None
             started = True
@@ -140,6 +144,7 @@ class TurnRunner:
                 warnings.append(f"Desktop input cleanup failed: {error}")
             finally:
                 with self._lock:
+                    self._source = None
                     self.control = None
                     self.turn_id = None
         return replace(turn_result, runtime_warnings=tuple(warnings))

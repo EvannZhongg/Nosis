@@ -18,7 +18,7 @@ nosis --temporary
 
 TUI 在启动或切换 Session 时先发送 `open_session`，收到首个 `runtime_state` 后才允许提交命令。普通消息通过 `user_turn` 发送；Turn 执行中提交的新输入转为 `user_steer`。
 
-同一配置目录启动了 `nosis-server` 时，TUI 通过本地协议附着已有会话，退出时解除自己的附着，会话和定时任务继续运行。没有常驻宿主时，TUI 启动独立 Bridge，退出时一并关闭。TUI 为访问过的 Session 保留通道，切回时使用 `session_snapshot`，界面渲染当前通道的事件。
+同一配置目录启动了 `nosis-server` 时，TUI 通过本地协议附着已有会话，退出时解除自己的附着，会话和自动化任务继续运行。没有常驻宿主时，TUI 启动独立 Bridge，退出时一并关闭。TUI 为访问过的 Session 保留通道，切回时使用 `session_snapshot`，界面渲染当前通道的事件。
 
 界面由结构化协议状态驱动，展示：
 

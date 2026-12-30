@@ -40,6 +40,7 @@ from agent_core.execution.process import (
     _execute_process,
 )
 from agent_core.execution.sandbox.base import _sandbox_environment
+from tests.filesystem_fixtures import sandbox_directory
 
 
 def _python_script_command(working_directory: Path, script: str) -> str:
@@ -70,8 +71,7 @@ class HostCommandExecutorTest(unittest.TestCase):
         mutex = api.CreateMutexW(None, False, "Local\\NosisCapabilityLeases")
         self.assertTrue(mutex)
         locked = False
-        with tempfile.TemporaryDirectory() as directory:
-            root = Path(directory)
+        with sandbox_directory() as root:
             executor = SandboxedCommandExecutor(root, WindowsSandboxBackend())
             control = TurnControl()
             launched = threading.Event()

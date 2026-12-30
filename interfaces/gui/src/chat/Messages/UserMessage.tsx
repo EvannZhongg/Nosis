@@ -21,6 +21,7 @@ export const UserMessageEditContext = createContext<UserMessageEditContextValue>
 
 export function UserMessage() {
   const { anchors, disabled, previewing, submit } = useContext(UserMessageEditContext);
+  const automation = useAuiState((state) => state.message.metadata.custom?.automation === true);
   const itemIndex = Number(useAuiState((state) => state.message.id));
   const text = useAuiState((state) => state.message.parts
     .filter((part) => part.type === "text")
@@ -47,6 +48,7 @@ export function UserMessage() {
 
   return <MessagePrimitive.Root className="user-turn" data-message-id={String(itemIndex)}>
     <MessageTimestamp className="turn-timestamp" />
+    {automation && <div className="message-timestamp turn-timestamp">自动化任务</div>}
     {editing && !previewing
       ? <div className="user-message user-message-editor">
         <textarea value={draft} autoFocus onChange={(event) => setDraft(event.target.value)} />

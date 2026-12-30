@@ -34,11 +34,13 @@ export type SessionSearchMatch = {
   suffix_omitted: boolean;
 };
 export type SessionSearchResults = { matches: SessionSearchMatch[]; has_more: boolean };
-export type ScheduleTrigger =
+export type AutomationTrigger =
   | { type: "once"; at: string }
   | { type: "interval"; seconds: number; start_at?: string | null }
+  | { type: "probe"; script: string; seconds: number }
+  | { type: "mcp_event"; server: string; name: string; arguments: Record<string, unknown> }
   | { type: "cron"; expression: string; timezone: string };
-type ScheduleRunSummary = {
+type AutomationRunSummary = {
   run_id: string;
   status: string;
   scheduled_for: string;
@@ -46,21 +48,26 @@ type ScheduleRunSummary = {
   finished_at: string | null;
   error: string | null;
 };
-export type ScheduleSummary = {
-  schedule_id: string;
+export type AutomationSummary = {
+  automation_id: string;
   title: string;
   prompt: string;
-  trigger: ScheduleTrigger;
+  trigger: AutomationTrigger;
   workspace: string;
   permission_preset: PermissionPreset;
   origin_session_id: string;
-  schedule_session_id: string;
+  target_session_id: string;
+  session: "current" | "dedicated";
+  max_runs: number | null;
+  run_count: number;
+  trigger_error: string | null;
+  truncated: boolean;
   session_available: boolean;
   enabled: boolean;
   end_at?: string | null;
   next_run_at?: string | null;
-  latest_run: ScheduleRunSummary | null;
-  active_run: ScheduleRunSummary | null;
+  latest_run: AutomationRunSummary | null;
+  active_run: AutomationRunSummary | null;
 };
 export type ModelOption = { id: string; models: Record<string, { model: string }> };
 export type ModelOptions = { default: string; providers: ModelOption[] };

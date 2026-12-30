@@ -6,13 +6,12 @@ from email.parser import Parser
 import json
 import os
 from pathlib import Path
-import shutil
 import struct
 import subprocess
 import sys
-import tempfile
-from uuid import uuid4
 import zipfile
+
+from filesystem_fixtures import sandbox_directory
 
 
 HELPER_PROTOCOL_VERSION = 2
@@ -83,12 +82,7 @@ def main() -> None:
         if os.name != "nt":
             assert archive.getinfo(helper_path).external_attr >> 16 & 0o111
 
-    root = Path(tempfile.gettempdir()) / f"nosis-wheel-{uuid4().hex}"
-    # Windows mkdtemp() leaves a protected DACL that grants only SYSTEM,
-    # Administrators and OWNER RIGHTS, so the helper's write-restricted token
-    # cannot traverse into it. An ordinary workspace inherits the user's ACEs.
-    root.mkdir(mode=0o777 if os.name == "nt" else 0o700)
-    try:
+    with sandbox_directory() as root:
         site = root / "site"
         subprocess.run(
             [sys.executable, "-m", "pip", "install", "--no-deps", "--no-compile",
@@ -169,8 +163,6 @@ def main() -> None:
                 assert confined["exit_code"] != 0, confined
             # Linux may write to a private tmpfs shadow at the same path.
             print(f"Verified {policy['platform']} workspace confinement")
-    finally:
-        shutil.rmtree(root)
     print(f"Verified {wheel.name}")
 
 

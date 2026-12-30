@@ -130,7 +130,7 @@ Read the requested files, then report findings ordered by severity.
   tool, without implicitly granting MCP or command tools. `[]` selects no declared tools. Image and Skill
   tools remain derived from Runtime capabilities. Allowed built-in values: `read_file`,
   `apply_patch`, `edit_file`, `write_file`, `search_files`, `list_directory`,
-  `shell`, `web_search`, `web_fetch`, `scheduled_task`.
+  `shell`, `web_search`, `web_fetch`, `automation`.
   Select command tools by their full name, such as `plugin__text_kit__count_chars`.
   Explicit MCP references use the full model-facing name, for example
   `mcp__example-plugin_analyzer__analyze_code`. Each character outside `[A-Za-z0-9_-]`

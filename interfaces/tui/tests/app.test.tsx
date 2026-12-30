@@ -44,7 +44,7 @@ vi.mock('@nosis/client', () => ({
       if (autoReady && message.type === 'open_session') {
         setTimeout(() => {
             emit({
-              type: 'session_ready', protocol_version: 12,
+              type: 'session_ready', protocol_version: 13,
               session_id: channelId,
               workspace: message.workspace,
               model_ref: 'test/main',
@@ -316,7 +316,7 @@ describe('App', () => {
     expect(lastFrame()).toContain('wait for sync');
 
     emit({
-      type: 'session_ready', protocol_version: 12,
+      type: 'session_ready', protocol_version: 13,
       session_id: 'session-1',
       workspace: '/w',
       model_ref: 'test/main',
@@ -566,7 +566,7 @@ describe('App', () => {
     await wait(30);
     expect(turns()).toHaveLength(0);
     emit({
-      type: 'session_ready', protocol_version: 12, session_id: activeMockChannel, workspace: '/next',
+      type: 'session_ready', protocol_version: 13, session_id: activeMockChannel, workspace: '/next',
       model_ref: 'test/main', model: 'test/model', resumed: false, message_count: 0,
       permission_preset: 'ask_for_approval',
     });
@@ -1182,7 +1182,7 @@ describe('App', () => {
     ).toBe(2);
 
     emit({
-      type: 'session_ready', protocol_version: 12,
+      type: 'session_ready', protocol_version: 13,
       session_id: 'session-1',
       workspace: '/w',
       model_ref: 'test/main',

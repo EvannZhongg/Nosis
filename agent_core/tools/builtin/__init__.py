@@ -20,7 +20,7 @@ from .write_file import WriteFileTool
 from .ask_user import AskUserTool
 from .update_plan import UpdatePlanTool
 from .remember import RememberTool
-from .schedule import ScheduledTaskTool
+from .automation import AutomationTool
 
 
 def builtin_catalog():
@@ -56,7 +56,7 @@ def builtin_catalog():
             AskUserTool(),
             UpdatePlanTool(),
             RememberTool(),
-            ScheduledTaskTool(),
+            AutomationTool(),
         )
     )
 
@@ -68,7 +68,7 @@ __all__ = [
     "EditFileTool",
     "GenerateImageTool",
     "PresentFileTool",
-    "ScheduledTaskTool",
+    "AutomationTool",
     "ListDirectoryTool",
     "ReadFileTool",
     "ReadImageTool",

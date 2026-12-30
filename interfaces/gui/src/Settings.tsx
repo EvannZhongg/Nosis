@@ -3,9 +3,9 @@ import { ArrowLeft, Boxes, Check, ChevronRight, CircleAlert, FolderKanban, Globe
 import type { ModelSetting } from "@nosis/protocol/internal";
 import type { PermissionPreset } from "@nosis/protocol";
 import { PERMISSION_LABELS, PERMISSION_OPTIONS } from "./permissions";
-import { get, put, type MemoryDocument, type MemorySnapshot, type SettingsSnapshot, type ScheduleSummary, type ScheduleTrigger } from "./api";
+import { get, put, type MemoryDocument, type MemorySnapshot, type SettingsSnapshot, type AutomationSummary, type AutomationTrigger } from "./api";
 
-export type SettingsSection = "providers" | "agent" | "memory" | "skills" | "plugins" | "mcp" | "schedules";
+export type SettingsSection = "providers" | "agent" | "memory" | "skills" | "plugins" | "mcp" | "automations";
 
 const sectionLabels: Record<SettingsSection, string> = {
   providers: "Providers",
@@ -14,7 +14,7 @@ const sectionLabels: Record<SettingsSection, string> = {
   skills: "Skills",
   plugins: "Plugins",
   mcp: "MCP",
-  schedules: "Schedules",
+  automations: "Automations",
 };
 
 export function Settings({ section, onClose, onChanged, onOpenSession }: { section: SettingsSection; onClose: () => void; onChanged: () => void; onOpenSession: (sessionId: string) => void }) {
@@ -22,7 +22,7 @@ export function Settings({ section, onClose, onChanged, onOpenSession }: { secti
   const [selected, setSelected] = useState("");
   const [error, setError] = useState("");
   const [saving, setSaving] = useState(false);
-  const [scheduleRefresh, setScheduleRefresh] = useState(0);
+  const [automationRefresh, setAutomationRefresh] = useState(0);
   const [memoryRefresh, setMemoryRefresh] = useState(0);
 
   async function refresh() {
@@ -37,7 +37,7 @@ export function Settings({ section, onClose, onChanged, onOpenSession }: { secti
   }
 
   useEffect(() => {
-    if (section !== "memory" && section !== "schedules") void refresh();
+    if (section !== "memory" && section !== "automations") void refresh();
   }, [section]);
 
   async function saveProvider(id: string, payload: unknown) {
@@ -83,11 +83,11 @@ export function Settings({ section, onClose, onChanged, onOpenSession }: { secti
   return <section className="settings-shell">
     <header className="settings-header">
       <h1>{sectionLabels[section]}</h1>
-      <div className="settings-header-actions"><button className="secondary-button" onClick={() => section === "schedules" ? setScheduleRefresh((value) => value + 1) : section === "memory" ? setMemoryRefresh((value) => value + 1) : void refresh()} disabled={saving}><RefreshCw size={14} /> 刷新</button><button className="settings-back" onClick={onClose}><ArrowLeft size={14} /> 返回对话</button></div>
+      <div className="settings-header-actions"><button className="secondary-button" onClick={() => section === "automations" ? setAutomationRefresh((value) => value + 1) : section === "memory" ? setMemoryRefresh((value) => value + 1) : void refresh()} disabled={saving}><RefreshCw size={14} /> 刷新</button><button className="settings-back" onClick={onClose}><ArrowLeft size={14} /> 返回对话</button></div>
     </header>
     {error && <div className="settings-error" role="alert"><CircleAlert size={15} /><span>{error}</span></div>}
     <div className="settings-layout"><main className="settings-content">
-        {!settings && section !== "memory" && section !== "schedules" ? <LoadingState /> : section === "schedules" ? <ScheduleSettings refreshVersion={scheduleRefresh} onOpenSession={onOpenSession} /> : section === "memory" ? <MemorySettings refreshVersion={memoryRefresh} /> : section === "providers" ? <ProviderSettings settings={settings!} selected={selected} onSelect={setSelected} saving={saving} onSave={saveProvider} onSaveRouting={saveRouting} />
+        {!settings && section !== "memory" && section !== "automations" ? <LoadingState /> : section === "automations" ? <AutomationSettings refreshVersion={automationRefresh} onOpenSession={onOpenSession} /> : section === "memory" ? <MemorySettings refreshVersion={memoryRefresh} /> : section === "providers" ? <ProviderSettings settings={settings!} selected={selected} onSelect={setSelected} saving={saving} onSave={saveProvider} onSaveRouting={saveRouting} />
           : section === "agent" ? <AgentSettingsForm key={settings!.revision} settings={settings!} saving={saving} onSave={saveAgent} />
           : section === "skills" ? <DetailCollection eyebrow="Skill library" items={settings!.skills.map((item) => ({ id: item.id, title: item.name, subtitle: `${item.source} · ${item.path}`, body: item.content, status: "Available" }))} selected={selected} onSelect={setSelected} empty="没有发现 Skill。" />
           : section === "plugins" ? <DetailCollection eyebrow="Plugin catalog" items={settings!.plugins.map((item) => ({ id: item.name, title: item.name, subtitle: item.description ?? item.path, status: item.enabled ? "Enabled" : "Disabled", body: JSON.stringify({ version: item.version, capabilities: item.capabilities, components: item.components, path: item.path }, null, 2) }))} selected={selected} onSelect={setSelected} empty="没有发现 Plugin。" />
@@ -98,7 +98,7 @@ export function Settings({ section, onClose, onChanged, onOpenSession }: { secti
   </section>;
 }
 
-function formatScheduleTime(value?: string | null) {
+function formatAutomationTime(value?: string | null) {
   if (!value) return null;
   return new Intl.DateTimeFormat("zh-CN", {
     month: "numeric",
@@ -115,18 +115,20 @@ function formatInterval(seconds: number) {
   return `${seconds} 秒`;
 }
 
-function formatScheduleTrigger(trigger: ScheduleTrigger) {
+function formatAutomationTrigger(trigger: AutomationTrigger) {
   if (trigger.type === "once") {
-    return `一次性 · ${formatScheduleTime(trigger.at)}`;
+    return `一次性 · ${formatAutomationTime(trigger.at)}`;
   }
   if (trigger.type === "interval") {
-    const start = formatScheduleTime(trigger.start_at);
+    const start = formatAutomationTime(trigger.start_at);
     return `每 ${formatInterval(trigger.seconds)}${start ? ` · 起始 ${start}` : ""}`;
   }
+  if (trigger.type === "mcp_event") return "MCP · " + trigger.server + " / " + trigger.name;
+  if (trigger.type === "probe") return trigger.script + " · 每 " + formatInterval(trigger.seconds) + " 检测";
   return `Cron ${trigger.expression} · ${trigger.timezone}`;
 }
 
-function scheduleStatus(item: ScheduleSummary) {
+function automationStatus(item: AutomationSummary) {
   const status = (item.active_run ?? item.latest_run)?.status;
   if (status === "queued") return { label: "排队中", tone: "running" };
   if (status === "running") return { label: "执行中", tone: "running" };
@@ -134,7 +136,9 @@ function scheduleStatus(item: ScheduleSummary) {
   if (status === "interrupted") return { label: "执行中断", tone: "failed" };
   if (status === "failed") return { label: "执行失败", tone: "failed" };
   if (status === "skipped") return { label: "已跳过", tone: "muted" };
-  const hasNextOccurrence = Boolean(item.next_run_at)
+  if (item.trigger_error) return { label: "触发异常", tone: "failed" };
+  const hasNextOccurrence = (Boolean(item.next_run_at) || item.trigger.type === "mcp_event")
+    && (item.max_runs === null || item.run_count < item.max_runs)
     && (!item.end_at || Date.parse(item.end_at) >= Date.now());
   if (status === "completed" && !hasNextOccurrence) return { label: "已完成", tone: "muted" };
   if (!item.enabled) return { label: "已停用", tone: "muted" };
@@ -142,25 +146,25 @@ function scheduleStatus(item: ScheduleSummary) {
   return { label: "已启用", tone: "active" };
 }
 
-function ScheduleSettings({ refreshVersion, onOpenSession }: { refreshVersion: number; onOpenSession: (sessionId: string) => void }) {
-  const [items, setItems] = useState<ScheduleSummary[]>([]);
+function AutomationSettings({ refreshVersion, onOpenSession }: { refreshVersion: number; onOpenSession: (sessionId: string) => void }) {
+  const [items, setItems] = useState<AutomationSummary[]>([]);
   const [error, setError] = useState("");
-  const refresh = () => get<ScheduleSummary[]>("/api/schedules").then((value) => { setItems(value); setError(""); }).catch((reason) => setError(String(reason)));
+  const refresh = () => get<AutomationSummary[]>("/api/automations").then((value) => { setItems(value); setError(""); }).catch((reason) => setError(String(reason)));
   useEffect(() => { void refresh(); }, [refreshVersion]);
-  return <div className="schedule-settings">
-    {error && <p className="schedule-error">{error}</p>}
-    {items.length === 0 ? <div className="empty-settings"><strong>暂无定时任务</strong></div> : <div className="schedule-list">{items.map((item) => {
-      const status = scheduleStatus(item);
-      const time = formatScheduleTime(item.next_run_at ?? item.latest_run?.scheduled_for);
-      const end = formatScheduleTime(item.end_at);
-      return <section className="schedule-row" key={item.schedule_id}>
-        <span className={`schedule-state ${status.tone}`} aria-hidden="true" />
-        <div className="schedule-copy">
-          <div className="schedule-heading"><strong title={item.title}>{item.title}</strong><span className="schedule-preview"> · {item.prompt}</span></div>
-          <small title={item.workspace}>{formatScheduleTrigger(item.trigger)} · {PERMISSION_LABELS[item.permission_preset]} · {item.workspace}{time ? ` · ${item.next_run_at ? "下次" : "最近"} ${time}` : ""}{end ? ` · 截止 ${end}` : ""}</small>
+  return <div className="automation-settings">
+    {error && <p className="automation-error">{error}</p>}
+    {items.length === 0 ? <div className="empty-settings"><strong>暂无自动化任务</strong></div> : <div className="automation-list">{items.map((item) => {
+      const status = automationStatus(item);
+      const time = formatAutomationTime(item.next_run_at ?? item.latest_run?.scheduled_for);
+      const end = formatAutomationTime(item.end_at);
+      return <section className="automation-row" key={item.automation_id}>
+        <span className={`automation-state ${status.tone}`} aria-hidden="true" />
+        <div className="automation-copy">
+          <div className="automation-heading"><strong title={item.title}>{item.title}</strong><span className="automation-preview"> · {item.prompt}</span></div>
+          <small title={item.workspace}>{formatAutomationTrigger(item.trigger)} · {item.session === "current" ? "原会话" : "独立会话"} · 已执行 {item.run_count}{item.max_runs === null ? "" : " / " + item.max_runs} 次{item.truncated ? " · 部分历史事件不可用" : ""} · {PERMISSION_LABELS[item.permission_preset]} · {item.workspace}{time ? ` · ${item.next_run_at ? "下次" : "最近"} ${time}` : ""}{end ? ` · 截止 ${end}` : ""}</small>
         </div>
-        <span className={`schedule-status ${status.tone}`} title={(item.active_run ?? item.latest_run)?.error ?? undefined}>{status.label}</span>
-        <button className="schedule-session-button" disabled={!item.session_available} title={item.session_available ? `打开 Session ${item.schedule_session_id}` : "本次执行尚未生成会话记录"} onClick={() => onOpenSession(item.schedule_session_id)}><MessageSquare size={13} />{item.session_available ? "会话" : "无记录"}</button>
+        <span className={`automation-status ${status.tone}`} title={item.trigger_error ?? (item.active_run ?? item.latest_run)?.error ?? undefined}>{status.label}</span>
+        <button className="automation-session-button" disabled={!item.session_available} title={item.session_available ? `打开 Session ${item.target_session_id}` : "本次执行尚未生成会话记录"} onClick={() => onOpenSession(item.target_session_id)}><MessageSquare size={13} />{item.session_available ? "会话" : "无记录"}</button>
       </section>;
     })}</div>}
   </div>;

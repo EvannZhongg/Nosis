@@ -14,7 +14,7 @@ from threading import Event, Thread
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, patch
 
-from agent_core import IntervalTrigger, JsonlSessionStore, OneShotTrigger, SchedulerService, Session, Workspace
+from agent_core import IntervalTrigger, JsonlSessionStore, OneShotTrigger, AutomationService, Session, Workspace
 from interfaces.application_host import application_lock
 from interfaces.bridge_process import BridgeProcess
 from interfaces.local_bridge import ENDPOINT_FILENAME, LocalBridge
@@ -148,26 +148,26 @@ class MultiplexBridgeTest(unittest.IsolatedAsyncioTestCase):
         channel = self.bridge.open_channel(session_id)
         channel.send({**self.opening, "session_id": session_id})
         ready, _ = await self.until(channel, "session_ready")
-        self.assertEqual(ready["protocol_version"], 12)
+        self.assertEqual(ready["protocol_version"], 13)
         await self.until(channel, "runtime_state")
         return channel
 
-    def schedule(self, session_id, prompt, *, trigger=None):
-        service = SchedulerService(self.root / "schedule.jsonl")
+    def automation(self, session_id, prompt, *, trigger=None):
+        service = AutomationService(self.root / "automation.jsonl")
         now = datetime.now(timezone.utc)
-        schedule = service.create_schedule(
-            title="Scheduled task",
+        automation = service.create_automation(
+            title="Automation",
             trigger=trigger or OneShotTrigger(now), prompt=prompt,
             workspace=str(self.root), origin_session_id="origin",
-            schedule_session_id=session_id,
+            target_session_id=session_id,
         )
-        return service, schedule
+        return service, automation
 
-    async def wait_for_run(self, store, schedule, status):
+    async def wait_for_run(self, store, automation, status):
         async with asyncio.timeout(12):
             while True:
                 for run in store.runs:
-                    if run.schedule_id == schedule.schedule_id and run.status == status:
+                    if run.automation_id == automation.automation_id and run.status == status:
                         return run
                 await asyncio.sleep(0.025)
 
@@ -235,8 +235,8 @@ class MultiplexBridgeTest(unittest.IsolatedAsyncioTestCase):
             "answer", "ask_user", "completed", turn_id="user", result_content=None,
             progress=None, elapsed_seconds=1, result_summary={"answered": 1},
         )
-        session.begin_turn("scheduled", source="scheduled", interactive=False)
-        session.job_submitted("lost", "shell", "scheduled", details={})
+        session.begin_turn("automation", source="automation", interactive=False)
+        session.job_submitted("lost", "shell", "automation", details={})
         store.append_events(session.session_id, session.journal, workspace=self.root)
 
         channel = await self.open(session.session_id)
@@ -251,7 +251,7 @@ class MultiplexBridgeTest(unittest.IsolatedAsyncioTestCase):
         turn = restored.turns[done["turn_id"]]
         self.assertEqual(turn.source, "job_result")
         self.assertFalse(turn.interactive)
-        self.assertEqual(restored.turns["scheduled"].status, "unknown")
+        self.assertEqual(restored.turns["automation"].status, "unknown")
         self.assertEqual(restored.jobs["lost"].status, "interrupted")
         self.assertTrue(all(job.delivered_turn_id == turn.turn_id for job in restored.jobs.values()))
         self.assertFalse(restored.pending_job_results())
@@ -298,40 +298,43 @@ class MultiplexBridgeTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual([a.turn_id for a in session.user_anchors], turn_ids)
         self.assertEqual([a.source for a in session.user_anchors], ["user_input"] + ["question_response"] * 3)
 
-    async def test_due_schedule_reuses_the_idle_interactive_session(self):
+    async def test_due_automation_reuses_the_idle_interactive_session(self):
         channel = await self.open("shared")
         channel.send({"type": "user_turn", "turn_id": "warm", "text": "warm"})
         await self.until(channel, "turn_completed")
-        store, schedule = self.schedule("shared", "scheduled")
-        started, events = await self.until(channel, "scheduled_turn_started")
-        self.assertEqual(started["text"], "scheduled")
+        store, automation = self.automation("shared", "automation")
+        started, events = await self.until(channel, "automation_turn_started")
+        self.assertEqual(started["text"], "automation")
         done, events = await self.until(channel, "turn_completed")
-        run = await self.wait_for_run(store, schedule, "completed")
+        run = await self.wait_for_run(store, automation, "completed")
         self.assertEqual(started["turn_id"], run.turn_id)
         self.assertEqual(done["turn_id"], run.turn_id)
         self.assertFalse(any(event.get("phase") == "starting" for event in events))
         session = JsonlSessionStore(self.root / "sessions").load("shared")
-        self.assertEqual([item.content for item in session.items if item.role == "user"], ["warm", "scheduled"])
+        self.assertEqual([item.content for item in session.items if item.role == "user"], ["warm", "automation"])
+        self.assertEqual([item.origin for item in session.items if item.role == "user"], ["conversation", "automation"])
+        self.assertEqual([anchor.content for anchor in session.user_anchors], ["warm"])
+        self.assertFalse(session.turns[run.turn_id].interactive)
 
-    async def test_schedule_queues_in_fifo_order_and_skips_overlapping_occurrences(self):
+    async def test_automation_queues_in_fifo_order_and_skips_overlapping_occurrences(self):
         channel = await self.open("shared")
         channel.send({"type": "user_turn", "turn_id": "first", "text": "blocked"})
         self.assertTrue(await asyncio.to_thread(self.http.entered.wait, 8))
-        store, schedule = self.schedule("shared", "scheduled", trigger=IntervalTrigger(
+        store, automation = self.automation("shared", "automation", trigger=IntervalTrigger(
             1, datetime.now(timezone.utc) + timedelta(milliseconds=100),
         ))
-        queued = await self.wait_for_run(store, schedule, "queued")
+        queued = await self.wait_for_run(store, automation, "queued")
         self.assertIsNone(queued.started_at)
-        skipped = await self.wait_for_run(store, schedule, "skipped")
+        skipped = await self.wait_for_run(store, automation, "skipped")
         self.assertIn("queued or running", skipped.error)
         channel.send({"type": "user_turn", "turn_id": "last", "text": "last"})
         self.assertFalse(await channel.close(idle_only=True))
-        store.update_schedule(schedule.schedule_id, enabled=False)
+        store.update_automation(automation.automation_id, enabled=False)
         self.http.release.set()
         for turn_id in ("first", queued.turn_id, "last"):
             done, _ = await self.until(channel, "turn_completed")
             self.assertEqual(done["turn_id"], turn_id)
-        complete = await self.wait_for_run(store, schedule, "completed")
+        complete = await self.wait_for_run(store, automation, "completed")
         self.assertEqual(complete.run_id, queued.run_id)
         self.assertGreater(complete.started_at, complete.scheduled_for)
 
@@ -339,12 +342,12 @@ class MultiplexBridgeTest(unittest.IsolatedAsyncioTestCase):
         channel = await self.open("shared")
         channel.send({"type": "user_turn", "turn_id": "warm", "text": "warm"})
         await self.until(channel, "turn_completed")
-        store, schedule = self.schedule("shared", "approval")
+        store, automation = self.automation("shared", "approval")
         _, events = await self.until(channel, "turn_completed")
         self.assertFalse(any(event["type"] == "approval_request" for event in events))
         result = next(event for event in events if event["type"] == "tool_result")
         self.assertFalse(result["ok"])
-        await self.wait_for_run(store, schedule, "completed")
+        await self.wait_for_run(store, automation, "completed")
         channel.send({"type": "user_turn", "turn_id": "next", "text": "next"})
         await self.until(channel, "turn_completed")
         shown = dict(self.http.requests)
@@ -352,14 +355,28 @@ class MultiplexBridgeTest(unittest.IsolatedAsyncioTestCase):
         self.assertNotIn("ask_user", shown["approval"])
         self.assertIn("ask_user", shown["next"])
 
-    async def test_stopping_bridge_cancels_the_queued_schedule(self):
+    async def test_automation_rejects_steering_but_allows_cancel(self):
+        channel = await self.open("shared")
+        store, task = self.automation("shared", "blocked")
+        started, _ = await self.until(channel, "automation_turn_started")
+        self.assertTrue(await asyncio.to_thread(self.http.entered.wait, 8))
+        channel.send({"type": "user_steer", "turn_id": started["turn_id"], "steer_id": "steer", "text": "injected"})
+        rejected, _ = await self.until(channel, "user_steer_rejected")
+        self.assertEqual(rejected["steer_id"], "steer")
+        channel.send({"type": "cancel", "turn_id": started["turn_id"]})
+        await self.until(channel, "turn_cancelled")
+        await self.wait_for_run(store, task, "cancelled")
+        session = JsonlSessionStore(self.root / "sessions").load("shared")
+        self.assertFalse(session.user_anchors)
+
+    async def test_stopping_bridge_cancels_the_queued_automation(self):
         channel = await self.open("shared")
         channel.send({"type": "user_turn", "turn_id": "first", "text": "blocked"})
         self.assertTrue(await asyncio.to_thread(self.http.entered.wait, 8))
-        store, schedule = self.schedule("shared", "queued")
-        queued = await self.wait_for_run(store, schedule, "queued")
+        store, automation = self.automation("shared", "queued")
+        queued = await self.wait_for_run(store, automation, "queued")
         await self.bridge.close()
-        cancelled = await self.wait_for_run(store, schedule, "cancelled")
+        cancelled = await self.wait_for_run(store, automation, "cancelled")
         self.assertEqual(cancelled.run_id, queued.run_id)
         self.assertIsNone(cancelled.started_at)
 
@@ -371,7 +388,7 @@ class MultiplexBridgeTest(unittest.IsolatedAsyncioTestCase):
             channel.send({"type": "user_turn", "turn_id": "turn", "text": "still-alive"})
             await self.until(channel, "turn_completed")
 
-    async def test_tui_proxy_attaches_to_the_managed_scheduler_session(self):
+    async def test_tui_proxy_attaches_to_the_managed_automation_service_session(self):
         await self.bridge.close()
         workspace = Workspace(self.root)
         store = JsonlSessionStore(self.root / "sessions")
@@ -386,9 +403,9 @@ class MultiplexBridgeTest(unittest.IsolatedAsyncioTestCase):
                     self.assertTrue(endpoint["address"].startswith(r"\\.\pipe\nosis-"))
                 else:
                     self.assertTrue(Path(endpoint["address"]).is_socket())
-                schedules, schedule = self.schedule("scheduled", "scheduled-first")
-                await self.wait_for_run(schedules, schedule, "completed")
-                runtime = await registry.get("scheduled")
+                automations, automation = self.automation("automation", "automation-first")
+                await self.wait_for_run(automations, automation, "completed")
+                runtime = await registry.get("automation")
                 self.assertIsNotNone(runtime)
 
                 terminal = await asyncio.create_subprocess_exec(
@@ -401,53 +418,53 @@ class MultiplexBridgeTest(unittest.IsolatedAsyncioTestCase):
 
                     self.assertEqual((await read())["type"], "bridge_ready")
                     terminal.stdin.write((json.dumps({
-                        "type": "channel_command", "channel_id": "scheduled",
-                        "command": {**self.opening, "session_id": "scheduled"},
+                        "type": "channel_command", "channel_id": "automation",
+                        "command": {**self.opening, "session_id": "automation"},
                     }) + "\n").encode())
                     ready = (await read())["event"]
                     self.assertEqual(ready["type"], "session_ready")
                     self.assertTrue(ready["replayed"])
                     self.assertEqual(ready["event_sequence"], runtime.ready["event_sequence"])
                     self.assertEqual(ready["transcript"]["event_sequence"], runtime.transcript["event_sequence"])
-                    self.assertEqual(ready["transcript"]["items"][0]["content"], "scheduled-first")
+                    self.assertEqual(ready["transcript"]["items"][0]["content"], "automation-first")
                     state = (await read())["event"]
                     self.assertEqual(state["phase"], "idle")
-                    self.assertIs(await registry.get("scheduled"), runtime)
+                    self.assertIs(await registry.get("automation"), runtime)
                     self.assertEqual(state["model_ref"], "native/default")
                     terminal.stdin.write((json.dumps({
-                        "type": "channel_command", "channel_id": "scheduled",
-                        "command": {**self.opening, "session_id": "scheduled"},
+                        "type": "channel_command", "channel_id": "automation",
+                        "command": {**self.opening, "session_id": "automation"},
                     }) + "\n").encode())
                     duplicate = (await read())["event"]
                     self.assertEqual(duplicate["type"], "session_open_failed")
                     self.assertEqual(duplicate["error"]["type"], "SessionAlreadyOpenError")
-                    self.assertIs(await registry.get("scheduled"), runtime)
+                    self.assertIs(await registry.get("automation"), runtime)
                     terminal.stdin.write((json.dumps({
-                        "type": "channel_command", "channel_id": "scheduled",
+                        "type": "channel_command", "channel_id": "automation",
                         "command": {"type": "user_turn", "turn_id": "tui", "text": "blocked"},
                     }) + "\n").encode())
                     self.assertTrue(await asyncio.to_thread(self.http.entered.wait, 8))
-                    terminal.stdin.write(b'{"type":"close_channel","channel_id":"scheduled","idle_only":true}\n')
+                    terminal.stdin.write(b'{"type":"close_channel","channel_id":"automation","idle_only":true}\n')
                     while (packet := await read())["type"] == "channel_event":
                         self.assertNotEqual(packet["event"]["type"], "fatal")
-                    self.assertEqual(packet, {"type": "channel_busy", "channel_id": "scheduled"})
+                    self.assertEqual(packet, {"type": "channel_busy", "channel_id": "automation"})
                     self.http.release.set()
                     while (packet := await read())["event"]["type"] != "turn_completed":
                         self.assertNotIn(packet["event"]["type"], {"fatal", "turn_failed", "session_open_failed"})
                     self.assertEqual(packet["event"]["turn_id"], "tui")
                     self.assertEqual(packet["event"]["event_sequence"], runtime.event_sequence)
-                    terminal.stdin.write(b'{"type":"close_channel","channel_id":"scheduled"}\n')
-                    self.assertEqual(await read(), {"type": "channel_closed", "channel_id": "scheduled"})
-                    self.assertIs(await registry.get("scheduled"), runtime)
-                    self.assertEqual(store.load("scheduled").turns["tui"].status, "completed")
+                    terminal.stdin.write(b'{"type":"close_channel","channel_id":"automation"}\n')
+                    self.assertEqual(await read(), {"type": "channel_closed", "channel_id": "automation"})
+                    self.assertIs(await registry.get("automation"), runtime)
+                    self.assertEqual(store.load("automation").turns["tui"].status, "completed")
                     terminal.stdin.write((json.dumps({
-                        "type": "channel_command", "channel_id": "scheduled",
-                        "command": {**self.opening, "session_id": "scheduled"},
+                        "type": "channel_command", "channel_id": "automation",
+                        "command": {**self.opening, "session_id": "automation"},
                     }) + "\n").encode())
                     self.assertTrue((await read())["event"]["replayed"])
                     self.assertEqual((await read())["event"]["type"], "runtime_state")
-                    terminal.stdin.write(b'{"type":"close_channel","channel_id":"scheduled","idle_only":true}\n')
-                    self.assertEqual(await read(), {"type": "channel_closed", "channel_id": "scheduled"})
+                    terminal.stdin.write(b'{"type":"close_channel","channel_id":"automation","idle_only":true}\n')
+                    self.assertEqual(await read(), {"type": "channel_closed", "channel_id": "automation"})
                     terminal.stdin.write(b'{"type":"channel_command","channel_id":"unopened",'
                                          b'"command":{"type":"user_turn","turn_id":"t","text":"ignored"}}\n')
                     fatal = await read()
@@ -455,7 +472,7 @@ class MultiplexBridgeTest(unittest.IsolatedAsyncioTestCase):
                     self.assertEqual(fatal["error"]["type"], "ProtocolError")
                     self.assertEqual(await asyncio.wait_for(terminal.stdout.readline(), 10), b"")
                     await asyncio.wait_for(terminal.wait(), 10)
-                    self.assertIsNone(await registry.get("scheduled"))
+                    self.assertIsNone(await registry.get("automation"))
                 finally:
                     if terminal.returncode is None:
                         terminal.kill()
@@ -513,8 +530,8 @@ class MultiplexBridgeTest(unittest.IsolatedAsyncioTestCase):
         await self.until(reopened, "turn_completed")
 
     async def test_repeated_open_is_rejected_without_waiting_for_the_active_turn(self):
-        store, schedule = self.schedule("shared", "scheduled-first")
-        await self.wait_for_run(store, schedule, "completed")
+        store, automation = self.automation("shared", "automation-first")
+        await self.wait_for_run(store, automation, "completed")
         channel = await self.open("shared")
         channel.send({"type": "user_turn", "turn_id": "t", "text": "blocked"})
         self.assertTrue(await asyncio.to_thread(self.http.entered.wait, 8))

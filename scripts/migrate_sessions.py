@@ -6,7 +6,7 @@ Run with Python 3.11+ on Windows, macOS, or Linux after stopping Nosis:
 
 Missing historical cache counts remain unknown (null), not cache misses (0).
 Pending ask_user answers become individual job results.
-Turn origins are recovered from scheduled runs and nested subagent journals.
+Turn origins are recovered from automation runs and nested subagent journals.
 """
 
 import argparse
@@ -20,7 +20,7 @@ from uuid import uuid4
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 from agent_core.atomic import atomic_write_text
-from agent_core.scheduler import SchedulerService
+from agent_core.jsonl import read_journal_records
 from agent_core.session import Session, message_from_dict
 from agent_core.session_store import (
     JsonlSessionStore, SessionInUseError, _event_from_dict, _open_journal_file, _write_session_metadata,
@@ -73,7 +73,7 @@ def migrate_question_result(output: dict, questions: list[dict] | None) -> dict:
 
 
 def migrate_journal(
-    path: Path, scheduled_turns: set[tuple[str, str]], *, is_subagent: bool,
+    path: Path, automation_turns: set[tuple[str, str]], *, is_subagent: bool,
 ) -> bool:
     original = path.read_bytes().decode("utf-8")
     lines = io.StringIO(original)
@@ -86,6 +86,7 @@ def migrate_journal(
     completed_questions: set[str] = set()
     late_updates: dict[str, list[dict]] = {}
 
+    automation_inputs: set[str] = set()
     for number, line in enumerate(lines, 1):
         if not line.strip():
             continue
@@ -105,13 +106,18 @@ def migrate_journal(
             if "source" not in payload:
                 if is_subagent:
                     payload["source"] = "delegation"
-                elif (path.stem, event["turn_id"]) in scheduled_turns:
-                    payload["source"] = "scheduled"
+                elif (path.stem, event["turn_id"]) in automation_turns:
+                    payload["source"] = "automation"
                 else:
                     payload["source"] = "user"
                 changed = True
-            if "interactive" not in payload:
-                payload["interactive"] = payload["source"] != "scheduled"
+            if payload["source"] in {"scheduled", "automation"}:
+                automation_inputs.add(event["turn_id"])
+                if payload["source"] != "automation" or payload.get("interactive") is not False:
+                    payload.update(source="automation", interactive=False)
+                    changed = True
+            elif "interactive" not in payload:
+                payload["interactive"] = True
                 changed = True
 
         if event_type == "model_completed":
@@ -156,6 +162,13 @@ def migrate_journal(
                     del payload["job_ids"]
                 changed = True
             message = payload["message"]
+            if (event.get("turn_id") in automation_inputs and message.get("role") == "user"
+                    and message.get("origin", "conversation") in {"conversation", "automation"}
+                    and payload.get("user_source", "user_input") == "user_input"):
+                automation_inputs.remove(event["turn_id"])
+                if message.get("origin") != "automation":
+                    message["origin"] = "automation"
+                    changed = True
             for call in message.get("tool_calls", []):
                 if call["name"] == "ask_user":
                     arguments = migrate_question_arguments(call["arguments"])
@@ -307,10 +320,30 @@ def main() -> None:
     if not root.is_dir():
         parser.error(f"Session directory does not exist: {root}")
 
-    scheduled_turns = {
-        (run.session_id, run.turn_id)
-        for run in SchedulerService(root.parent / "schedule.jsonl").runs
-    }
+    automation_turns = set()
+    for name in ("schedule.jsonl", "automation.jsonl"):
+        log = root.parent / name
+        if log.is_file():
+            with log.open(encoding="utf-8") as file:
+                for record in read_journal_records(file):
+                    if "run" in record:
+                        run = record["run"]
+                        automation_turns.add((run["session_id"], run["turn_id"]))
+
+    config = root.parent / "agent_config.json"
+    if config.is_file():
+        original = config.read_text(encoding="utf-8")
+        document = json.loads(original)
+        changed = False
+        for agent in (document.get("main_agent", {}), *document.get("subagent_roles", {}).values()):
+            tools = agent.get("tools", {})
+            if "scheduled_task" in tools:
+                tools.setdefault("automation", tools.pop("scheduled_task"))
+                changed = True
+        if changed:
+            atomic_write_text(config.with_suffix(".json.bak"), original)
+            atomic_write_text(config, json.dumps(document, ensure_ascii=False, indent=2) + "\n", mode=config.stat().st_mode)
+
     migrated = 0
     skipped = 0
     metadata_updated = 0
@@ -332,7 +365,7 @@ def main() -> None:
                 except SessionInUseError:
                     print(f"Skipped active Session: {path}")
                     continue
-            if migrate_journal(path, scheduled_turns, is_subagent=is_subagent):
+            if migrate_journal(path, automation_turns, is_subagent=is_subagent):
                 print(f"Migrated: {path}")
                 migrated += 1
             else:

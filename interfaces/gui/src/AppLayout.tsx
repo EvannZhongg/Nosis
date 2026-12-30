@@ -65,7 +65,7 @@ export function AppLayout({ children, sessionGroups, selectedSession, selectedSe
     { id: "skills", label: "Skills", description: "查看可用技能", icon: Sparkles },
     { id: "plugins", label: "Plugins", description: "查看已安装扩展", icon: Boxes },
     { id: "mcp", label: "MCP", description: "查看外部工具服务", icon: Plug },
-    { id: "schedules", label: "Schedules", description: "查看和调整定时任务", icon: CalendarClock },
+    { id: "automations", label: "Automations", description: "查看和调整自动化任务", icon: CalendarClock },
   ];
   const settingsPopover = settingsMenuOpen && <div className="settings-popover" role="menu">
     <div className="settings-popover-label">Settings</div>

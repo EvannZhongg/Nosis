@@ -60,7 +60,7 @@ Plane 的 MCP 连接与 stdio 子进程生命周期见
 `tests/test_plugin_interop.py` 复用 unittest、MockProvider、Fake MCP Server 与 Bridge，
 覆盖 Skill → Reviewer → MCP、子 Agent 工具选择与审批、禁用/过滤、冲突隔离和重新装配；
 MCP Server 启动失败时的可用性处理见 `tests/test_bridge.py`。
-Hook 决策、审批、取消、Journal、子 Agent、定时执行与重新装配的测试见
+Hook 决策、审批、取消、Journal、子 Agent、自动化执行与重新装配的测试见
 [Plugin Hooks 的验证](plugin-hooks.md#validation)。
 第三方示例包位于 [`tests/nosis-plugin-testkit/`](../tests/nosis-plugin-testkit/README.md)，
 统一验证 Skill、Agent、MCP 与 Hook，不导入 Nosis 内部模块，也不作为默认插件安装；
