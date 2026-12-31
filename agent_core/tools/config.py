@@ -47,7 +47,7 @@ TOOL_NAMES = (
     "web_fetch",
     "subagent",
     "job_control",
-    "scheduled_task",
+    "automation",
     "computer_screenshot",
     "computer_action",
 )

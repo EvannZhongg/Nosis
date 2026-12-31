@@ -47,7 +47,7 @@
       "web_fetch": true,
       "subagent": true,
       "job_control": true,
-      "scheduled_task": true,
+      "automation": true,
       "computer_screenshot": true,
       "computer_action": true
     }

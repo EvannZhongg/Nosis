@@ -1,4 +1,4 @@
-"""Bridge protocol inputs with per-test configuration and scheduler storage."""
+"""Bridge protocol inputs with per-test configuration and automation_service storage."""
 
 from contextlib import contextmanager
 import io
@@ -9,27 +9,27 @@ from pathlib import Path
 from typing import TextIO
 from unittest.mock import patch
 
-from agent_core import SchedulerService, Session, Workspace, ToolExecutionContext, ToolRuntimeServices, ToolInvocation
+from agent_core import AutomationService, Session, Workspace, ToolExecutionContext, ToolRuntimeServices, ToolInvocation
 from agent_core.tools.config import TOOL_NAMES
 from threading import Lock, Thread
 from interfaces.bridge.bridge import Bridge as SessionBridge
 from interfaces.bridge.protocol import ProtocolError, decode, encode
 from agent_runtime.config import default_config_directory
 from agent_runtime.services import RuntimeServices
-from agent_runtime.scheduled_turn import ScheduledTurn
+from agent_runtime.automation_turn import AutomationTurn
 
 
 class Bridge(SessionBridge):
     """Feed session-adapter unit tests without a process transport."""
 
-    def __init__(self, stdin, stdout, *, scheduler=None):
+    def __init__(self, stdin, stdout, *, automation_service=None):
         self._stdin = stdin
         self._reader = None
         self._reader_lock = Lock()
         config_directory = default_config_directory()
         self._test_services = RuntimeServices(
             config_directory,
-            scheduler=scheduler or SchedulerService(config_directory / "schedule.jsonl"),
+            automation_service=automation_service or AutomationService(config_directory / "automation.jsonl"),
         )
         super().__init__(services=self._test_services, send=lambda event: stdout.write(encode(event) + "\n"))
 
@@ -120,12 +120,12 @@ def emitted(stdout: io.StringIO) -> list[dict]:
     ]
 
 
-def run_scheduled(host, schedule, run):
-    turn = ScheduledTurn(
-        run.session_id, Path(schedule.workspace), run.turn_id, schedule.action.prompt,
+def run_automation(host, automation, run):
+    turn = AutomationTurn(
+        run.session_id, Path(automation.workspace), run.turn_id, automation.action.prompt,
         started=lambda: None,
     )
-    host.run_scheduled(turn)
+    host.run_automation(turn)
     return turn.completion.result()
 
 

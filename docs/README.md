@@ -16,7 +16,8 @@ Index of Nosis documentation. Install and quick-start instructions live in the
 
 | Document | Scope |
 | --- | --- |
-| [`agent_core`](../agent_core/README.md) | Agent loop, context, session, tools, execution, permissions, memory, plans, jobs, scheduler, providers, skills, and MCP mechanisms |
+| [Automations](automation.md) | Triggers, persistent sessions, delivery and unattended execution |
+| [`agent_core`](../agent_core/README.md) | Agent loop, context, session, tools, execution, permissions, memory, plans, jobs, automation, providers, skills, and MCP mechanisms |
 | [`agent_runtime`](../agent_runtime/README.md) | Configuration, prompts, plugin discovery, runtime assembly, execution plane, session binding, and turn entry |
 
 ## Frontends and SDK

@@ -36,7 +36,7 @@ ROLE_TOOL_NAMES = (
     "shell",
     "web_search",
     "web_fetch",
-    "scheduled_task",
+    "automation",
 )
 FRONT_MATTER = re.compile(
     r"\A---[ \t]*\r?\n(?P<metadata>.*?)\r?\n---[ \t]*(?:\r?\n|\Z)",

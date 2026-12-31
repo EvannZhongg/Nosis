@@ -1,4 +1,4 @@
-# Public Bridge protocol, major 12
+# Public Bridge protocol, major 13
 
 This is the local client API for third-party frontends. Install `nosis-agent`,
 start **`nosis-bridge`** as a child process, and exchange UTF-8 newline-delimited
@@ -29,7 +29,7 @@ There is no fixed small line limit: checkpoints can contain the full transcript.
 
 ## Stability and scope
 
-Every `session_ready` advertises `protocol_version: 12`. Clients must check this
+Every `session_ready` advertises `protocol_version: 13`. Clients must check this
 before using the session. A breaking change to documented public fields or
 semantics increments this major; major history is recorded in the
 [design note](bridge-api-design.md#version-history). Additive fields and event
@@ -42,7 +42,7 @@ for a new Session. Use the stored Session ID to resume one.
 
 A standalone owner initializes configuration and warms the default provider SDK,
 tokenizer and TLS trust context once, without resolving credentials or calling a
-model, then emits `{"type":"bridge_ready","protocol_version":12}`. With a resident
+model, then emits `{"type":"bridge_ready","protocol_version":13}`. With a resident
 `nosis-server` for the same configuration directory, the process instead relays
 protocol messages to that host over its authenticated local endpoint; the host owns
 configuration initialization, warmup and `bridge_ready`.
@@ -62,7 +62,7 @@ events are returned as:
 
 The event above is abbreviated; actual snapshots carry all fields defined by
 `Incoming`. Each Session has one RuntimeHost, Journal writer, execution plane
-and queue. Interactive and scheduled turns execute in the order accepted by that
+and queue. Interactive and automation turns execute in the order accepted by that
 Session. Different Sessions can execute concurrently. Generate a fresh turn ID
 for every submission, including when a different client previously controlled
 the Session. `session_snapshot` returns the ready pair and transcript checkpoint
@@ -147,9 +147,12 @@ failure. Repeating `open_session` on an open channel emits `session_open_failed`
 with `SessionAlreadyOpenError` and preserves the current binding. Use
 `session_snapshot` to refresh the ready/snapshot pair.
 
-`scheduled_turn_started` carries the scheduled prompt and `turn_id` before
-ordinary turn events. The scheduled Turn can send output and terminal events to
-an attached client. It uses the Session's permission preset and runs unattended.
+`automation_turn_started` carries `turn_id` and `text` before ordinary turn events.
+The text contains the local task prompt and, for event-driven work, a labeled
+untrusted JSON batch. Transcript items use `role: "user"` with
+`origin: "automation"`. Display these as automation activity. The Session queue
+serializes the Turn with interactive work. The Turn runs unattended with the
+target Session's permissions. Clients can cancel it. Steering is rejected.
 
 Opening a Session with undelivered Job results can start a model
 turn immediately after the initial `session_ready` and `runtime_state` pair.
@@ -315,7 +318,7 @@ group Job is still running. Delivery is committed with the context message, so
 replay and repeated safe points do not duplicate answers. Each answer or
 single-question cancellation wakes an idle Runtime immediately, even while other
 questions in the Job remain open. Internal Journal rules are documented in
-[Core Job and scheduler mechanisms](../agent_core/README.md#memoryjob-与-scheduler).
+[Core Job and automation mechanisms](../agent_core/README.md#memoryjob-与-automation).
 
 The group Job completes after every question has been answered or cancelled. Its
 summary counts `answered`, `cancelled` and `total`. Completion emits no additional
@@ -353,7 +356,7 @@ through the existing `job_control` Tool or by closing the Session Runtime.
 `user_question_cancel` resolves only the current question within its Job.
 
 `job_control` Tool arguments and wait conditions are documented with the
-[Core Job mechanisms](../agent_core/README.md#memoryjob-与-scheduler); the tool never
+[Core Job mechanisms](../agent_core/README.md#memoryjob-与-automation); the tool never
 cancels the job or consumes input or results. These are Tool arguments, not Bridge
 commands.
 
@@ -467,9 +470,9 @@ Forced termination cannot guarantee completed persistence.
 
 ```text
 spawn nosis-bridge (pipes)
-receive bridge_ready; check protocol_version == 12
+receive bridge_ready; check protocol_version == 13
 send channel_command(chat-1, open_session)
-receive channel_event(chat-1, session_ready); check protocol_version == 12; apply checkpoint
+receive channel_event(chat-1, session_ready); check protocol_version == 13; apply checkpoint
 receive channel_event(chat-1, runtime_state); apply snapshot
 send channel_command(chat-1, user_turn) with a fresh turn_id
 receive/render events; answer interactions by request_id

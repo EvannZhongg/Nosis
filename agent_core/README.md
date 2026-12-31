@@ -19,7 +19,7 @@ interfaces → agent_runtime → agent_core
 - [Tool 系统](#tool-系统)
 - [命令执行与权限](#命令执行与权限)
 - [Provider 与模型协议](#provider-与模型协议)
-- [Memory、Job 与 Scheduler](#memoryjob-与-scheduler)
+- [Memory、Job 与 Automation](#memoryjob-与-automation)
 - [Workspace Instructions](#workspace-instructions)
 - [Skill、MCP 与子 Agent](#skillmcp-与子-agent)
 - [Hooks](#hooks)
@@ -178,7 +178,7 @@ Runtime 通过 `JsonlSessionStore.open_journal()` 持有当前 Session 的写入
 - Skill 读取和子 Agent 派发
 - 后台 Shell 与子 Agent Job 的查询和取消
 - 用户提问、计划更新与长期记忆写入
-- 定时任务创建、修改、查询和删除
+- 自动化任务创建、修改、查询和删除
 
 `ask_user`、`update_plan`、`remember`、`job_control` 等 Tool 依赖注入的 Runtime 能力，不把应用决策复制到 Tool 内。图片生成与桌面自动化只面向主 Agent；`job_control` 只能查看和取消父 Session 的 Job，子 Agent 角色不可见；角色可见性由装配阶段选择。
 
@@ -224,15 +224,15 @@ Shell 通过 `ExecutionRouter` 根据 `ExecutionScope` 和当前 `ExecutionAutho
 
 `approval.py` 生成审批提示与审批历史的有界摘要：路径、字节与行数、每个文本字段的前 3 行预览，整体不超过 2048 字符，patch 最多列出 8 个文件操作并说明省略数量。完整参数保留在原始 Tool Call 中，不重复写入用户交互记录。
 
-`execution/` 构造 `nosis-sandbox` 的策略 JSON 并解析结构化结果，同时监督 helper 的总执行期限（包括初始化和清理）。取消通知不执行阻塞 I/O；helper 在 2 秒宽限期内未退出时强制终止进程树，进程与管道线程回收也有期限。Windows 的父级 kill-on-close Job Object 同时覆盖 host/workspace scope 的 helper 及其后代。Rust helper 负责子进程生命周期、超时、取消、输出 spool 和平台沙箱，独立取消监视器为初始化和清理提供退出边界：
+`execution/` 构造 `nosis-sandbox` 的策略 JSON 并解析结构化结果，分别监督握手（5 秒）、准备（30 秒）、命令运行和清理（30 秒）。命令超时由 Rust 在子进程启动后计时。Python 为运行阶段另留 2 秒上报宽限，helper 卡住时报告所在阶段的错误。取消通知不执行阻塞 I/O；helper 在 2 秒宽限期内未退出时强制终止进程树，进程与管道线程回收也有期限。Windows 的父级 kill-on-close Job Object 同时覆盖 host/workspace scope 的 helper 及其后代。Rust helper 负责子进程生命周期、超时、取消、输出 spool 和平台沙箱，独立取消监视器为初始化和清理提供退出边界：
 
 - macOS 使用 Seatbelt；Linux 使用 bubblewrap，缺失或 namespace 初始化失败时保留错误，不回退宿主执行。
-- Windows 使用 Restricted Token、受限 SID、目录 capability ACL、可回收 lease 和 kill-on-close Job Object；Shell 方言为 PowerShell 7。
+- Windows 使用 Restricted Token、受限 SID、目录 capability ACL 和 kill-on-close Job Object。沙箱后端按工作区持有租约，同一路径的后端共享一条授权，最后一个后端关闭时撤销。各规范路径独立加锁。helper 按 PID 和进程创建时间回收失效租约。私有临时目录随每次命令创建和清理。Shell 方言为 PowerShell 7。
 - Windows 的 host/workspace Shell 统一启用 `ErrorActionPreference=Stop`、严格模式与原生命令错误处理；清理脚本须使用任务专用变量并先验证目标路径边界，不得吞掉初始化或删除错误。
 
 平台授权行为由 Rust 集成测试启动 helper 并检查真实子进程的文件访问结果；Python 测试覆盖策略装配、结果解析、helper 监督、进程树回收与 Windows 沙箱初始化期间的取消。
 
-helper 协议版本为 2：helper 先输出一行 JSON `protocol_version` 问候，再接收一条以换行结束的 JSON 请求，最后返回一条携带相同版本号的 JSON 结果。Python 在发送命令前校验问候；helper 在解析执行字段或初始化沙箱前校验请求版本。请求之后 stdin 是控制通道：字节 `0` 或 EOF 取消命令，字节 `1` 表示超时并保留已捕获输出，需保持打开直到执行结束。修改契约时同步更新并递增 `agent_core/execution/process.py` 的 `HELPER_PROTOCOL_VERSION`、`nosis-sandbox/src/main.rs` 的 `PROTOCOL_VERSION` 与 `tests/smoke_wheel.py` 中的请求；Python 执行器只接受配套 helper，须一并重新构建或安装。
+helper 协议版本为 3。helper 先输出一行 JSON `protocol_version` 问候，再接收一条以换行结束的 JSON 请求。Python 在发送请求前校验问候，helper 在初始化前校验请求版本。命令请求后，helper 在 stdout 依次输出 `{"phase":"running"}`、`{"phase":"cleanup"}` 两行和携带版本号的结果。stdin 保持打开，写入字节 `0` 或 EOF 取消命令。Windows 策略的 `lease` 指定后端标识和所有者 PID。独立的 `release_windows_lease` 请求只释放对应工作区租约，成功时只返回版本号。修改契约时同步更新并递增 `agent_core/execution/process.py` 的 `HELPER_PROTOCOL_VERSION`、`nosis-sandbox/src/main.rs` 的 `PROTOCOL_VERSION` 与 `tests/smoke_wheel.py` 中的请求；Python 执行器只接受配套 helper，须一并重新构建或安装。
 
 ## Provider 与模型协议
 
@@ -274,7 +274,7 @@ Responses 工具参数从 `response.completed` 的完整 output 读取，推理�
 | `providers/image_generation.py` | LiteLLM 图片生成实现 |
 | `auxiliary.py` | 辅助模型调用的耗时、结果与用量统计 |
 
-## Memory、Job 与 Scheduler
+## Memory、Job 与 Automation
 
 长期记忆分为全局和 Workspace 两层。`MemoryManager` 在 Turn 开始时提供记忆上下文，收集候选更新，并在成功结束后通过 `MemoryReconciler` 合并；失败或取消时丢弃待提交更新。
 
@@ -294,11 +294,9 @@ Runtime 注入的 `AskUserCallback` 注册整组问题及逐题 `on_answer` / `o
 
 执行面重建和 JobManager 关闭最多等待 10 秒回收后台任务。任务未停止或进程回收失败时，执行面禁止继续执行、重建或切换 Session，须重启该 Session Runtime；不会把仍运行的任务伪装为已取消并放行下一轮。取消订阅者在管理器锁外调用；取消后才返回的普通结果不再作为成功结果交付。
 
-`SchedulerService` 定义 one-shot、interval、cron trigger，以及任务、运行记录、错过执行的处理和 JSONL 持久化。它通过注入的 runner 发起 Agent Turn，但不负责组装应用 Runtime。领导权锁争用时继续轮询；其他文件系统错误会记录异常与调度数据路径，结束调度循环并释放领导权锁。
+任务由 `automation/` 的 `AutomationService` 管理。每个任务绑定一个触发器、一个本地 `AgentTurnAction` 和一个目标 Session。时间计算、Probe 执行、事件收件箱和 Journal 分别位于 `schedule.py`、`probe.py`、`store.py`。MCP 传输和订阅由 `mcp/events.py` 负责。只有持有领导权锁的进程运行触发器，文件锁保护定义、事件游标和运行状态的原子追加。所有来源通过注入的 runner 提交 Turn。
 
-`scheduled_task` 创建任务时必须提供 `schedule.title`（去除首尾空白后 1–80 字符）、`prompt` 与 `trigger`；`update` 可修改标题。`list` 仅返回标题、prompt 前 100 字符预览与调度元数据，默认包含仍有后续调度或排队、执行中的任务；`include_inactive=true` 可查询暂停、已结束及已到期任务。列表按下次触发时间、创建时间和 ID 排序，支持 `limit`（默认 20，范围 1–50）与 `offset`，返回 `items`、匹配总数 `total`、剩余数量 `remaining` 和 `next_offset`；结果接近工具输出预算时可提前结束当前页。`get` 根据 `schedule_id` 返回完整定义。此接口与持久化格式要求标题字段，不兼容缺少标题的旧任务记录；列表返回值由数组改为分页对象。
-
-相关模块为 `memory.py`、`jobs.py` 和 `scheduler.py`。
+`automation` 工具支持创建、更新、启停、删除、查询和 MCP 事件发现。见[自动化任务](../docs/automation.md)。自动化输入的消息来源是 `automation`，不会作为用户原话进入历史锚点。
 
 ## Workspace Instructions
 

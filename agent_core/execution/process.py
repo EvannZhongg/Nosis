@@ -23,8 +23,9 @@ DEFAULT_COMMAND_TIMEOUT_SECONDS = 60
 MAX_COMMAND_TIMEOUT_SECONDS = 24 * 60 * 60
 MAX_COMMAND_OUTPUT_CHARS = 50 * 1024
 _SPOOL_PATHS: set[Path] = set()
-HELPER_PROTOCOL_VERSION = 2
+HELPER_PROTOCOL_VERSION = 3
 _HELPER_STARTUP_TIMEOUT_SECONDS = 5
+_HELPER_LIFECYCLE_TIMEOUT_SECONDS = 30
 _HELPER_CANCEL_GRACE_SECONDS = 2
 _HELPER_REAP_TIMEOUT_SECONDS = 2
 _HELPER_POLL_SECONDS = 0.02
@@ -117,7 +118,6 @@ def _execute_process(
             f"{MAX_COMMAND_TIMEOUT_SECONDS} seconds"
         )
 
-    helper = _sandbox_executable()
     request = {
         "protocol_version": HELPER_PROTOCOL_VERSION,
         "command": command,
@@ -130,8 +130,30 @@ def _execute_process(
         "spool_directory": str(spool_directory or tempfile.gettempdir()),
         "policy": policy or {"platform": "host"},
     }
+    payload = _run_helper(request, cancellation)
+    stderr = payload["stderr"]
+    if (
+        policy is not None
+        and policy.get("platform") == "macos"
+        and payload["exit_code"] == 71
+        and "sandbox_apply: Operation not permitted" in stderr
+    ):
+        raise RuntimeError("workspace sandbox could not be entered: Operation not permitted")
+    return CommandExecutionResult(
+        command=payload["command"],
+        exit_code=payload["exit_code"],
+        stdout=payload["stdout"],
+        stderr=stderr,
+        timed_out=payload["timed_out"],
+        timeout_seconds=payload["timeout_seconds"],
+        stdout_spool=_spool_from_payload(payload["stdout_spool"]),
+        stderr_spool=_spool_from_payload(payload["stderr_spool"]),
+    )
+
+
+def _run_helper(request: dict, cancellation: CancellationSignal | None) -> dict:
+    helper = _sandbox_executable()
     request_data = json.dumps(request, ensure_ascii=False).encode("utf-8") + b"\n"
-    deadline = monotonic() + timeout_seconds
     process = subprocess.Popen(
         [str(helper)],
         stdin=subprocess.PIPE,
@@ -148,11 +170,14 @@ def _execute_process(
     finished = threading.Event()
     io_errors: list[OSError] = []
     job = None
-    timed_out = False
+    phases: queue.SimpleQueue[bytes] = queue.SimpleQueue()
 
     def read_stdout() -> None:
         assert process.stdout is not None
         hello.put(process.stdout.readline())
+        if "timeout_seconds" in request:
+            for _ in range(2):
+                phases.put(process.stdout.readline())
         output["stdout"] = process.stdout.read()
 
     io_threads = [
@@ -176,8 +201,7 @@ def _execute_process(
                 data = data[written:]
             cancel_requested.wait()
             if not finished.is_set():
-                cancelled = cancellation is not None and cancellation.cancelled
-                process.stdin.write(b"\x01" if timed_out and not cancelled else b"\x00")
+                process.stdin.write(b"\x00")
         except OSError as error:
             io_errors.append(error)
 
@@ -199,7 +223,7 @@ def _execute_process(
             job = WindowsJob(int(process._handle))
         for reader in io_threads:
             reader.start()
-        startup_deadline = min(deadline, monotonic() + _HELPER_STARTUP_TIMEOUT_SECONDS)
+        startup_deadline = monotonic() + _HELPER_STARTUP_TIMEOUT_SECONDS
         try:
             while True:
                 if cancel_requested.is_set():
@@ -223,11 +247,24 @@ def _execute_process(
         writer = threading.Thread(target=write_control, name="sandbox-control", daemon=True)
         io_threads.append(writer)
         writer.start()
+        phase = "setup" if "timeout_seconds" in request else "cleanup"
+        deadline = monotonic() + _HELPER_LIFECYCLE_TIMEOUT_SECONDS
+        failed_phase = None
         cancel_deadline = None
         while process.poll() is None:
             now = monotonic()
-            if now >= deadline:
-                timed_out = True
+            while not phases.empty():
+                line = phases.get()
+                if not line:
+                    break
+                phase = json.loads(line)["phase"]
+                # Rust owns the command timer. Allow it time to stop the child
+                # and report cleanup before declaring the helper unresponsive.
+                budget = (request["timeout_seconds"] + _HELPER_CANCEL_GRACE_SECONDS
+                          if phase == "running" else _HELPER_LIFECYCLE_TIMEOUT_SECONDS)
+                deadline = now + budget
+            if now >= deadline and not cancel_requested.is_set():
+                failed_phase = phase
                 cancel_requested.set()
             if cancel_requested.is_set() and cancel_deadline is None:
                 cancel_deadline = now + _HELPER_CANCEL_GRACE_SECONDS
@@ -268,12 +305,8 @@ def _execute_process(
             raise CancellationIncompleteError("Sandbox I/O did not stop after process termination")
     if cancellation is not None and cancellation.cancelled:
         raise CommandCancelled
-    if timed_out and process.returncode:
-        return CommandExecutionResult(
-            command, process.returncode, "",
-            output.get("stderr", b"").decode("utf-8", errors="replace").strip(),
-            timed_out=True, timeout_seconds=timeout_seconds,
-        )
+    if failed_phase is not None:
+        raise RuntimeError(f"nosis-sandbox {failed_phase} timed out")
     if process.returncode:
         diagnostic = output["stderr"].decode("utf-8", errors="replace").strip()
         raise RuntimeError(diagnostic or f"nosis-sandbox exited with status {process.returncode}")
@@ -281,24 +314,7 @@ def _execute_process(
     payload = json.loads(output["stdout"])
     if payload.get("protocol_version") != HELPER_PROTOCOL_VERSION:
         raise RuntimeError(f"nosis-sandbox result protocol mismatch. {_HELPER_REPAIR}")
-    stderr = payload["stderr"]
-    if (
-        policy is not None
-        and policy.get("platform") == "macos"
-        and payload["exit_code"] == 71
-        and "sandbox_apply: Operation not permitted" in stderr
-    ):
-        raise RuntimeError("workspace sandbox could not be entered: Operation not permitted")
-    return CommandExecutionResult(
-        command=payload["command"],
-        exit_code=payload["exit_code"],
-        stdout=payload["stdout"],
-        stderr=stderr,
-        timed_out=timed_out or payload["timed_out"],
-        timeout_seconds=payload["timeout_seconds"],
-        stdout_spool=_spool_from_payload(payload["stdout_spool"]),
-        stderr_spool=_spool_from_payload(payload["stderr_spool"]),
-    )
+    return payload
 
 
 def _sandbox_executable() -> Path:

@@ -1,6 +1,6 @@
 # Agent Runtime
 
-`agent_runtime` 是 Nosis 唯一的应用 Runtime 装配层。它读取应用配置和 Workspace 状态，把 [`agent_core`](../agent_core/README.md) 的机制组装成 Bridge 与定时任务可调用的运行实例，但不实现 Agent 决策逻辑。
+`agent_runtime` 是 Nosis 唯一的应用 Runtime 装配层。它读取应用配置和 Workspace 状态，把 [`agent_core`](../agent_core/README.md) 的机制组装成 Bridge 与自动化任务可调用的运行实例，但不实现 Agent 决策逻辑。
 
 ## 目录
 
@@ -15,7 +15,7 @@
 - [Workspace Instructions](#workspace-instructions)
 - [Plugin 与扩展发现](#plugin-与扩展发现)
   - [Plugin Hooks](#plugin-hooks)
-- [附件与定时任务](#附件与定时任务)
+- [附件与自动化任务](#附件与自动化任务)
 - [模块索引](#模块索引)
 
 ## Runtime 入口
@@ -27,14 +27,14 @@ RuntimeHost
 ├── SessionRuntimeController   Session、Workspace、Provider、权限与计划
 ├── ExecutionPlaneManager     Agent、Tool、MCP 连接、Memory、Job 等原子装配
 ├── TurnRunner                Turn、steer、cancel 与结束结果
-└── 工作队列                   串行处理用户输入、定时任务和结果通知
+└── 工作队列                   串行处理用户输入、自动化任务和结果通知
 ```
 
-用户输入、定时任务和异步结果共用同一 Session Runtime 的串行队列。不同 Session 独立执行。
+用户输入、自动化任务和异步结果共用同一 Session Runtime 的串行队列。不同 Session 独立执行。
 
 `RuntimeServices` 持有一个进程内共享的 EnvironmentReloader、SettingsStore 和
-SchedulerService。每个打开的 Session 由一个 RuntimeHost 持有。RuntimeServices 也按 Session 查找其权限控制器，供定时任务在另一会话中更新权限。
-Bridge 退出时先停止 Scheduler 接收新触发，再取消并关闭各 Runtime。
+AutomationService。每个打开的 Session 由一个 RuntimeHost 持有。RuntimeServices 也按 Session 查找其权限控制器，供自动化任务在另一会话中更新权限。
+Bridge 退出时先停止 Automation 接收新触发，再取消并关闭各 Runtime。
 默认 Provider 的代码、tokenizer 与 TLS 信任上下文在进程启动时预热，不发送模型请求。
 
 ## Execution Plane
@@ -58,16 +58,24 @@ Bridge 退出时先停止 Scheduler 接收新触发，再取消并关闭各 Runt
 - 建立宿主与平台沙箱执行器，并按 Session 的权限 preset 决定执行路由授权
 - 装配桌面截图与输入能力；Windows 输入使用原生 SendInput，其他平台的 PyAutoGUI、PyScreeze、OpenCV、NumPy 等原生依赖在首次使用桌面 Tool 时才加载
 - 从内置 Catalog 按主 Agent 和子 Agent 角色选择 Tool
-- 注入 Session、Plan、Memory、Scheduler、权限、图片和用户交互能力
+- 注入 Session、Plan、Memory、Automation、权限、图片和用户交互能力
 - 加载 standalone Skill、Plugin Skill、Plugin Agent 与 MCP Server
 - 构造子 Agent 角色注册表和后台 Job Manager
 - 启动 MCP Server 并汇总非致命 Runtime warning
 
 ## MCP 生命周期
 
-每个 Execution Plane 创建自己的 Core `McpClientManager`，直接连接 stdio 或 streamable HTTP Server。Bridge 与定时任务各自通过 Runtime 装配 MCP；不同 Runtime 的连接与 stdio 子进程相互独立。
+每个 Execution Plane 创建自己的 Core `McpClientManager`，直接连接 stdio 或 streamable HTTP Server。工具连接随执行面关闭。RuntimeServices 独立管理长期 MCP Events 连接。二者共享配置和插件发现逻辑。
 
-Manager 在后台线程中并发连接 Server，装配其他依赖后通过 `wait_ready()` 获取经过 allowlist 过滤的 `McpTool`。启动超时或失败仅将对应 Server 标记为 unavailable；工具名冲突仅拒绝冲突 Server 的整组工具，不留下部分注册结果。
+宿主通过 `RuntimeServices(event_capabilities=...)` 声明部署能力，交付方式由 MCP 客户端按事件协商。内置 Bridge 可以维持推流连接，没有 HTTPS 回调接收端。无法维持长连接的部署可声明 `McpEventCapabilities(streaming=False)`。模型和任务定义均不指定交付方式。
+
+已接入 HTTPS 网关的部署可在 `McpEventCapabilities.webhooks` 中按已认证的 MCP 服务标识注入接收端。接收端以任务 ID 和临时签名密钥建立独立的回调地址，在订阅前完成验签准备。它负责验证原始请求签名与时效、处理验证挑战、去重并可靠接收投递，按服务端订阅 ID 通过 `WebhookInbox.receive` 提供已验证的事件、缺口和终止通知。MCP 客户端负责订阅、续期、游标和注销。接入约定见 [MCP Events 规范](https://github.com/modelcontextprotocol/ext-events/blob/main/specification/beta/events/events.mdx#webhook-based-delivery)。
+
+有启用的 MCP Server 时，Manager 在后台线程加载 SDK，然后并发连接各 Server。SDK 导入时间不计入单台 Server 的启动时限和 Manager 的整体等待时限。Runtime 可同时装配其他依赖，随后通过 `wait_ready()` 获取经过 allowlist 过滤的 `McpTool`。
+
+每台 Server 的进程启动或 HTTP 传输准备、初始化握手（`initialize`）和工具发现（`tools/list`，包括所有分页）共享一份 `startup_timeout_seconds`。超时信息标明 Server 名称、当时等待的阶段及超时原因。stdio 进程创建后，服务端加载自身依赖、等待返回初始化响应的时间计入握手阶段。启动失败只将对应 Server 标记为 unavailable。工具名冲突时拒绝冲突 Server 的整组工具，避免部分注册。
+
+MCP Events 的初始化握手使用 `server/discover`。事件发现（`events/list`）保留每页独立的 `call_timeout_seconds`。
 
 主 Agent 与子 Agent 通过同一执行面的 Tool Catalog 和上下文调用 MCP，审批与取消仍走既有 ToolPolicy 和 Turn 控制。执行面在相同装配输入下复用；失效条件见 [Execution Plane](#execution-plane)，旧执行面关闭时其 MCP 连接一并关闭，随后重新启动和发现工具。
 
@@ -143,7 +151,7 @@ Workspace 与 Session 元数据的首次登记和 `updated` 刷新时机由 Core
 | `AGENTS.md` | 用户级全局 Workspace Instruction |
 | `MEMORY.md` | 全局长期记忆 |
 
-Session 与 Workspace 数据由 Core 持久化层写入 `sessions/` 和 `directory.sqlite`；定时任务与运行记录位于 `schedule.jsonl`；附件与生成图片位于 `<workspace>/.nosis/attachments/`。
+Session 与 Workspace 数据由 Core 持久化层写入 `sessions/` 和 `directory.sqlite`；自动化任务与运行记录位于 `automation.jsonl`；附件与生成图片位于 `<workspace>/.nosis/attachments/`。
 
 仓库内的 [`defaults/`](defaults) 是首次初始化时的安装源。已有配置、Prompt、Skill 或 Plugin 目录不会被默认资源覆盖。
 
@@ -273,25 +281,25 @@ standalone Skill 与 MCP 使用同一套 Core registry / manager，不存在 Plu
 
 `components.hooks` 声明版本化的 command Hook 文件。Runtime 解析与装配，Core 在输入、工具执行前后和正常结束前应用决策，复用现有 Tool、权限和进程执行链。声明变更通过 `/refresh` 生效。公开契约和测试边界见 [Plugin Hooks](../docs/plugin-hooks.md)。
 
-## 附件与定时任务
+## 附件与自动化任务
 
 `attachments.py` 为 GUI 和 IM 共用上传落盘、文件命名与真实图片格式探测，并验证提交的附件位于当前 Workspace，转换为 Core 的 `ImagePart` 或 `FilePart`。主 Agent 的 `present_file` Tool 将交付文件快照保存为附件，沿用 Tool 执行、Journal 与 `tool_media` 事件链路。Tool 附件默认只用于模型观察，`present_file` 显式设置 `present_to_user=true`；Core 将观察附件写入 `tool_media` 消息，将交付附件写入 `tool_delivery` 消息，后者从模型上下文投影中排除，不受模型图片输入的字节限制。Core 按交付标记分开发出媒体事件，IM 仅发送显式交付的附件。`.nosis/attachments/` 是存储目录，不表达交付意图。
 
-Scheduler 使用任务的 `schedule_session_id` 提交 Turn，Runtime 使用该 Session 当前的 Workspace、Provider 和权限 preset。定时 Turn 的来源为 `scheduled`，人工审批按无人值守规则拒绝，工具列表隐藏 `ask_user`。通过 Bridge 附着的客户端可以看到定时 Turn 的事件和结果。
+Automation 使用任务的 `target_session_id` 提交 Turn，Runtime 使用该 Session 当前的 Workspace、Provider 和权限 preset。自动化 Turn 的来源为 `automation`，人工审批按无人值守规则拒绝，工具列表隐藏 `ask_user`。通过 Bridge 附着的客户端可以看到自动化 Turn 的事件和结果。
 
-触发先记录为 `queued`，取出执行时才记录 `started_at` 和 `running`。同一个 Schedule 已有待执行或正在执行的记录时，后续触发记为 `skipped`。正常关闭会取消尚未执行的定时 Turn，异常退出留下的 `queued` 或 `running` 记录在下次启动时标记为 `interrupted`。
+触发先记录为 `queued`，取出执行时才记录 `started_at` 和 `running`。同一个时间任务重叠时记录 `skipped`。事件在收件箱中合并，重启后继续投递仍在排队的事件批次。执行中的 Turn 中断后不重放。详见[自动化任务](../docs/automation.md)。
 
 ## 模块索引
 
 | 模块 | 职责 |
 | --- | --- |
 | `host.py` | RuntimeHost 公共入口和控制器协调 |
-| `services.py` | 进程内共享的配置服务、环境重载、Settings 与 Scheduler |
+| `services.py` | 进程内共享的配置服务、环境重载、Settings 与 Automation |
 | `execution_plane.py` | 一次原子装配的资源容器 |
 | `plane_manager.py` | Execution Plane 创建、复用、失效与关闭 |
 | `session_controller.py` | Session、Workspace、Provider、权限与计划绑定 |
 | `turn_runner.py` | Turn、steer、cancel 和结果 |
-| `scheduled_turn.py` | 定时 Turn 请求与完成结果 |
+| `automation_turn.py` | 自动化 Turn 请求与完成结果 |
 | `role_tools.py` | 把角色声明在装配完成的 Catalog 与 MCP 选择上展开为 ToolSet |
 | `session_metadata.py` | 执行面持有的 Session 标题和路由摘要任务 |
 | `config.py` | 配置目录初始化、Provider 与 Prompt 读取 |

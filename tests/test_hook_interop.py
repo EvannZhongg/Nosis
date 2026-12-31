@@ -10,13 +10,13 @@ from unittest.mock import patch
 
 from agent_core import (
     AgentTurnAction, HostCommandExecutor, JsonlSessionStore,
-    LLMResponse, OneShotTrigger, PermissionPreset, Schedule, ScheduledRun,
+    LLMResponse, OneShotTrigger, PermissionPreset, Automation, AutomationRun,
     ToolCall,
 )
 from agent_runtime.plane_manager import ExecutionPlaneManager
 from agent_runtime.plugins import PluginManager
 from tests.agent_fixtures import MockProvider
-from tests.bridge_fixtures import BridgeTestCase, emitted, open_session_message, run_scheduled
+from tests.bridge_fixtures import BridgeTestCase, emitted, open_session_message, run_automation
 from tests.plugin_fixtures import validator
 
 
@@ -133,21 +133,21 @@ class HookInteropTest(BridgeTestCase):
         failures = [message for message in emitted(stdout) if message["type"] == "turn_failed"]
         self.assertEqual(failures[-1]["error"]["type"], "HookRejectedError")
 
-    def test_scheduled_turn_uses_same_hooks_and_records_input_source(self):
+    def test_automation_turn_uses_same_hooks_and_records_input_source(self):
         bridge, _ = self.open()
-        self.main = MockProvider(["scheduled done"])
+        self.main = MockProvider(["automation done"])
         now = datetime.now(timezone.utc)
-        schedule = Schedule("schedule", OneShotTrigger(now), AgentTurnAction("scheduled work"),
-                            str(self.root), "origin", "scheduled-session", title="Scheduled task")
+        automation = Automation("automation", OneShotTrigger(now), AgentTurnAction("automation work"),
+                            str(self.root), "origin", "automation-session", title="Automation")
         store = JsonlSessionStore(self.root / "sessions")
-        store.bind_workspace(schedule.schedule_session_id, self.root)
-        store.set_permission_preset(schedule.schedule_session_id, PermissionPreset.WORKSPACE_ACCESS, self.root)
-        run = ScheduledRun("run", "schedule", "scheduled-session", "scheduled-turn", now)
-        bridge.host.open_session(self.root, schedule.schedule_session_id)
-        run_scheduled(bridge.host, schedule, run)
-        session = store.load("scheduled-session")
-        self.assertEqual(session.turns["scheduled-turn"].status, "completed")
-        self.assertTrue(any(event.payload.get("input", {}).get("source") == "scheduled" for event in session.journal))
+        store.bind_workspace(automation.target_session_id, self.root)
+        store.set_permission_preset(automation.target_session_id, PermissionPreset.WORKSPACE_ACCESS, self.root)
+        run = AutomationRun("run", "automation", "automation-session", "automation-turn", now)
+        bridge.host.open_session(self.root, automation.target_session_id)
+        run_automation(bridge.host, automation, run)
+        session = store.load("automation-session")
+        self.assertEqual(session.turns["automation-turn"].status, "completed")
+        self.assertTrue(any(event.payload.get("input", {}).get("source") == "automation" for event in session.journal))
 
     def test_session_rebinding_reuses_definitions_without_turn_state(self):
         self.main = MockProvider(["first", "second"])

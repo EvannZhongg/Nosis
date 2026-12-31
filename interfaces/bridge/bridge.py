@@ -39,7 +39,7 @@ from .protocol import (
     settings_snapshot_message,
     settings_update_failed_message,
     job_result_turn_started_message,
-    scheduled_turn_started_message,
+    automation_turn_started_message,
     user_turn_received_message,
 )
 from .event_stream import EventStream
@@ -634,9 +634,9 @@ class Bridge:
 
     def _on_turn_start(self, turn_id: str, text: str | None, source: TurnSource) -> None:
         self._checkpoint_turn = turn_id
-        if source == "scheduled":
+        if source == "automation":
             assert text is not None
-            self.emit(**scheduled_turn_started_message(turn_id, text))
+            self.emit(**automation_turn_started_message(turn_id, text))
         elif source == "job_result":
             self.emit(**job_result_turn_started_message(turn_id))
 

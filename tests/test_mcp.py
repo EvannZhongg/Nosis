@@ -8,6 +8,7 @@ import subprocess
 import time
 import threading
 import unittest
+from contextlib import asynccontextmanager
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import patch
@@ -632,12 +633,15 @@ class McpClientManagerTest(unittest.TestCase):
         waited: list[float] = []
         manager = McpClientManager(config, Path.cwd())
         original_wait = manager._ready.wait
+        waiting = threading.Event()
 
         def record_wait(timeout: float | None = None) -> bool:
             waited.append(timeout if timeout is not None else -1)
+            waiting.set()
             return original_wait(timeout)
 
         async def start_server(stack, server):
+            await asyncio.to_thread(waiting.wait, 5)
             return SimpleNamespace(instructions=None), ()
 
         with (
@@ -654,6 +658,97 @@ class McpClientManagerTest(unittest.TestCase):
         self.assertEqual(len(waited), 1)
         self.assertGreater(waited[0], max(budgets))
         self.assertGreaterEqual(waited[0] - max(budgets), 5)
+
+    def test_cold_import_precedes_both_the_global_and_individual_startup_timers(self) -> None:
+        config = load_mcp_config({"enabled": True, "servers": {
+            name: {"command": "unused", "startup_timeout_seconds": 1} for name in ("a", "b")
+        }})
+        manager = McpClientManager(config, Path.cwd())
+        self.addCleanup(manager.close)
+        order = []
+        imported = threading.Event()
+        waiting = threading.Event()
+        original_wait = manager._sdk_ready.wait
+
+        def load_sdk(*args):
+            self.assertTrue(waiting.wait(5))
+            order.append("import")
+            imported.set()
+
+        def wait_for_import(timeout):
+            waiting.set()
+            return original_wait(timeout)
+
+        def clock():
+            self.assertTrue(imported.is_set())
+            return 100.0
+
+        async def start_server(stack, server):
+            order.append(server.identifier)
+            return SimpleNamespace(instructions=None), ()
+
+        with (
+            patch("agent_core.mcp.manager.importlib", SimpleNamespace(import_module=load_sdk)),
+            patch("agent_core.mcp.manager.time", SimpleNamespace(monotonic=clock)),
+            patch.object(manager._sdk_ready, "wait", wait_for_import),
+            patch.object(manager, "_start_server", start_server),
+        ):
+            manager.start()
+            self.assertEqual(manager.wait_ready(), ())
+        self.assertEqual(order, ["import", "a", "b"])
+
+    def test_startup_timeout_reports_the_blocked_phase_and_closes_transports(self) -> None:
+        from mcp import MCPError, types
+        from agent_core.mcp import connection
+
+        names = ("spawn", "handshake", "listing", "sdk_timeout", "rejected")
+        config = load_mcp_config({"enabled": True, "servers": {
+            name: {"command": name, "startup_timeout_seconds": 1} for name in names
+        }})
+        closed = set()
+
+        @asynccontextmanager
+        async def transport(params):
+            try:
+                if params.command == "spawn":
+                    await asyncio.Event().wait()
+                yield params.command, None
+            finally:
+                closed.add(params.command)
+
+        @asynccontextmanager
+        async def session(name, write, **kwargs):
+            async def initialize():
+                if name == "handshake":
+                    await asyncio.Event().wait()
+                if name == "rejected":
+                    raise MCPError(code=-32602, message="invalid parameters")
+
+            async def list_tools(*, params):
+                if name == "sdk_timeout":
+                    raise MCPError(code=types.REQUEST_TIMEOUT, message="request deadline")
+                if not params.cursor:
+                    return SimpleNamespace(tools=[], next_cursor="page-2")
+                await asyncio.Event().wait()
+
+            yield SimpleNamespace(initialize=initialize, list_tools=list_tools)
+
+        statuses = []
+        manager = McpClientManager(config, Path.cwd(), statuses.append)
+        with patch.object(connection, "stdio_client", transport), patch.object(connection, "ClientSession", session):
+            try:
+                manager.start()
+                self.assertEqual(manager.wait_ready(), ())
+                self.assertEqual(closed, set(names))
+            finally:
+                manager.close()
+        errors = {s.server: s.error for s in statuses if s.status == "unavailable"}
+        self.assertIn("process startup (stdio)", errors["spawn"])
+        self.assertIn("initialization handshake (initialize)", errors["handshake"])
+        self.assertIn("tool discovery (tools/list)", errors["listing"])
+        self.assertIn("tool discovery (tools/list)", errors["sdk_timeout"])
+        self.assertIn("request deadline", errors["sdk_timeout"])
+        self.assertEqual(errors["rejected"], "invalid parameters")
 
     def test_starts_servers_concurrently(self) -> None:
         config = load_mcp_config({"enabled": True, "servers": {
@@ -701,7 +796,8 @@ class McpClientManagerTest(unittest.TestCase):
             self.assertEqual(tuple(tool.name for tool in manager.wait_ready()), ("mcp__healthy__echo",))
             self.assertEqual(manager.call_tool("healthy", "echo", {"text": "ready"})["structured_content"], {"echo": "ready"})
             failure = next(status for status in statuses if status.server == "slow" and status.status == "unavailable")
-            self.assertEqual(failure.error, "TimeoutError")
+            self.assertIn("MCP server 'slow' timed out during initialization handshake (initialize)", failure.error)
+            self.assertIn("startup_timeout_seconds=1", failure.error)
         finally:
             manager.close()
         self.assertFalse(thread.is_alive())

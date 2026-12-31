@@ -1,27 +1,26 @@
 use base64::{Engine, engine::general_purpose::STANDARD};
 use serde::{Deserialize, Serialize};
 use std::collections::VecDeque;
+#[cfg(not(windows))]
+use std::process::{Command, Stdio};
+#[cfg(unix)]
+use std::sync::atomic::Ordering;
 use std::{
     collections::HashMap,
     fs::{self, File},
     io::{self, BufRead, Read, Write},
     path::{Path, PathBuf},
-    process::{Command, Stdio},
     sync::mpsc::{self, Receiver, Sender},
-    sync::{
-        Arc,
-        atomic::{AtomicU32, Ordering},
-    },
+    sync::{Arc, atomic::AtomicU32},
     thread,
     time::Duration,
 };
 
 const OUTPUT_LIMIT: usize = 50 * 1024;
-const PROTOCOL_VERSION: u64 = 2;
+const PROTOCOL_VERSION: u64 = 3;
 
 enum ProcessEvent {
     Cancelled,
-    TimedOut,
     Exited,
 }
 
@@ -55,8 +54,16 @@ enum Policy {
     Windows {
         workspace: PathBuf,
         private_tmp: Option<PathBuf>,
+        lease: Option<WorkspaceLease>,
     },
     Host,
+}
+
+#[derive(Clone, Deserialize)]
+#[cfg_attr(not(windows), allow(dead_code))]
+struct WorkspaceLease {
+    id: String,
+    pid: u32,
 }
 
 #[derive(Serialize)]
@@ -102,6 +109,12 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
             "nosis-sandbox protocol mismatch: expected {PROTOCOL_VERSION}; reinstall the matching nosis-agent wheel or rebuild with cargo build --release --manifest-path nosis-sandbox/Cargo.toml"
         ).into());
     }
+    #[cfg(windows)]
+    if let Some(release) = value.get("release_windows_lease") {
+        windows::release_workspace(serde_json::from_value(release.clone())?)?;
+        println!("{{\"protocol_version\":{PROTOCOL_VERSION}}}");
+        return Ok(());
+    }
     let request: Request = serde_json::from_value(value)?;
     debug_assert_eq!(request.protocol_version, PROTOCOL_VERSION);
     if request.argv.is_empty() || request.timeout_seconds == 0 {
@@ -114,12 +127,8 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
     let (_finished, finished) = mpsc::channel::<()>();
     thread::spawn(move || {
         // EOF also cancels, so a disappearing parent releases sandbox resources.
-        let mut reason = [0u8; 1];
-        let event = match control.read(&mut reason) {
-            Ok(1) if reason[0] == 1 => ProcessEvent::TimedOut,
-            _ => ProcessEvent::Cancelled,
-        };
-        let _ = cancellation.send(event);
+        let _ = control.read(&mut [0u8; 1]);
+        let _ = cancellation.send(ProcessEvent::Cancelled);
         // Cancellation also bounds setup, output capture and ACL cleanup,
         // which run outside the command's event wait.
         if matches!(
@@ -376,6 +385,7 @@ fn prepare(
         Policy::Windows {
             workspace,
             private_tmp,
+            lease,
         } => {
             let workspace = dunce::canonicalize(workspace)?;
             let (private_tmp, private_tmp_owner) = match private_tmp {
@@ -399,7 +409,8 @@ fn prepare(
                 Some(WindowsPolicy {
                     workspace,
                     private_tmp,
-                    _private_tmp_owner: private_tmp_owner,
+                    private_tmp_owner,
+                    lease: lease.clone(),
                 }),
             ))
         }
@@ -450,10 +461,20 @@ fn which(name: &str) -> Option<String> {
 struct WindowsPolicy {
     workspace: PathBuf,
     private_tmp: PathBuf,
-    _private_tmp_owner: Option<tempfile::TempDir>,
+    private_tmp_owner: Option<tempfile::TempDir>,
+    lease: Option<WorkspaceLease>,
 }
 #[cfg(not(windows))]
 type WindowsPolicy = ();
+
+fn wait_for_command(receiver: &Receiver<ProcessEvent>, timeout: u64) -> (bool, bool) {
+    println!(r#"{{"phase":"running"}}"#);
+    let event = receiver.recv_timeout(Duration::from_secs(timeout));
+    let cancelled = matches!(event, Ok(ProcessEvent::Cancelled));
+    let timed_out = matches!(event, Err(mpsc::RecvTimeoutError::Timeout));
+    println!(r#"{{"phase":"cleanup"}}"#);
+    (cancelled, timed_out)
+}
 
 fn execute(
     program: &str,
@@ -485,55 +506,70 @@ fn execute(
             policy,
         );
     }
+    #[cfg(windows)]
+    let (child_stdin, stdout, stderr, wait, job) = {
+        let _ = child_pid;
+        let child = windows::spawn_host(program, args, cwd, env)?;
+        (
+            child.stdin,
+            child.stdout,
+            child.stderr,
+            move || windows::wait_for_exit(child.process),
+            child.job,
+        )
+    };
     #[cfg(not(windows))]
-    let _ = windows_policy;
-    let mut command = Command::new(program);
-    command
-        .args(args)
-        .current_dir(cwd)
-        .env_clear()
-        .envs(env)
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped());
-    #[cfg(unix)]
-    {
+    let (child_stdin, stdout, stderr, wait, pid) = {
+        let _ = windows_policy;
         use std::os::unix::process::CommandExt;
-        command.process_group(0);
-    }
-    let mut child = command.spawn()?;
-    child_pid.store(child.id(), Ordering::Release);
+        let mut child = Command::new(program)
+            .args(args)
+            .current_dir(cwd)
+            .env_clear()
+            .envs(env)
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .process_group(0)
+            .spawn()?;
+        let pid = child.id();
+        child_pid.store(pid, Ordering::Release);
+        (
+            child.stdin.take().unwrap(),
+            child.stdout.take().unwrap(),
+            child.stderr.take().unwrap(),
+            move || {
+                let mut child = child;
+                child.wait().map(|status| status.code().unwrap_or(1))
+            },
+            pid,
+        )
+    };
     if let Some(input) = stdin {
-        if let Some(mut pipe) = child.stdin.take() {
-            thread::spawn(move || {
-                let _ = pipe.write_all(&input);
-            });
-        }
+        let mut pipe = child_stdin;
+        thread::spawn(move || {
+            let _ = pipe.write_all(&input);
+        });
     } else {
-        drop(child.stdin.take());
+        drop(child_stdin);
     }
-    let stdout = child.stdout.take().unwrap();
-    let stderr = child.stderr.take().unwrap();
     let out_path = spool_directory.join(format!("nosis-shell-{}-stdout", uuid::Uuid::new_v4()));
     let err_path = spool_directory.join(format!("nosis-shell-{}-stderr", uuid::Uuid::new_v4()));
     let out_thread = thread::spawn(move || capture(stdout, &out_path));
     let err_thread = thread::spawn(move || capture(stderr, &err_path));
-    let pid = child.id();
     let waiter = thread::spawn(move || {
-        let status = child.wait();
+        let status = wait();
         let _ = events.send(ProcessEvent::Exited);
         status
     });
-    let event = receiver.recv_timeout(Duration::from_secs(timeout));
-    let cancelled = matches!(event, Ok(ProcessEvent::Cancelled));
-    let timed_out = matches!(
-        event,
-        Ok(ProcessEvent::TimedOut) | Err(mpsc::RecvTimeoutError::Timeout)
-    );
+    let (cancelled, timed_out) = wait_for_command(receiver, timeout);
     if cancelled || timed_out {
+        #[cfg(windows)]
+        windows::terminate_job(&job);
+        #[cfg(unix)]
         kill_tree(pid);
     }
-    let status = waiter.join().map_err(|_| "process wait failed")??;
+    let exit_code = waiter.join().map_err(|_| "process wait failed")??;
     let out = out_thread.join().map_err(|_| "stdout capture failed")??;
     let err = err_thread.join().map_err(|_| "stderr capture failed")??;
     let (stdout, stdout_spool) = output(out, locale_encoding)?;
@@ -548,7 +584,7 @@ fn execute(
         return Err("command cancelled".into());
     }
     Ok((
-        status.code().unwrap_or(1),
+        exit_code,
         stdout,
         stderr,
         timed_out,
@@ -707,14 +743,5 @@ fn kill_tree(pid: u32) {
         let _ = killpg(pid as i32, 9);
     }
 }
-#[cfg(windows)]
-fn kill_tree(pid: u32) {
-    let _ = Command::new("taskkill")
-        .args(["/F", "/T", "/PID", &pid.to_string()])
-        .stdout(Stdio::null())
-        .stderr(Stdio::null())
-        .status();
-}
-
 #[cfg(windows)]
 mod windows;

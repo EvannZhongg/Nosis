@@ -7,7 +7,7 @@ from typing import Callable
 
 
 @dataclass
-class ScheduledTurn:
+class AutomationTurn:
     session_id: str
     workspace: Path
     turn_id: str

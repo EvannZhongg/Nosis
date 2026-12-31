@@ -213,6 +213,8 @@ class Agent:
         jobs = self._services.jobs
         if jobs is not None:
             jobs.ensure_available()
+        if input_source == "automation" and (turn_control is None or turn_control.interactive):
+            turn_control = TurnControl(turn_control, interactive=False)
         if input_source == "job_result":
             if user_input is not None or attachments:
                 raise ValueError("a result turn cannot include user input")
@@ -306,6 +308,7 @@ class Agent:
                 "user",
                 user_input,
                 timestamp_utc=request_timestamp_utc,
+                origin="automation" if input_source == "automation" else "conversation",
                 attachments=attachments,
             )
             append_hook_feedback(self._session, input_feedback)

@@ -21,9 +21,17 @@ it('shares protocol defaults while keeping initial UI state separate', () => {
   });
 });
 
+it('announces an automation separately from human messages', () => {
+  const state = reducer(initialState, { type: 'message', message: {
+    type: 'automation_turn_started', turn_id: 'auto', text: 'watch',
+  } });
+  expect(state.turnId).toBe('auto');
+  expect(state.entries.at(-1)).toMatchObject({ kind: 'notice', text: 'Automation · watch' });
+});
+
 const READY = {
   type: 'session_ready' as const,
-  protocol_version: 12 as const,
+  protocol_version: 13 as const,
   session_id: 'abc12345-0000',
   workspace: '/tmp/work',
   model_ref: 'deepseek',

@@ -33,7 +33,7 @@ fn request_timeout(workspace: &Path, private_tmp: &Path, script: &str, timeout: 
     environment.insert("TEMP".into(), private_tmp.to_string_lossy().into_owned());
     environment.insert("TMP".into(), private_tmp.to_string_lossy().into_owned());
     json!({
-        "protocol_version": 2,
+        "protocol_version": 3,
         "command": script,
         "argv": [powershell(), "-NoLogo", "-NoProfile", "-NonInteractive", "-Command", script],
         "cwd": workspace,
@@ -74,7 +74,12 @@ fn finish(mut child: std::process::Child) -> Value {
         "{}",
         String::from_utf8_lossy(&output.stderr)
     );
-    serde_json::from_slice(output.stdout.splitn(2, |b| *b == b'\n').nth(1).unwrap()).unwrap()
+    let mut lines = output.stdout.split(|b| *b == b'\n').skip(1);
+    for phase in ["running", "cleanup"] {
+        let event: Value = serde_json::from_slice(lines.next().unwrap()).unwrap();
+        assert_eq!(event, json!({"phase": phase}));
+    }
+    serde_json::from_slice(lines.next().unwrap()).unwrap()
 }
 
 fn acl(path: &Path) -> Vec<u8> {

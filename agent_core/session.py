@@ -24,6 +24,7 @@ if TYPE_CHECKING:
 MessageRole = Literal["system", "user", "assistant", "tool"]
 MessageOrigin = Literal[
     "conversation",
+    "automation",
     "tool_media",
     "tool_delivery",
     "job_result",
@@ -36,7 +37,7 @@ UserAnchorSource = Literal[
     "question_response",
     "approval_response",
 ]
-TurnSource = Literal["user", "scheduled", "job_result", "delegation"]
+TurnSource = Literal["user", "automation", "job_result", "delegation"]
 TurnStatus = Literal[
     "running", "completed", "cancelled", "interrupted", "unknown", "failed"
 ]
@@ -922,6 +923,7 @@ def message_from_dict(data: dict[str, object]) -> Message:
         origin=(
             data["origin"]
             if data.get("origin") in {
+                "automation",
                 "tool_media",
                 "tool_delivery",
                 "job_result",

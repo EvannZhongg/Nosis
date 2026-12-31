@@ -1,3 +1,4 @@
+import hashlib
 import os
 import sys
 import platform
@@ -40,6 +41,7 @@ from agent_core.execution.process import (
     _execute_process,
 )
 from agent_core.execution.sandbox.base import _sandbox_environment
+from tests.filesystem_fixtures import sandbox_directory
 
 
 def _python_script_command(working_directory: Path, script: str) -> str:
@@ -67,11 +69,11 @@ class HostCommandExecutorTest(unittest.TestCase):
         api.WaitForSingleObject.restype = wintypes.DWORD
         api.ReleaseMutex.argtypes = [wintypes.HANDLE]
         api.CloseHandle.argtypes = [wintypes.HANDLE]
-        mutex = api.CreateMutexW(None, False, "Local\\NosisCapabilityLeases")
-        self.assertTrue(mutex)
         locked = False
-        with tempfile.TemporaryDirectory() as directory:
-            root = Path(directory)
+        with sandbox_directory() as root:
+            key = hashlib.sha256(str(root.resolve()).lower().encode()).hexdigest()
+            mutex = api.CreateMutexW(None, False, f"Local\\NosisCapability-{key}")
+            self.assertTrue(mutex)
             executor = SandboxedCommandExecutor(root, WindowsSandboxBackend())
             control = TurnControl()
             launched = threading.Event()
@@ -97,7 +99,15 @@ class HostCommandExecutorTest(unittest.TestCase):
                 with patch("agent_core.execution.process.subprocess.Popen", side_effect=launch):
                     thread.start()
                     self.assertTrue(launched.wait(3))
-                    time.sleep(0.2)
+                    # A second workspace must not wait for this path's mutex.
+                    with sandbox_directory() as other:
+                        independent = SandboxedCommandExecutor(other, WindowsSandboxBackend())
+                        try:
+                            result = independent.execute((sys.executable, "-c", "print(42)"), timeout_seconds=1)
+                            self.assertEqual(result.stdout.strip(), "42")
+                        finally:
+                            independent.close()
+                    self.assertTrue(thread.is_alive())
                     control.cancel()
                     thread.join(4)
                     self.assertFalse(thread.is_alive())
@@ -113,6 +123,7 @@ class HostCommandExecutorTest(unittest.TestCase):
                     thread.join(4)
             result = executor.execute("Write-Output recovered")
             self.assertEqual(result.stdout.strip(), "recovered", result)
+            executor.close()
 
     def test_cancellation_reaps_unresponsive_helper_and_descendants(self) -> None:
         real_popen = subprocess.Popen
@@ -126,7 +137,7 @@ class HostCommandExecutorTest(unittest.TestCase):
                 child_script = "import time; from pathlib import Path; time.sleep(2); Path('escaped').touch()"
                 script = (
                     "import sys, time, subprocess\nfrom pathlib import Path\n"
-                    + ("" if phase == "startup" else "print('{\"protocol_version\": 2}', flush=True)\n")
+                    + ("" if phase == "startup" else "print('{\"protocol_version\": 3}', flush=True)\n")
                     + ("" if phase in {"startup", "request"} else "sys.stdin.buffer.readline()\n")
                     + f"subprocess.Popen([sys.executable, '-c', {child_script!r}])\n"
                     + "Path('ready').touch()\n"
@@ -179,34 +190,64 @@ class HostCommandExecutorTest(unittest.TestCase):
                                 process.kill()
                         thread.join(4)
 
-    def test_deadline_reaps_helper_that_ignores_command_timeout(self) -> None:
+    def test_helper_watchdog_reports_phase_separately_from_command_timeout(self) -> None:
         real_popen = subprocess.Popen
-        processes = []
+        for phase in ("setup", "running", "cleanup"):
+            with self.subTest(phase=phase), tempfile.TemporaryDirectory() as directory:
+                script = (
+                    "import sys, time\n"
+                    "print('{\"protocol_version\": 3}', flush=True)\n"
+                    "sys.stdin.buffer.readline()\n"
+                    + ("" if phase == "setup" else "print('{\"phase\":\"running\"}', flush=True)\n")
+                    + ("print('{\"phase\":\"cleanup\"}', flush=True)\n" if phase == "cleanup" else "")
+                    + "time.sleep(30)\n"
+                )
+                processes = []
+
+                def launch(_argv, **kwargs):
+                    process = real_popen([sys.executable, "-c", script], **kwargs)
+                    processes.append(process)
+                    return process
+
+                with patch("agent_core.execution.process._sandbox_executable", return_value=Path("fake-helper")), patch(
+                    "agent_core.execution.process.subprocess.Popen", side_effect=launch,
+                ), patch("agent_core.execution.process._HELPER_LIFECYCLE_TIMEOUT_SECONDS", 0.5), patch(
+                    "agent_core.execution.process._HELPER_CANCEL_GRACE_SECONDS", 0.1,
+                ):
+                    with self.assertRaisesRegex(RuntimeError, f"nosis-sandbox {phase} timed out"):
+                        _execute_process(
+                            ["unused"], command="unused", working_directory=Path(directory),
+                            timeout_seconds=1, cancellation=None,
+                        )
+                    self.assertIsNotNone(processes[0].poll())
+
+    def test_slow_setup_and_cleanup_do_not_consume_command_timeout(self) -> None:
+        real_popen = subprocess.Popen
         script = (
-            "import sys, time\n"
-            "print('{\"protocol_version\": 2}', flush=True)\n"
-            "sys.stdin.buffer.readline()\ntime.sleep(30)\n"
+            "import sys, time, json\n"
+            "print('{\"protocol_version\": 3}', flush=True)\n"
+            "request = json.loads(sys.stdin.buffer.readline())\n"
+            "time.sleep(1.1)\n"
+            "print('{\"phase\":\"running\"}', flush=True)\n"
+            "time.sleep(0.8)\n"
+            "print('{\"phase\":\"cleanup\"}', flush=True)\n"
+            "time.sleep(1.1)\n"
+            "print(json.dumps(dict(request, timed_out=False, exit_code=0, stdout='ok', "
+            "stderr='', stdout_spool=None, stderr_spool=None)))\n"
         )
 
         def launch(_argv, **kwargs):
-            process = real_popen([sys.executable, "-c", script], **kwargs)
-            processes.append(process)
-            return process
+            return real_popen([sys.executable, "-c", script], **kwargs)
 
         with tempfile.TemporaryDirectory() as directory, patch(
             "agent_core.execution.process._sandbox_executable", return_value=Path("fake-helper"),
-        ), patch("agent_core.execution.process.subprocess.Popen", side_effect=launch), patch(
-            "agent_core.execution.process._HELPER_CANCEL_GRACE_SECONDS", 0.1,
-        ):
-            started = time.monotonic()
+        ), patch("agent_core.execution.process.subprocess.Popen", side_effect=launch):
             result = _execute_process(
                 ["unused"], command="unused", working_directory=Path(directory),
-                timeout_seconds=1, cancellation=None,
+                timeout_seconds=1, cancellation=None, environment={},
             )
-            self.assertLess(time.monotonic() - started, 3)
-            self.assertTrue(result.timed_out)
-            self.assertEqual(result.timeout_seconds, 1)
-            self.assertIsNotNone(processes[0].poll())
+            self.assertFalse(result.timed_out)
+            self.assertEqual(result.stdout, "ok")
 
     def test_rejects_incompatible_helper_before_sending_command(self) -> None:
         real_popen = subprocess.Popen

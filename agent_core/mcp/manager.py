@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import asyncio
+import importlib
 import json
 import queue
 import threading
@@ -14,14 +15,14 @@ from ..tools import JSONValue, Tool
 from ..cancellation import CancellationSignal
 from ..turn_control import AgentCancelled
 from .config import McpConfig, McpServerConfig
+from .errors import exception_message, unwrap_exception_group
 from .tool import McpTool
 
 if TYPE_CHECKING:
     from mcp import ClientSession
 
 
-# Room for the manager thread and interpreter imports to reach the first
-# connection, on top of the slowest server's own startup budget.
+# Allow transport cleanup and status publication after a server times out.
 _STARTUP_SLACK_SECONDS = 5
 
 
@@ -63,6 +64,7 @@ class McpClientManager:
         self._workspace = workspace.resolve()
         self._on_status = on_status
         self._requests: queue.Queue[_Request | _Stop] = queue.Queue()
+        self._sdk_ready = threading.Event()
         self._ready = threading.Event()
         self._closing = threading.Event()
         self._thread: threading.Thread | None = None
@@ -131,16 +133,18 @@ class McpClientManager:
             return ()
         if self._thread is None:
             raise RuntimeError("MCP client manager has not started")
-        # Allow one concurrent startup budget plus thread/import overhead.
-        budget = max(
-            config.startup_timeout_seconds
-            for config in self._servers.values()
-        )
-        deadline = time.monotonic() + budget + _STARTUP_SLACK_SECONDS
+        budget = max(server.startup_timeout_seconds for server in self._servers.values())
+        deadline = None
         while not self._ready.is_set():
             if cancellation is not None and cancellation.cancelled:
                 self.close()
                 raise AgentCancelled()
+            # Start the manager watchdog only once the shared SDK is loaded.
+            if not self._sdk_ready.is_set():
+                self._sdk_ready.wait(0.05 if cancellation is not None else None)
+                continue
+            if deadline is None:
+                deadline = time.monotonic() + budget + _STARTUP_SLACK_SECONDS
             remaining = deadline - time.monotonic()
             if remaining <= 0:
                 self.close()
@@ -195,11 +199,15 @@ class McpClientManager:
 
     def _run_thread(self) -> None:
         try:
+            # Load the SDK once on the worker, without delaying Bridge imports or disabled MCP.
+            importlib.import_module(".connection", __package__)
+            self._sdk_ready.set()
             asyncio.run(self._run())
         except BaseException as error:
             if not self._closing.is_set():
-                self._startup_error = _unwrap_exception_group(error)
+                self._startup_error = unwrap_exception_group(error)
             self._ready.set()
+            self._sdk_ready.set()
 
     async def _run(self) -> None:
         self._loop = asyncio.get_running_loop()
@@ -224,13 +232,7 @@ class McpClientManager:
                 # Connection and discovery share each server's startup budget;
                 # a failed server does not block the other servers.
                 results = await asyncio.gather(
-                    *(
-                        asyncio.wait_for(
-                            self._start_server(stack, config),
-                            timeout=config.startup_timeout_seconds,
-                        )
-                        for config in self._servers.values()
-                    ),
+                    *(self._start_server(stack, config) for config in self._servers.values()),
                     return_exceptions=True,
                 )
                 for config, outcome in zip(
@@ -241,7 +243,7 @@ class McpClientManager:
                         self._emit(
                             config.identifier,
                             "unavailable",
-                            error=_exception_message(outcome),
+                            error=exception_message(outcome),
                         )
                         continue
                     session, server_tools = outcome
@@ -304,13 +306,14 @@ class McpClientManager:
         from .connection import McpConnection
 
         connection = McpConnection(config, self._workspace)
-        stack.push_async_callback(connection.close)
         try:
-            session = await connection.ready
-            return session, await self._discover_tools(session, config)
+            async with connection.startup() as session:
+                tools = await self._discover_tools(session, config)
         except BaseException:
             await connection.close()
             raise
+        stack.push_async_callback(connection.close)
+        return session, tools
 
     async def _discover_tools(
         self,
@@ -399,15 +402,3 @@ def _error_message(data: dict[str, Any]) -> str:
         if isinstance(item, dict) and isinstance(item.get("text"), str)
     ]
     return "\n".join(texts) if texts else json.dumps(data, ensure_ascii=False)
-
-
-def _unwrap_exception_group(error: BaseException) -> BaseException:
-    """Expose the actionable MCP error instead of an async task-group wrapper."""
-    if isinstance(error, BaseExceptionGroup) and len(error.exceptions) == 1:
-        return _unwrap_exception_group(error.exceptions[0])
-    return error
-
-
-def _exception_message(error: BaseException) -> str:
-    error = _unwrap_exception_group(error)
-    return str(error) or type(error).__name__

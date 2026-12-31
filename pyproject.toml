@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "nosis-agent"
-version = "0.1.2"
+version = "0.1.3"
 description = "An open-source, lightweight personal agent runtime with a complete toolset and plugin system, shared by its GUI and TUI."
 readme = "README.md"
 requires-python = ">=3.11"
@@ -23,7 +23,7 @@ dependencies = [
     "python-dotenv>=1.0",
     "pyyaml>=6.0",
     "tzdata>=2022.1",
-    "mcp>=2.0,<3",
+    "mcp>=2.2,<3",
     "mss>=10.2",
     "pillow>=11.0",
     "pyautogui>=0.9.54",

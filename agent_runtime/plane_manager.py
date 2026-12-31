@@ -10,7 +10,6 @@ from agent_core import (
     MemoryManager,
     MemoryReconciler,
     ExecutionRouter,
-    McpConfig,
     PermissionController,
     SkillLoader,
     SubagentRole,
@@ -24,11 +23,10 @@ from agent_core import (
     WorkspaceInstructions,
     builtin_catalog,
     load_agent_config,
-    merge_mcp_servers,
     ToolRuntimeServices,
     compose_tool_names,
     platform_workspace_sandbox_backend,
-    SchedulerService,
+    AutomationService,
     Session,
 )
 from agent_core.prompting import render_system_prompt
@@ -61,13 +59,13 @@ from .session_metadata import SessionSummaryTask, SessionTitleTask
 
 class ExecutionPlaneManager:
     def __init__(self, config_directory: Path, environment: EnvironmentReloader,
-                 scheduler: SchedulerService, callbacks: RuntimeCallbacks, *,
+                 automation_service: AutomationService, callbacks: RuntimeCallbacks, *,
                  session_permissions: Callable[[str], AbstractContextManager[PermissionController]]) -> None:
         self._config_directory = config_directory
         self._config_path = config_directory / "provider_config.json"
         self._agent_config_path = config_directory / "agent_config.json"
         self._environment = environment
-        self.scheduler = scheduler
+        self.automation_service = automation_service
         self.callbacks = callbacks
         self.session_permissions = session_permissions
         self.current: ExecutionPlane | None = None
@@ -99,13 +97,7 @@ class ExecutionPlaneManager:
             agent_config.workspace_instruction_files,
         )
         plugins = PluginManager.discover(self._config_directory / "plugins")
-        plugin_mcp_servers, mcp_warnings = (
-            plugins.load_mcp_servers() if agent_config.mcp.enabled else ((), ())
-        )
-        mcp_config = McpConfig(
-            enabled=agent_config.mcp.enabled,
-            servers=merge_mcp_servers((agent_config.mcp.servers, plugin_mcp_servers)),
-        )
+        mcp_config, mcp_warnings = plugins.mcp_config(agent_config.mcp)
         plane = self.current
         if (
             not force and plane is not None and plane.mcp.config == mcp_config
@@ -408,7 +400,7 @@ class ExecutionPlaneManager:
                 skills=skills,
                 plan=session.plan,
                 ask_user=self.callbacks.ask_user,
-                scheduler=self.scheduler,
+                automation_service=self.automation_service,
                 session_permissions=self.session_permissions,
                 memory=memory,
                 hooks=plane.hooks,

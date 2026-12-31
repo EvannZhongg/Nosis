@@ -31,7 +31,7 @@ from .builtin import (
     WebFetchTool,
     WebSearchTool,
     WriteFileTool,
-    ScheduledTaskTool,
+    AutomationTool,
     builtin_catalog,
 )
 from .capabilities import ToolCapabilityFacts
@@ -92,7 +92,7 @@ __all__ = [
     "WebFetchTool",
     "WebSearchTool",
     "WriteFileTool",
-    "ScheduledTaskTool",
+    "AutomationTool",
     "builtin_catalog",
     "load_tool_config",
     "resolve_image",

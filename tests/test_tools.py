@@ -48,8 +48,8 @@ from agent_core.tools.config import ToolSettings, WebSearchConfig
 from agent_core.files import bind_directory, filesystem
 from agent_core.permissions import PermissionPreset
 from agent_core.turn_control import AgentCancelled, TurnControl
-from agent_core.scheduler import CronTrigger, IntervalTrigger, SchedulerService
-from agent_core.tools.builtin.schedule import ScheduledTaskTool
+from agent_core.automation import CronTrigger, IntervalTrigger, AutomationService
+from agent_core.tools.builtin.automation import AutomationTool
 from agent_core.tools.budget import MAX_TOOL_RESULT_CHARS
 from agent_core.tools.text import (
     MAX_FILE_SIZE_BYTES as MAX_READ_FILE_SIZE_BYTES,
@@ -95,7 +95,7 @@ def context_for(workspace, *, cancellation=None, **fields):
     ), ToolInvocation(cancellation=cancellation))
 
 
-def scheduled_context_for(workspace, **fields):
+def automation_context_for(workspace, **fields):
     session = fields.pop("session", None) or Session()
     router = fields.pop("execution_router", None) or ExecutionRouter(
         UnusedExecutor(),
@@ -110,11 +110,11 @@ def scheduled_context_for(workspace, **fields):
     )
 
 
-def execute_scheduled(arguments, context):
+def execute_automation(arguments, context):
     router = context.services.execution_router
     assert router is not None
-    call = ToolCall("test-call", "scheduled_task", arguments)
-    return ScheduledTaskTool().execute(
+    call = ToolCall("test-call", "automation", arguments)
+    return AutomationTool().execute(
         arguments,
         ToolExecutionContext(context.services, ToolInvocation(execution=router.resolve(call))),
     )
@@ -196,76 +196,76 @@ class ToolCatalogTest(unittest.TestCase):
         )
 
 
-class ScheduledTaskToolTest(unittest.TestCase):
+class AutomationToolTest(unittest.TestCase):
     def test_list_and_update_read_permissions_without_loading_sessions(self) -> None:
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
-            scheduler = SchedulerService(root / "schedule.jsonl")
-            context = scheduled_context_for(
+            automation_service = AutomationService(root / "automation.jsonl")
+            context = automation_context_for(
                 Workspace(root), session=Session("origin", permission_preset=PermissionPreset.FULL_ACCESS),
-                sessions_directory=root / "sessions", scheduler=scheduler,
+                sessions_directory=root / "sessions", automation_service=automation_service,
             )
-            created = execute_scheduled({
+            created = execute_automation({
                 "action": "create",
-                "schedule": {"title": "Scheduled task", "prompt": "scheduled work", "trigger": {"type": "interval", "seconds": 60}},
+                "automation": {"title": "Automation", "prompt": "automation work", "trigger": {"type": "interval", "seconds": 60}},
             }, context)
             with patch.object(JsonlSessionStore, "load", side_effect=AssertionError("must not load Session")):
-                listed = execute_scheduled({"action": "list"}, context)
-                updated = execute_scheduled({
-                    "action": "update", "schedule_id": created["schedule_id"], "changes": {"enabled": False},
+                listed = execute_automation({"action": "list"}, context)
+                updated = execute_automation({
+                    "action": "update", "automation_id": created["automation_id"], "changes": {"enabled": False},
                 }, context)
             self.assertEqual(listed["items"][0]["permission_preset"], "full_access")
             self.assertEqual(updated["permission_preset"], "full_access")
             self.assertFalse(updated["enabled"])
 
-    def test_catalog_requires_scheduler_and_execution_router(self) -> None:
+    def test_catalog_requires_automation_service_and_execution_router(self) -> None:
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
-            context = scheduled_context_for(
-                Workspace(root), scheduler=SchedulerService(root / "schedule.jsonl")
+            context = automation_context_for(
+                Workspace(root), automation_service=AutomationService(root / "automation.jsonl")
             )
             catalog = builtin_catalog()
             self.assertEqual(
-                [name for name in catalog.names if "scheduled" in name],
-                ["scheduled_task"],
+                [name for name in catalog.names if "automation" in name],
+                ["automation"],
             )
             self.assertEqual(
-                len(catalog.select(("scheduled_task",), context).definitions), 1
+                len(catalog.select(("automation",), context).definitions), 1
             )
             for unavailable in (
-                ToolExecutionContext(replace(context.services, scheduler=None)),
+                ToolExecutionContext(replace(context.services, automation_service=None)),
                 ToolExecutionContext(replace(context.services, execution_router=None)),
             ):
                 self.assertEqual(
-                    catalog.select(("scheduled_task",), unavailable).definitions, ()
+                    catalog.select(("automation",), unavailable).definitions, ()
                 )
 
     def test_unified_tool_exposes_all_actions(self) -> None:
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
-            scheduler = SchedulerService(root / "schedule.jsonl")
-            context = scheduled_context_for(
+            automation_service = AutomationService(root / "automation.jsonl")
+            context = automation_context_for(
                 Workspace(root),
                 sessions_directory=root / "sessions",
-                scheduler=scheduler,
+                automation_service=automation_service,
             )
-            tool = ScheduledTaskTool()
-            created = execute_scheduled(
+            tool = AutomationTool()
+            created = execute_automation(
                 {
                     "action": "create",
-                    "schedule": {
-                        "title": "Scheduled task",
+                    "automation": {
+                        "title": "Automation",
                         "prompt": "p",
                         "trigger": {"type": "interval", "seconds": 60},
                     },
                 },
                 context,
             )
-            schedule_id = created["schedule_id"]
+            automation_id = created["automation_id"]
             updated = tool.execute(
                 {
                     "action": "update",
-                    "schedule_id": schedule_id,
+                    "automation_id": automation_id,
                     "changes": {"enabled": False},
                 },
                 context,
@@ -273,45 +273,45 @@ class ScheduledTaskToolTest(unittest.TestCase):
             self.assertFalse(updated["enabled"])
             self.assertEqual(tool.execute({"action": "list"}, context)["total"], 0)
             listed = tool.execute({"action": "list", "include_inactive": True}, context)
-            self.assertEqual(listed["items"][0]["schedule_id"], schedule_id)
+            self.assertEqual(listed["items"][0]["automation_id"], automation_id)
             self.assertEqual(
-                tool.execute({"action": "get", "schedule_id": schedule_id}, context)["prompt"], "p"
+                tool.execute({"action": "get", "automation_id": automation_id}, context)["prompt"], "p"
             )
             deleted = tool.execute(
-                {"action": "delete", "schedule_id": schedule_id}, context
+                {"action": "delete", "automation_id": automation_id}, context
             )
-            self.assertEqual(deleted, {"schedule_id": schedule_id, "deleted": True})
-            self.assertEqual(scheduler.schedules, [])
+            self.assertEqual(deleted, {"automation_id": automation_id, "deleted": True})
+            self.assertEqual(automation_service.automations, [])
 
     def test_action_rejects_fields_belonging_to_another_action(self) -> None:
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
-            context = scheduled_context_for(
+            context = automation_context_for(
                 Workspace(root),
                 sessions_directory=root / "sessions",
-                scheduler=SchedulerService(root / "schedule.jsonl"),
+                automation_service=AutomationService(root / "automation.jsonl"),
             )
-            tool = ScheduledTaskTool()
+            tool = AutomationTool()
             invalid = (
                 {},
                 {"action": "unknown"},
                 {"action": None},
                 {"action": []},
                 {"action": "create"},
-                {"action": "create", "schedule": None},
-                {"action": "list", "schedule_id": "x"},
+                {"action": "create", "automation": None},
+                {"action": "list", "automation_id": "x"},
                 {"action": "get"},
-                {"action": "get", "schedule_id": "x", "limit": 1},
+                {"action": "get", "automation_id": "x", "limit": 1},
                 {"action": "delete"},
-                {"action": "update", "schedule_id": "x"},
-                {"action": "update", "schedule_id": "x", "changes": {}},
-                {"action": "update", "schedule_id": "x", "changes": None},
-                {"action": "update", "schedule_id": "x", "changes": []},
-                {"action": "create", "schedule": {"title": "Scheduled task", "prompt": "p"}},
+                {"action": "update", "automation_id": "x"},
+                {"action": "update", "automation_id": "x", "changes": {}},
+                {"action": "update", "automation_id": "x", "changes": None},
+                {"action": "update", "automation_id": "x", "changes": []},
+                {"action": "create", "automation": {"title": "Automation", "prompt": "p"}},
                 {
                     "action": "create",
-                    "schedule": {
-                        "title": "Scheduled task",
+                    "automation": {
+                        "title": "Automation",
                         "prompt": "p",
                         "trigger": {"type": "interval", "seconds": 1},
                         "enabled": True,
@@ -319,7 +319,7 @@ class ScheduledTaskToolTest(unittest.TestCase):
                 },
                 {
                     "action": "delete",
-                    "schedule_id": "x",
+                    "automation_id": "x",
                     "changes": {"enabled": False},
                 },
             )
@@ -331,26 +331,26 @@ class ScheduledTaskToolTest(unittest.TestCase):
 
     def test_create_schema_declares_trigger_properties_without_one_of(self) -> None:
         with tempfile.TemporaryDirectory() as directory:
-            definition = ScheduledTaskTool().definition(
-                scheduled_context_for(Workspace(Path(directory))).facts
+            definition = AutomationTool().definition(
+                automation_context_for(Workspace(Path(directory))).facts
             )
 
         properties = definition.parameters["properties"]
         self.assertEqual(definition.parameters["required"], ["action"])
         self.assertEqual(
-            properties["action"]["enum"], ["create", "update", "list", "get", "delete"]
+            properties["action"]["enum"], ["create", "update", "list", "get", "delete", "list_events"]
         )
-        self.assertEqual(properties["schedule"]["required"], ["title", "prompt", "trigger"])
-        self.assertEqual(properties["schedule"]["properties"]["title"]["maxLength"], 80)
+        self.assertEqual(properties["automation"]["required"], ["title", "prompt", "trigger"])
+        self.assertEqual(properties["automation"]["properties"]["title"]["maxLength"], 80)
         self.assertEqual(properties["limit"]["default"], 20)
         self.assertEqual(properties["limit"]["maximum"], 50)
         self.assertEqual(properties["changes"]["minProperties"], 1)
-        trigger_schema = properties["schedule"]["properties"]["trigger"]
+        trigger_schema = properties["automation"]["properties"]["trigger"]
         self.assertEqual(properties["changes"]["properties"]["trigger"], trigger_schema)
         self.assertNotIn("oneOf", trigger_schema)
         self.assertEqual(
             trigger_schema["properties"]["type"]["enum"],
-            ["once", "interval", "cron"],
+            ["once", "interval", "cron", "mcp_event", "probe"],
         )
         self.assertIn("explicit UTC offset", trigger_schema["properties"]["at"]["description"])
         self.assertEqual(
@@ -358,15 +358,15 @@ class ScheduledTaskToolTest(unittest.TestCase):
             "(?:Z|[+-][0-9]{2}:[0-9]{2})$",
         )
         self.assertEqual(
-            definition.parameters["properties"]["schedule"]["properties"]["permission_preset"]["enum"],
-            ["ask_for_approval", "workspace_access"],
+            definition.parameters["properties"]["automation"]["properties"]["permission_preset"]["enum"],
+            ["ask_for_approval"],
         )
         self.assertEqual(
             properties["changes"]["properties"]["permission_preset"]["enum"],
-            ["ask_for_approval", "workspace_access"],
+            ["ask_for_approval"],
         )
 
-    def test_full_access_may_create_an_unattended_host_schedule(self) -> None:
+    def test_full_access_may_create_an_unattended_host_automation(self) -> None:
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
             workspace = Workspace(root)
@@ -374,26 +374,26 @@ class ScheduledTaskToolTest(unittest.TestCase):
             store = JsonlSessionStore(sessions_directory)
             session = Session("origin")
             session.permission_preset = PermissionPreset.FULL_ACCESS
-            scheduler = SchedulerService(root / "schedule.jsonl")
-            context = scheduled_context_for(
+            automation_service = AutomationService(root / "automation.jsonl")
+            context = automation_context_for(
                 workspace,
                 session=session,
                 sessions_directory=sessions_directory,
-                scheduler=scheduler,
+                automation_service=automation_service,
             )
-            tool = ScheduledTaskTool()
+            tool = AutomationTool()
 
             self.assertEqual(
-                tool.definition(context.facts).parameters["properties"]["schedule"]
+                tool.definition(context.facts).parameters["properties"]["automation"]
                 ["properties"]["permission_preset"]["enum"],
                 ["ask_for_approval", "workspace_access", "full_access"],
             )
-            result = execute_scheduled(
+            result = execute_automation(
                 {
                     "action": "create",
-                    "schedule": {
-                        "title": "Scheduled task",
-                        "prompt": "host scheduled prompt",
+                    "automation": {
+                        "title": "Automation",
+                        "prompt": "host automation prompt",
                         "trigger": {
                             "type": "once",
                             "at": "2099-01-01T00:00:00+00:00",
@@ -406,30 +406,30 @@ class ScheduledTaskToolTest(unittest.TestCase):
 
             self.assertEqual(result["permission_preset"], "full_access")
             self.assertEqual(
-                store.load(result["schedule_session_id"]).permission_preset,
+                store.load(result["target_session_id"]).permission_preset,
                 PermissionPreset.FULL_ACCESS,
             )
 
-    def test_non_full_access_cannot_create_a_host_schedule(self) -> None:
+    def test_non_full_access_cannot_create_a_host_automation(self) -> None:
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
-            scheduler = SchedulerService(root / "schedule.jsonl")
-            context = scheduled_context_for(
+            automation_service = AutomationService(root / "automation.jsonl")
+            context = automation_context_for(
                 Workspace(root),
                 sessions_directory=root / "sessions",
-                scheduler=scheduler,
+                automation_service=automation_service,
             )
 
             with self.assertRaisesRegex(
                 PermissionError,
-                "Full Access scheduled tasks require Full Access",
+                "Full Access automations require Full Access",
             ):
-                execute_scheduled(
+                execute_automation(
                     {
                         "action": "create",
-                        "schedule": {
-                            "title": "Scheduled task",
-                            "prompt": "host scheduled prompt",
+                        "automation": {
+                            "title": "Automation",
+                            "prompt": "host automation prompt",
                             "trigger": {
                                 "type": "once",
                                 "at": "2099-01-01T00:00:00+00:00",
@@ -440,19 +440,19 @@ class ScheduledTaskToolTest(unittest.TestCase):
                     context,
                 )
 
-            self.assertEqual(scheduler.schedules, [])
+            self.assertEqual(automation_service.automations, [])
 
     def test_runtime_authority_caps_a_full_access_session(self) -> None:
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
             session = Session("origin")
             session.permission_preset = PermissionPreset.FULL_ACCESS
-            scheduler = SchedulerService(root / "schedule.jsonl")
-            context = scheduled_context_for(
+            automation_service = AutomationService(root / "automation.jsonl")
+            context = automation_context_for(
                 Workspace(root),
                 session=session,
                 sessions_directory=root / "sessions",
-                scheduler=scheduler,
+                automation_service=automation_service,
                 execution_router=ExecutionRouter(
                     UnusedExecutor(),
                     UnusedExecutor(),
@@ -461,20 +461,20 @@ class ScheduledTaskToolTest(unittest.TestCase):
             )
 
             self.assertEqual(
-                ScheduledTaskTool().definition(context.facts).parameters
-                ["properties"]["schedule"]["properties"]["permission_preset"]["enum"],
+                AutomationTool().definition(context.facts).parameters
+                ["properties"]["automation"]["properties"]["permission_preset"]["enum"],
                 ["ask_for_approval", "workspace_access"],
             )
             with self.assertRaisesRegex(
                 PermissionError,
-                "Full Access scheduled tasks require Full Access",
+                "Full Access automations require Full Access",
             ):
-                execute_scheduled(
+                execute_automation(
                     {
                         "action": "create",
-                        "schedule": {
-                            "title": "Scheduled task",
-                            "prompt": "host scheduled prompt",
+                        "automation": {
+                            "title": "Automation",
+                            "prompt": "host automation prompt",
                             "trigger": {
                                 "type": "once",
                                 "at": "2099-01-01T00:00:00+00:00",
@@ -485,86 +485,86 @@ class ScheduledTaskToolTest(unittest.TestCase):
                     context,
                 )
 
-    def test_delete_schedule_is_model_callable(self) -> None:
+    def test_delete_automation_is_model_callable(self) -> None:
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
-            scheduler = SchedulerService(root / "schedule.jsonl")
-            context = scheduled_context_for(
+            automation_service = AutomationService(root / "automation.jsonl")
+            context = automation_context_for(
                 Workspace(root),
                 sessions_directory=root / "sessions",
-                scheduler=scheduler,
+                automation_service=automation_service,
             )
-            created = execute_scheduled(
+            created = execute_automation(
                 {
                     "action": "create",
-                    "schedule": {
-                        "title": "Scheduled task",
-                        "prompt": "scheduled prompt",
+                    "automation": {
+                        "title": "Automation",
+                        "prompt": "automation prompt",
                         "trigger": {"type": "once", "at": "2099-01-01T00:00:00+00:00"},
                     },
                 },
                 context,
             )
-            toolset = builtin_catalog().select(("scheduled_task",), context)
+            toolset = builtin_catalog().select(("automation",), context)
             result = toolset.execute(
                 ToolCall(
                     id="delete-1",
-                    name="scheduled_task",
-                    arguments={"action": "delete", "schedule_id": created["schedule_id"]},
+                    name="automation",
+                    arguments={"action": "delete", "automation_id": created["automation_id"]},
                 )
             )
 
             self.assertEqual(json.loads(result.to_content())["ok"], True)
-            self.assertEqual(scheduler.schedules, [])
+            self.assertEqual(automation_service.automations, [])
 
-    def test_create_interval_schedule(self) -> None:
+    def test_create_interval_automation(self) -> None:
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
-            scheduler = SchedulerService(root / "schedule.jsonl")
-            context = scheduled_context_for(
+            automation_service = AutomationService(root / "automation.jsonl")
+            context = automation_context_for(
                 Workspace(root),
                 sessions_directory=root / "sessions",
-                scheduler=scheduler,
+                automation_service=automation_service,
             )
-            execute_scheduled(
+            execute_automation(
                 {
                     "action": "create",
-                    "schedule": {
-                        "title": "Scheduled task",
-                        "prompt": "scheduled prompt",
+                    "automation": {
+                        "title": "Automation",
+                        "prompt": "automation prompt",
                         "trigger": {"type": "interval", "seconds": 90},
                     },
                 },
                 context,
             )
-            self.assertIsInstance(scheduler.schedules[0].trigger, IntervalTrigger)
-            self.assertEqual(scheduler.schedules[0].trigger.seconds, 90)
+            self.assertIsInstance(automation_service.automations[0].trigger, IntervalTrigger)
+            self.assertEqual(automation_service.automations[0].trigger.seconds, 90)
 
-    def test_update_trigger_and_end_at_preserves_schedule_identity(self) -> None:
+    def test_update_trigger_and_end_at_preserves_automation_identity(self) -> None:
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
-            scheduler = SchedulerService(root / "schedule.jsonl")
-            context = scheduled_context_for(
+            automation_service = AutomationService(root / "automation.jsonl")
+            context = automation_context_for(
                 Workspace(root),
                 sessions_directory=root / "sessions",
-                scheduler=scheduler,
+                automation_service=automation_service,
             )
-            created = execute_scheduled(
+            created = execute_automation(
                 {
                     "action": "create",
-                    "schedule": {
-                        "title": "Scheduled task",
-                        "prompt": "scheduled prompt",
+                    "automation": {
+                        "title": "Automation",
+                        "prompt": "automation prompt",
                         "trigger": {"type": "interval", "seconds": 1200},
                     },
                 },
                 context,
             )
 
-            result = ScheduledTaskTool().execute(
+            result = AutomationTool().execute(
                 {
                     "action": "update",
-                    "schedule_id": created["schedule_id"],
+                    "automation_id": created["automation_id"],
                     "changes": {
                         "trigger": {
                             "type": "cron",
@@ -577,33 +577,33 @@ class ScheduledTaskToolTest(unittest.TestCase):
                 context,
             )
 
-            schedule = scheduler.schedules[0]
-            self.assertEqual(result["schedule_id"], created["schedule_id"])
+            automation = automation_service.automations[0]
+            self.assertEqual(result["automation_id"], created["automation_id"])
             self.assertEqual(
-                result["schedule_session_id"], created["schedule_session_id"]
+                result["target_session_id"], created["target_session_id"]
             )
-            self.assertIsInstance(schedule.trigger, CronTrigger)
-            self.assertEqual(schedule.trigger.expression, "0 10 * * *")
-            self.assertEqual(schedule.trigger.timezone, "Asia/Shanghai")
+            self.assertIsInstance(automation.trigger, CronTrigger)
+            self.assertEqual(automation.trigger.expression, "0 10 * * *")
+            self.assertEqual(automation.trigger.timezone, "Asia/Shanghai")
             self.assertEqual(
                 result["end_at"], "2099-12-31T23:59:00+08:00"
             )
 
-    def test_schedule_tool_rejects_coercion_and_unknown_arguments(self) -> None:
+    def test_automation_tool_rejects_coercion_and_unknown_arguments(self) -> None:
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
-            scheduler = SchedulerService(root / "schedule.jsonl")
-            context = scheduled_context_for(
+            automation_service = AutomationService(root / "automation.jsonl")
+            context = automation_context_for(
                 Workspace(root),
                 sessions_directory=root / "sessions",
-                scheduler=scheduler,
+                automation_service=automation_service,
             )
-            created = execute_scheduled(
+            created = execute_automation(
                 {
                     "action": "create",
-                    "schedule": {
-                        "title": "Scheduled task",
-                        "prompt": "scheduled prompt",
+                    "automation": {
+                        "title": "Automation",
+                        "prompt": "automation prompt",
                         "trigger": {"type": "interval", "seconds": 60},
                     },
                 },
@@ -611,61 +611,61 @@ class ScheduledTaskToolTest(unittest.TestCase):
             )
 
             with self.assertRaisesRegex(ValueError, "prompt must be"):
-                ScheduledTaskTool().execute(
+                AutomationTool().execute(
                     {
                         "action": "update",
-                        "schedule_id": created["schedule_id"],
+                        "automation_id": created["automation_id"],
                         "changes": {"prompt": " "},
                     },
                     context,
                 )
             with self.assertRaisesRegex(ValueError, "enabled must be"):
-                ScheduledTaskTool().execute(
+                AutomationTool().execute(
                     {
                         "action": "update",
-                        "schedule_id": created["schedule_id"],
+                        "automation_id": created["automation_id"],
                         "changes": {"enabled": 1},
                     },
                     context,
                 )
             with self.assertRaisesRegex(
-                ValueError, "unsupported schedule update field"
+                ValueError, "unsupported automation update field"
             ):
-                ScheduledTaskTool().execute(
+                AutomationTool().execute(
                     {
                         "action": "update",
-                        "schedule_id": created["schedule_id"],
+                        "automation_id": created["automation_id"],
                         "changes": {"unknown": True},
                     },
                     context,
                 )
-            with self.assertRaisesRegex(ValueError, "schedule_id must be"):
-                ScheduledTaskTool().execute(
+            with self.assertRaisesRegex(ValueError, "automation_id must be"):
+                AutomationTool().execute(
                     {
                         "action": "update",
-                        "schedule_id": 123,
+                        "automation_id": 123,
                         "changes": {"prompt": "updated"},
                     },
                     context,
                 )
-            with self.assertRaisesRegex(ValueError, "schedule_id must be"):
-                ScheduledTaskTool().execute({"action": "delete", "schedule_id": 123}, context)
+            with self.assertRaisesRegex(ValueError, "automation_id must be"):
+                AutomationTool().execute({"action": "delete", "automation_id": 123}, context)
 
     def test_list_includes_trigger_and_end_at(self) -> None:
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
-            scheduler = SchedulerService(root / "schedule.jsonl")
-            context = scheduled_context_for(
+            automation_service = AutomationService(root / "automation.jsonl")
+            context = automation_context_for(
                 Workspace(root),
                 sessions_directory=root / "sessions",
-                scheduler=scheduler,
+                automation_service=automation_service,
             )
-            execute_scheduled(
+            execute_automation(
                 {
                     "action": "create",
-                    "schedule": {
-                        "title": "Scheduled task",
-                        "prompt": "scheduled prompt",
+                    "automation": {
+                        "title": "Automation",
+                        "prompt": "automation prompt",
                         "trigger": {"type": "interval", "seconds": 1200},
                         "end_at": "2099-12-31T23:59:00+00:00",
                     },
@@ -673,7 +673,7 @@ class ScheduledTaskToolTest(unittest.TestCase):
                 context,
             )
 
-            item = ScheduledTaskTool().execute({"action": "list"}, context)["items"][0]
+            item = AutomationTool().execute({"action": "list"}, context)["items"][0]
 
             self.assertEqual(
                 item["trigger"],
@@ -684,84 +684,84 @@ class ScheduledTaskToolTest(unittest.TestCase):
     def test_title_is_required_and_validated_before_creating_a_session(self) -> None:
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
-            context = scheduled_context_for(
+            context = automation_context_for(
                 Workspace(root), sessions_directory=root / "sessions",
-                scheduler=SchedulerService(root / "schedule.jsonl"),
+                automation_service=AutomationService(root / "automation.jsonl"),
             )
-            schedule = {"prompt": "work", "trigger": {"type": "interval", "seconds": 60}}
-            for data in (schedule, *({**schedule, "title": title} for title in (None, 1, True, "", "  ", "x" * 81))):
-                with self.subTest(schedule=data), self.assertRaisesRegex(ValueError, "title must be"):
-                    execute_scheduled({"action": "create", "schedule": data}, context)
+            automation = {"prompt": "work", "trigger": {"type": "interval", "seconds": 60}}
+            for data in (automation, *({**automation, "title": title} for title in (None, 1, True, "", "  ", "x" * 81))):
+                with self.subTest(automation=data), self.assertRaisesRegex(ValueError, "title must be"):
+                    execute_automation({"action": "create", "automation": data}, context)
                 self.assertEqual(list(root.iterdir()), [])
 
     def test_list_preview_and_get_preserve_the_full_definition(self) -> None:
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
-            context = scheduled_context_for(
+            context = automation_context_for(
                 Workspace(root), sessions_directory=root / "sessions",
-                scheduler=SchedulerService(root / "schedule.jsonl"),
+                automation_service=AutomationService(root / "automation.jsonl"),
             )
             prompt = '详细任务内容\n"检查"' * 100
-            created = execute_scheduled({
-                "action": "create", "schedule": {
+            created = execute_automation({
+                "action": "create", "automation": {
                     "title": "  每日检查  ", "prompt": prompt,
                     "trigger": {"type": "interval", "seconds": 60},
                 },
             }, context)
             with patch.object(JsonlSessionStore, "load", side_effect=AssertionError("must not load Session")):
-                page = execute_scheduled({"action": "list"}, context)
-                detail = execute_scheduled({"action": "get", "schedule_id": created["schedule_id"]}, context)
+                page = execute_automation({"action": "list"}, context)
+                detail = execute_automation({"action": "get", "automation_id": created["automation_id"]}, context)
             item = page["items"][0]
             self.assertEqual(item["title"], "每日检查")
             self.assertEqual(item["prompt_preview"], prompt[:100])
             self.assertNotIn("prompt", item)
             self.assertEqual(detail["prompt"], prompt)
             self.assertEqual(detail["title"], created["title"])
-            self.assertEqual(detail["schedule_session_id"], created["schedule_session_id"])
+            self.assertEqual(detail["target_session_id"], created["target_session_id"])
             self.assertEqual(detail["origin_session_id"], context.services.session.session_id)
             self.assertEqual(detail["trigger"], item["trigger"])
             self.assertEqual(detail["workspace"], str(root.resolve()))
-            updated = execute_scheduled({
-                "action": "update", "schedule_id": created["schedule_id"],
+            updated = execute_automation({
+                "action": "update", "automation_id": created["automation_id"],
                 "changes": {"title": "新的标题"},
             }, context)
             self.assertEqual(updated["title"], "新的标题")
-            self.assertEqual(context.services.scheduler.get_schedule(created["schedule_id"]).action.prompt, prompt)
+            self.assertEqual(context.services.automation_service.get_automation(created["automation_id"]).action.prompt, prompt)
 
     def test_list_paginates_and_reports_remaining_matching_tasks(self) -> None:
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
-            scheduler = SchedulerService(root / "schedule.jsonl")
-            context = scheduled_context_for(
-                Workspace(root), sessions_directory=root / "sessions", scheduler=scheduler,
+            automation_service = AutomationService(root / "automation.jsonl")
+            context = automation_context_for(
+                Workspace(root), sessions_directory=root / "sessions", automation_service=automation_service,
             )
             ids = []
             for index in range(24):
-                schedule = scheduler.create_schedule(
+                automation = automation_service.create_automation(
                     title=f"Task {index}", trigger=IntervalTrigger(60), prompt="work" * 1000,
-                    workspace=str(root), origin_session_id="origin", schedule_session_id=f"session-{index}",
+                    workspace=str(root), origin_session_id="origin", target_session_id=f"session-{index}",
                 )
-                ids.append(schedule.schedule_id)
-            scheduler.update_schedule(ids[-1], enabled=False)
-            first = execute_scheduled({"action": "list"}, context)
+                ids.append(automation.automation_id)
+            automation_service.update_automation(ids[-1], enabled=False)
+            first = execute_automation({"action": "list"}, context)
             self.assertEqual(len(first["items"]), 20)
             self.assertEqual(first["total"], 23)
             self.assertEqual(first["remaining"], 3)
             self.assertEqual(first["next_offset"], 20)
-            second = execute_scheduled({"action": "list", "offset": first["next_offset"]}, context)
-            self.assertEqual([item["schedule_id"] for item in first["items"] + second["items"]], ids[:-1])
+            second = execute_automation({"action": "list", "offset": first["next_offset"]}, context)
+            self.assertEqual([item["automation_id"] for item in first["items"] + second["items"]], ids[:-1])
             self.assertEqual(second["remaining"], 0)
             self.assertIsNone(second["next_offset"])
-            all_tasks = execute_scheduled({"action": "list", "include_inactive": True, "limit": 50}, context)
+            all_tasks = execute_automation({"action": "list", "include_inactive": True, "limit": 50}, context)
             self.assertEqual(all_tasks["total"], 24)
             self.assertEqual(len(all_tasks["items"]), 24)
-            beyond = execute_scheduled({"action": "list", "offset": 30}, context)
+            beyond = execute_automation({"action": "list", "offset": 30}, context)
             self.assertEqual(beyond, {"items": [], "total": 23, "remaining": 0, "next_offset": None})
 
     def test_list_rejects_invalid_filters_and_pagination(self) -> None:
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
-            context = scheduled_context_for(Workspace(root), scheduler=SchedulerService(root / "schedule.jsonl"))
+            context = automation_context_for(Workspace(root), automation_service=AutomationService(root / "automation.jsonl"))
             for field, values in (
                 ("include_inactive", (None, 0, "true")),
                 ("limit", (None, True, 0, -1, 51, 1.5, "20")),
@@ -769,20 +769,20 @@ class ScheduledTaskToolTest(unittest.TestCase):
             ):
                 for value in values:
                     with self.subTest(field=field, value=value), self.assertRaisesRegex(ValueError, field):
-                        execute_scheduled({"action": "list", field: value}, context)
+                        execute_automation({"action": "list", field: value}, context)
 
     def test_list_shortens_pages_to_fit_the_tool_output_budget(self) -> None:
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
-            scheduler = SchedulerService(root / "schedule.jsonl")
-            context = scheduled_context_for(Workspace(root), sessions_directory=root / "sessions", scheduler=scheduler)
+            automation_service = AutomationService(root / "automation.jsonl")
+            context = automation_context_for(Workspace(root), sessions_directory=root / "sessions", automation_service=automation_service)
             for index in range(50):
-                scheduler.create_schedule(
+                automation_service.create_automation(
                     title="任务" * 40, trigger=CronTrigger("0 " + " " * 700 + "9 * * *"),
                     prompt="x" * 10000, workspace=str(root),
-                    origin_session_id="origin", schedule_session_id=f"session-{index}",
+                    origin_session_id="origin", target_session_id=f"session-{index}",
                 )
-            page = execute_scheduled({"action": "list", "limit": 50}, context)
+            page = execute_automation({"action": "list", "limit": 50}, context)
             self.assertLess(len(page["items"]), 50)
             self.assertGreater(len(page["items"]), 0)
             self.assertLessEqual(len(json.dumps({"ok": True, "output": page}, ensure_ascii=False)), MAX_TOOL_RESULT_CHARS)
@@ -791,31 +791,31 @@ class ScheduledTaskToolTest(unittest.TestCase):
 
     def test_missing_trigger_fields_return_retryable_messages(self) -> None:
         with tempfile.TemporaryDirectory() as directory:
-            context = scheduled_context_for(
+            context = automation_context_for(
                 Workspace(Path(directory)),
-                scheduler=SchedulerService(Path(directory) / "schedule.jsonl"),
+                automation_service=AutomationService(Path(directory) / "automation.jsonl"),
             )
             with self.assertRaisesRegex(ValueError, "once trigger requires 'at'"):
-                execute_scheduled(
-                    {"action": "create", "schedule": {"title": "Scheduled task", "prompt": "p", "trigger": {"type": "once"}}},
+                execute_automation(
+                    {"action": "create", "automation": {"title": "Automation", "prompt": "p", "trigger": {"type": "once"}}},
                     context,
                 )
             with self.assertRaisesRegex(ValueError, "cron trigger requires 'expression'"):
-                execute_scheduled(
-                    {"action": "create", "schedule": {"title": "Scheduled task", "prompt": "p", "trigger": {"type": "cron"}}},
+                execute_automation(
+                    {"action": "create", "automation": {"title": "Automation", "prompt": "p", "trigger": {"type": "cron"}}},
                     context,
                 )
             with self.assertRaisesRegex(ValueError, "Retry with seconds"):
-                execute_scheduled(
-                    {"action": "create", "schedule": {"title": "Scheduled task", "prompt": "p", "trigger": {"type": "interval"}}},
+                execute_automation(
+                    {"action": "create", "automation": {"title": "Automation", "prompt": "p", "trigger": {"type": "interval"}}},
                     context,
                 )
             with self.assertRaisesRegex(ValueError, "start_at must be"):
-                execute_scheduled(
+                execute_automation(
                     {
                         "action": "create",
-                        "schedule": {
-                            "title": "Scheduled task",
+                        "automation": {
+                            "title": "Automation",
                             "prompt": "p",
                             "trigger": {
                                 "type": "interval",
@@ -827,11 +827,11 @@ class ScheduledTaskToolTest(unittest.TestCase):
                     context,
                 )
             with self.assertRaisesRegex(ValueError, "end_at must be"):
-                execute_scheduled(
+                execute_automation(
                     {
                         "action": "create",
-                        "schedule": {
-                            "title": "Scheduled task",
+                        "automation": {
+                            "title": "Automation",
                             "prompt": "p",
                             "trigger": {"type": "interval", "seconds": 60},
                             "end_at": 123,
@@ -840,27 +840,27 @@ class ScheduledTaskToolTest(unittest.TestCase):
                     context,
                 )
 
-    def test_delete_missing_schedule_reports_not_found(self) -> None:
+    def test_delete_missing_automation_reports_not_found(self) -> None:
         with tempfile.TemporaryDirectory() as directory:
-            context = scheduled_context_for(
+            context = automation_context_for(
                 Workspace(Path(directory)),
-                scheduler=SchedulerService(Path(directory) / "schedule.jsonl"),
+                automation_service=AutomationService(Path(directory) / "automation.jsonl"),
             )
-            with self.assertRaisesRegex(ValueError, "scheduled task not found"):
-                ScheduledTaskTool().execute({"action": "delete", "schedule_id": "missing"}, context)
-            with self.assertRaisesRegex(ValueError, "scheduled task not found"):
-                ScheduledTaskTool().execute({"action": "get", "schedule_id": "missing"}, context)
-            with self.assertRaisesRegex(ValueError, "scheduled task not found"):
-                ScheduledTaskTool().execute(
+            with self.assertRaisesRegex(ValueError, "automation not found"):
+                AutomationTool().execute({"action": "delete", "automation_id": "missing"}, context)
+            with self.assertRaisesRegex(ValueError, "automation not found"):
+                AutomationTool().execute({"action": "get", "automation_id": "missing"}, context)
+            with self.assertRaisesRegex(ValueError, "automation not found"):
+                AutomationTool().execute(
                     {
                         "action": "update",
-                        "schedule_id": "missing",
+                        "automation_id": "missing",
                         "changes": {"enabled": False},
                     },
                     context,
                 )
 
-    def test_new_schedule_session_inherits_current_permissions_workspace_and_provider(self) -> None:
+    def test_new_automation_session_inherits_current_permissions_workspace_and_provider(self) -> None:
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
             workspace = Workspace(root)
@@ -869,32 +869,32 @@ class ScheduledTaskToolTest(unittest.TestCase):
             session = Session("origin")
             store.bind_workspace(session.session_id, workspace.path)
             store.set_model_ref(session.session_id, "configured", workspace.path)
-            scheduler = SchedulerService(root / "schedule.jsonl")
-            context = scheduled_context_for(
+            automation_service = AutomationService(root / "automation.jsonl")
+            context = automation_context_for(
                 workspace,
                 session=session,
                 sessions_directory=sessions_directory,
-                scheduler=scheduler,
+                automation_service=automation_service,
             )
-            tools = builtin_catalog().select(("scheduled_task",), context)
+            tools = builtin_catalog().select(("automation",), context)
 
             for preset in (PermissionPreset.FULL_ACCESS, PermissionPreset.WORKSPACE_ACCESS, PermissionPreset.ASK_FOR_APPROVAL):
                 with self.subTest(preset=preset):
                     session.permission_preset = preset
-                    result = tools.execute(ToolCall("create", "scheduled_task", {
+                    result = tools.execute(ToolCall("create", "automation", {
                         "action": "create",
-                        "schedule": {
-                            "title": "Scheduled task",
-                            "prompt": "scheduled prompt",
+                        "automation": {
+                            "title": "Automation",
+                            "prompt": "automation prompt",
                             "trigger": {"type": "interval", "seconds": 60},
                         },
                     }))
                     self.assertIsNone(result.error)
-                    scheduled_session = result.output["schedule_session_id"]
+                    automation_session = result.output["target_session_id"]
                     self.assertEqual(result.output["permission_preset"], preset.value)
-                    self.assertEqual(store.load(scheduled_session).permission_preset, preset)
-                    self.assertEqual(store.workspace_for(scheduled_session), str(workspace.path))
-                    self.assertEqual(store.model_ref_for(scheduled_session), "configured")
+                    self.assertEqual(store.load(automation_session).permission_preset, preset)
+                    self.assertEqual(store.workspace_for(automation_session), str(workspace.path))
+                    self.assertEqual(store.model_ref_for(automation_session), "configured")
 
 
 class ToolSetTest(unittest.TestCase):

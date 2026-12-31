@@ -30,7 +30,7 @@ from agent_core import (
 from agent_core.usage import cache_usage_to_dict, usage_to_dict
 
 
-PROTOCOL_VERSION = 12
+PROTOCOL_VERSION = 13
 
 
 class ProtocolError(ValueError):
@@ -247,8 +247,8 @@ def user_turn_received_message(turn_id: str) -> dict[str, object]:
     }
 
 
-def scheduled_turn_started_message(turn_id: str, text: str) -> dict[str, object]:
-    return {"type": "scheduled_turn_started", "turn_id": turn_id, "text": text}
+def automation_turn_started_message(turn_id: str, text: str) -> dict[str, object]:
+    return {"type": "automation_turn_started", "turn_id": turn_id, "text": text}
 
 
 def job_result_turn_started_message(turn_id: str) -> dict[str, object]:

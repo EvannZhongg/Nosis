@@ -9,7 +9,7 @@ semantics and event ordering are documented in the
 
 Shared host architecture and process ownership are described in
 [`interfaces/README.md`](../interfaces/README.md). `BridgeServer` allocates one
-worker per Session; user input, scheduled tasks and asynchronous results share its
+worker per Session; user input, automations and asynchronous results share its
 Runtime queue, and the Bridge projects Runtime callbacks onto attached channels. A
 standalone TUI can own the Bridge when the resident host is absent.
 
@@ -19,8 +19,8 @@ standalone TUI can own the Bridge when the resident host is absent.
 | `open_session`, `session_ready`, `session_open_failed` | Channel Bridge + SessionRuntimeController | Lightweight control plane; recoverable opening failures. Public. |
 | `session_snapshot` | Channel Bridge | Re-publishes the ready/snapshot pair without rebinding the Session or rebuilding the Agent. Public. |
 | `runtime_state`, embedded `runtime` | Channel Bridge projection of Runtime callbacks | Authoritative state; the initial standalone snapshot is the synchronization barrier. Public. |
-| `user_turn`, `user_turn_received`, `scheduled_turn_started`, `job_result_turn_started`, model/tool/context/plan/job events, terminal events | Channel Bridge + TurnRunner/Core | One Session queue serializes turns; Session jobs survive turn boundaries. Public. |
-| `session_channel` | Managed Bridge and Session Host | Registers a Session opened by Scheduler. Internal. |
+| `user_turn`, `user_turn_received`, `automation_turn_started`, `job_result_turn_started`, model/tool/context/plan/job events, terminal events | Channel Bridge + TurnRunner/Core | One Session queue serializes turns; Session jobs survive turn boundaries. Public. |
+| `session_channel` | Managed Bridge and Session Host | Registers a Session opened by Automation. Internal. |
 | `idle_only`, `channel_busy` | BridgeServer and resident Session Host | Idle-only release gating. Public. |
 | `user_steer`, `cancel`, interaction responses, `permission_set` | Channel Bridge routing → existing Runtime controls | Routed while a turn runs; IDs are unique only within their channel. Public. |
 | `model_set`, `workspace_set`, session listing/history | Channel serve loop → Runtime | Serialized with turns. Public. |
@@ -37,6 +37,10 @@ ordering, fatal scope and shutdown rules.
 
 ## Version history
 
+- Major 13 replaces `scheduled_turn_started` with `automation_turn_started`.
+  The same envelope covers time, MCP events and probe conditions. Clients
+  must preserve `origin: "automation"` in transcript checkpoints. There is no
+  client command for submitting automation turns.
 - Major 12 selects a model by `model_ref` (`provider/profile`) in `open_session`,
   `model_set`, ready events and runtime snapshots. `model_changed` and
   `runtime_refreshed` carry both the reference and the configured `model`.

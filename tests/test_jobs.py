@@ -154,7 +154,7 @@ class BackgroundJobTest(unittest.TestCase):
             root = Path(directory)
             script = (
                 "import sys, time\nfrom pathlib import Path\n"
-                "print('{\"protocol_version\": 2}', flush=True)\n"
+                "print('{\"protocol_version\": 3}', flush=True)\n"
                 "sys.stdin.buffer.readline()\nPath('ready').touch()\ntime.sleep(30)\n"
             )
 

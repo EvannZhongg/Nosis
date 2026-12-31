@@ -1,6 +1,6 @@
-// Public stdio Bridge protocol, major 12. Keep Python senders and the reference in sync.
+// Public stdio Bridge protocol, major 13. Keep Python senders and the reference in sync.
 
-export const PROTOCOL_VERSION = 12;
+export const PROTOCOL_VERSION = 13;
 
 export type JSONValue =
   | string
@@ -137,7 +137,7 @@ export type SessionItem = {
   reasoning?: string | null;
   // Non-conversation origins mark runtime-generated context that receives
   // special transcript rendering instead of a normal user message.
-  origin?: 'conversation' | 'tool_media' | 'tool_delivery' | 'job_result' | 'user_interaction' | 'hook_feedback';
+  origin?: 'conversation' | 'automation' | 'tool_media' | 'tool_delivery' | 'job_result' | 'user_interaction' | 'hook_feedback';
 };
 
 export type UserQuestionOption = {
@@ -297,7 +297,7 @@ export type Incoming = (
   | { type: 'user_steer_received'; turn_id: string | null; steer_id: string; text: string }
   | { type: 'user_steer_rejected'; turn_id: string | null; steer_id: string; text: string }
   | { type: 'user_turn_received'; turn_id: string }
-  | { type: 'scheduled_turn_started'; turn_id: string; text: string }
+  | { type: 'automation_turn_started'; turn_id: string; text: string }
   | { type: 'job_result_turn_started'; turn_id: string }
   | {
       type: 'user_steer_applied';

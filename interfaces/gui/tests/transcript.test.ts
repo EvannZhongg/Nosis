@@ -4,6 +4,14 @@ import { applyMessage, isTurnActivity, toMessages, turnProcessPartIndexes, type 
 
 const TOOL_CALL = { id: "call-1", name: "shell", arguments: { command: "ls" } };
 
+it("keeps automation input distinct in live messages and checkpoints", () => {
+  const { items } = applyMessage([], { type: "automation_turn_started", turn_id: "auto", text: "work" });
+  expect(items).toEqual([{ role: "user", origin: "automation", content: "work" }]);
+  const messages = toMessages([...items, { role: "user", content: "follow up" }]);
+  expect(messages[0].metadata?.custom?.automation).toBe(true);
+  expect(messages[1].metadata?.custom?.automation).toBeUndefined();
+});
+
 describe("process folding", () => {
   it("maps merged assistant source items to one rendered message without mapping hidden feedback", () => {
     const messages = toMessages([
@@ -361,7 +369,7 @@ describe("applyMessage", () => {
 
   it("reports permission state from session readiness and later changes", () => {
     const ready = applyMessage([], {
-      type: "session_ready", protocol_version: 12,
+      type: "session_ready", protocol_version: 13,
       session_id: "s1",
       workspace: "/tmp/work",
       model_ref: "test/main",
@@ -830,7 +838,7 @@ describe("applyMessage", () => {
     for (const message of [
       {
         type: "session_ready" as const,
-        protocol_version: 12 as const,
+        protocol_version: 13 as const,
         session_id: "s1",
         workspace: "/tmp",
         model_ref: "test/main",

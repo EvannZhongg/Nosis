@@ -31,7 +31,7 @@ nosis-server --workspace ~/projects/my-project
 - 管理单 Session 的页面附着、事件续传和显式 takeover
 - 选择普通 Workspace，创建与回收 scratch Workspace
 - 提供已脱敏设置快照及配置更新 API
-- 展示长期记忆和定时任务，并允许启停任务
+- 展示长期记忆和自动化任务，并允许启停任务
 - 从某条历史用户消息的锚点创建分支 Session（fork），源 Session 保持不变
 - 上传附件、下载文件和签发短期图片访问 URL
 - 提供限制在当前 Session Workspace 内的文件树，并在系统文件管理器中打开该 Workspace
@@ -46,7 +46,7 @@ HTTP / WebSocket 路由按模块拆分：
 | `routes/workspace.py` | Workspace 选择、scratch 创建、文件树和打开文件夹 |
 | `routes/media.py` | 附件上传、签名图片和附件下载 |
 | `routes/settings.py` | 模型、设置、路由更新和长期记忆读取 |
-| `routes/schedules.py` | 定时任务列表与启停 |
+| `routes/automations.py` | 自动化任务列表与启停 |
 
 服务端非路由模块：
 
