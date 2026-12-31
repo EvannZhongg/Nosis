@@ -13,7 +13,6 @@ from agent_core import (
     platform_workspace_sandbox_backend,
 )
 from agent_core.automation.probe import run_probe
-from agent_core.execution.authority import WORKSPACE_ONLY_AUTHORITY
 from agent_core.mcp.events import McpEventCapabilities, McpEvents
 
 from .automation_turn import AutomationTurn
@@ -67,7 +66,7 @@ class RuntimeServices:
                 excluded_environment_names=self.environment.loaded_names,
             ),
             HostCommandExecutor(workspace.path),
-            authority=lambda: store.permission_preset_for(task.target_session_id).authority.intersect(WORKSPACE_ONLY_AUTHORITY),
+            authority=lambda: store.permission_preset_for(task.target_session_id).authority,
         )
         try:
             return run_probe(workspace, task.trigger, router)

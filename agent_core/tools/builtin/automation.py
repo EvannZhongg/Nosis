@@ -66,8 +66,8 @@ def _reject_unknown_arguments(
 
 def _validate_trigger(trigger, workspace: Workspace, preset: PermissionPreset, context: ToolExecutionContext) -> None:
     if isinstance(trigger, ProbeTrigger):
-        if not preset.authority.allows_unattended(ExecutionScope.WORKSPACE):
-            raise PermissionError("probe requires unattended workspace access")
+        if not preset.authority.allows_unattended(preset.default_scope):
+            raise PermissionError("probe requires unattended shell access")
         probe_path(workspace, trigger)
     elif isinstance(trigger, McpEventTrigger):
         events = _service(context).events
@@ -87,8 +87,10 @@ def _trigger_schema() -> dict[str, object]:
             "script": {
                 "type": "string",
                 "description": (
-                    "For probe, write and test a workspace-relative .py check in the workspace sandbox "
-                    "using python -I -S -B -X utf8 - via stdin (5s, 64 KiB source, 16 KiB stdout). "
+                    "For probe, write a workspace-relative .py check and test it in the target session's "
+                    "default shell scope (Full Access runs on the host, Workspace Access in the sandbox, "
+                    "Ask for Approval cannot run probes). Use python -I -S -B -X utf8 - via stdin "
+                    "(5s, 64 KiB source, 16 KiB stdout). "
                     "Print one JSON object with boolean matched and optional data. "
                     "Only a change from false to true triggers a turn (initially false). "
                     "Exit nonzero on failure to preserve the previous match state."

@@ -174,26 +174,46 @@ def test_current_keeps_existing_workspace_model_and_permissions(tmp_path):
     assert store.workspace_for("origin") == str(tmp_path)
 
 
-def test_probe_uses_only_sandbox_and_strict_structured_output(tmp_path):
+@pytest.mark.parametrize("trigger", [
+    {"type": "probe", "script": "probe.py", "seconds": 30},
+    {"type": "mcp_event", "server": "test", "name": "changed"},
+])
+def test_event_automation_inherits_target_permissions_without_elevating_caller(tmp_path, trigger):
+    (tmp_path / "probe.py").write_text("pass")
+    service = AutomationService(tmp_path / "automation.jsonl", events=Mock())
+    store = JsonlSessionStore(tmp_path / "sessions")
+    session = Session("origin", permission_preset=PermissionPreset.FULL_ACCESS)
+    context = automation_context_for(
+        Workspace(tmp_path), session=session, sessions_directory=store.directory, automation_service=service,
+    )
+    data = {"title": "monitor", "prompt": "work", "trigger": trigger}
+    created = execute_automation({"action": "create", "automation": data}, context)
+    session.set_permission_preset(PermissionPreset.WORKSPACE_ACCESS)
+    assert store.permission_preset_for(created["target_session_id"]) is PermissionPreset.FULL_ACCESS
+    with pytest.raises(PermissionError, match="Full Access"):
+        execute_automation({"action": "create", "automation": dict(data, permission_preset="full_access")}, context)
+
+
+@pytest.mark.parametrize("preset", [PermissionPreset.WORKSPACE_ACCESS, PermissionPreset.FULL_ACCESS])
+def test_probe_uses_session_shell_scope_and_strict_structured_output(tmp_path, preset):
     script = tmp_path / "probe.py"
     script.write_text("pass")
     trigger = ProbeTrigger("probe.py", 5)
     sandbox, host = Mock(), Mock()
-    router = ExecutionRouter(sandbox, host, authority=PermissionPreset.FULL_ACCESS.authority)
-    sandbox.execute.return_value = CommandExecutionResult("probe", 0, '{"matched":true,"data":42}', "")
+    router = ExecutionRouter(sandbox, host, authority=preset.authority)
+    executor, unused = (host, sandbox) if preset is PermissionPreset.FULL_ACCESS else (sandbox, host)
+    unused.execute.side_effect = AssertionError("wrong shell scope")
+    executor.execute.return_value = CommandExecutionResult("probe", 0, '{"matched":true,"data":42}', "")
     assert run_probe(Workspace(tmp_path), trigger, router) == (True, 42)
-    assert sandbox.execute.call_args.kwargs["timeout_seconds"] == 5
-    assert sandbox.execute.call_args.args[0][-1] == "-"
-    assert sandbox.execute.call_args.kwargs["stdin"] == b"pass"
-    host.execute.assert_not_called()
+    assert executor.execute.call_args.kwargs["timeout_seconds"] == 5
+    assert executor.execute.call_args.args[0][-1] == "-"
+    assert executor.execute.call_args.kwargs["stdin"] == b"pass"
     for output in ('{"matched":1}', '[]', '{"matched":true,"data":NaN}', 'x' * 17000):
-        sandbox.execute.return_value = CommandExecutionResult("probe", 0, output, "")
+        executor.execute.return_value = CommandExecutionResult("probe", 0, output, "")
         with pytest.raises(ValueError):
             run_probe(Workspace(tmp_path), trigger, router)
     with pytest.raises(ValueError):
         run_probe(Workspace(tmp_path), ProbeTrigger("../outside.py", 1), router)
-    with pytest.raises(PermissionError):
-        run_probe(Workspace(tmp_path), trigger, ExecutionRouter(sandbox, host, authority=PermissionPreset.ASK_FOR_APPROVAL.authority))
 
 
 @pytest.mark.skipif(sys.platform != "win32", reason="Windows restricted token")
@@ -265,7 +285,11 @@ def test_runtime_rechecks_permissions_and_workspace_before_every_probe(tmp_path)
     (tmp_path / "agent_config.json").write_bytes(defaults.read_bytes())
     workspace = tmp_path / "work"
     workspace.mkdir()
-    (workspace / "probe.py").write_text("pass")
+    (workspace / "probe.py").write_text(
+        "from pathlib import Path\n"
+        "Path('../cli-cache').write_text('updated')\n"
+        """print('{"matched":true,"data":"host"}')\n"""
+    )
     store = JsonlSessionStore(tmp_path / "sessions")
     store.bind_workspace("target", workspace)
     store.set_permission_preset("target", PermissionPreset.FULL_ACCESS, workspace)
@@ -275,10 +299,21 @@ def test_runtime_rechecks_permissions_and_workspace_before_every_probe(tmp_path)
         with patch("agent_runtime.services.platform_workspace_sandbox_backend") as backend:
             execute = backend.return_value.execute
             execute.return_value = CommandExecutionResult("probe", 0, '{"matched":true}', "")
+            assert services._probe(task) == (True, "host")
+            assert (tmp_path / "cli-cache").read_text() == "updated"
+            execute.assert_not_called()
+            store.set_permission_preset("target", PermissionPreset.WORKSPACE_ACCESS, workspace)
             assert services._probe(task) == (True, None)
             store.set_permission_preset("target", PermissionPreset.ASK_FOR_APPROVAL, workspace)
             with pytest.raises(PermissionError, match="unattended"):
                 services._probe(task)
+            store.set_permission_preset("target", PermissionPreset.FULL_ACCESS, workspace)
+            config = json.loads(defaults.read_text(encoding="utf-8"))
+            config["main_agent"]["tools"]["shell"] = False
+            (tmp_path / "agent_config.json").write_text(json.dumps(config))
+            with pytest.raises(PermissionError, match="shell is disabled"):
+                services._probe(task)
+            (tmp_path / "agent_config.json").write_bytes(defaults.read_bytes())
             store.bind_workspace("target", tmp_path)
             with pytest.raises(PermissionError, match="workspace differs"):
                 services._probe(task)
