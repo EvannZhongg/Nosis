@@ -5,6 +5,7 @@ WebSockets attach browsers to its Bridge; execution stays in the bridge/core.
 """
 
 import asyncio
+import errno
 import importlib
 import os
 import socket
@@ -98,11 +99,21 @@ async def serve_http(
             listener.setsockopt(socket.SOL_SOCKET, socket.SO_EXCLUSIVEADDRUSE, 1)
         else:
             listener.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
-        listener.bind((HOST, PORT))
+        try:
+            listener.bind((HOST, PORT))
+        except OSError as error:
+            # Windows can report WSAEACCES for an exclusive wildcard listener.
+            if error.errno != errno.EADDRINUSE and not (
+                os.name == "nt" and getattr(error, "winerror", None) == errno.WSAEACCES
+            ):
+                raise
+            listener.bind((HOST, 0))
+            print(f"Port {PORT} is unavailable. Using a system-assigned port.")
         listener.listen(128)
+        port = listener.getsockname()[1]
         app = create_app(workspace, store, settings, active_sessions)
-        server = HostedServer(uvicorn.Config(app, host=HOST, port=PORT, lifespan="off"))
-        print(f"Nosis GUI: http://{HOST}:{PORT}")
+        server = HostedServer(uvicorn.Config(app, host=HOST, port=port, lifespan="off"))
+        print(f"Nosis GUI: http://{HOST}:{port}", flush=True)
         if not STATIC_PATH.is_dir():
             print("The interface is not built. Run 'npm install && npm run build' in interfaces/gui.")
         task = asyncio.create_task(server.serve(sockets=[listener]))

@@ -44,7 +44,7 @@ nosis-server 承载 GUI / IM 适配器、Session Host 与共享 Bridge；
 
 常驻宿主通过 Windows 命名管道或 Unix domain socket 接受同一配置目录的本地 Bridge 连接。`bridge.lock` 保证配置目录只有一个执行进程。如果先打开了独立 TUI，启动常驻宿主前需退出该 TUI。
 
-默认 HTTP 适配器监听 `127.0.0.1:8737`；端口占用只影响该适配器，不影响 IM。HTTP 不参与单实例判断，FastAPI lifespan 不负责启动或关闭共享资源。
+HTTP 适配器优先监听 `127.0.0.1:8737`。若端口被占用，操作系统会分配一个空闲端口，宿主会打印实际的 GUI 地址。HTTP 不参与单实例判断，FastAPI lifespan 不负责启动或关闭共享资源。
 
 `nosis-server --no-http` 不导入 FastAPI、Uvicorn 或 GUI 路由，不需要 `[server]` HTTP 可选依赖，也不监听本地端口。飞书收发使用出站长连接。未启用 IM 通道时不创建收发进程，共享 Bridge 及其 Automation 仍保持运行。Ctrl+C、SIGTERM 和 Windows Ctrl+Break 都由宿主管理关闭。
 

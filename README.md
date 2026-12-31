@@ -67,7 +67,7 @@ Or start the shared GUI / IM server:
 nosis-server
 ```
 
-The GUI listens on <http://127.0.0.1:8737> by default.
+The GUI listens on <http://127.0.0.1:8737> by default. If the port is in use, open the URL printed next to `Nosis GUI` at startup.
 
 Feishu messaging access is configured in `~/.nosis/im_channels.json`; see [Mobile / IM setup](interfaces/mobile/README.md). `nosis-server` runs HTTP and IM adapters alongside a shared Session Host and Bridge; see [interfaces/README.md](interfaces/README.md) for `--no-http`, single-instance, and process-lock rules.
 

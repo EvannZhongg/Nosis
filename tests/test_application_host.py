@@ -1,5 +1,6 @@
 import asyncio
 import builtins
+import errno
 import os
 import signal
 import socket
@@ -363,24 +364,37 @@ class HttpAdapterTest(unittest.IsolatedAsyncioTestCase):
         self.registry.start.assert_not_awaited()
         self.registry.close_all.assert_not_awaited()
 
-    async def test_occupied_http_port_does_not_stop_im(self):
-        ready, failed = asyncio.Event(), asyncio.Event()
+    async def test_occupied_http_port_serves_on_announced_port_alongside_im(self):
+        import httpx
+
+        ready = asyncio.Event()
+        address = asyncio.get_running_loop().create_future()
+
+        def capture_address(message, **kwargs):
+            if message.startswith("Nosis GUI: "):
+                address.set_result(message.removeprefix("Nosis GUI: "))
+
         mobile = Mock(start=AsyncMock(side_effect=ready.set), close=AsyncMock())
         with (
             socket.socket() as listener,
             patch.object(application_host, "ActiveSessionRegistry", return_value=self.registry),
             patch.object(application_host, "MobileService", return_value=mobile),
-            patch.object(application_host.log, "error", side_effect=lambda *args: failed.set()) as log,
+            patch("builtins.print", side_effect=capture_address),
         ):
             listener.bind(("127.0.0.1", 0))
             listener.listen()
             host = ApplicationHost(self.workspace, self.store, self.settings)
-            with patch.object(self.server, "PORT", listener.getsockname()[1]):
+            occupied = listener.getsockname()[1]
+            with patch.object(self.server, "PORT", occupied):
                 task = asyncio.create_task(host.serve())
                 try:
                     await asyncio.wait_for(ready.wait(), 2)
-                    await asyncio.wait_for(failed.wait(), 2)
-                    self.assertEqual(log.call_args.args[1], "HTTP")
+                    url = await asyncio.wait_for(address, 5)
+                    self.assertEqual(httpx.URL(url).host, "127.0.0.1")
+                    self.assertNotEqual(httpx.URL(url).port, occupied)
+                    response = await asyncio.to_thread(httpx.get, f"{url}/api/sessions", trust_env=False)
+                    self.assertEqual(response.status_code, 200)
+                    self.assertEqual(response.json(), [])
                     self.assertFalse(task.done())
                     mobile.close.assert_not_awaited()
                     self.registry.close_all.assert_not_awaited()
@@ -389,6 +403,14 @@ class HttpAdapterTest(unittest.IsolatedAsyncioTestCase):
                     await asyncio.gather(task, return_exceptions=True)
         mobile.close.assert_awaited_once()
         self.registry.close_all.assert_awaited_once()
+
+    async def test_unrelated_bind_error_is_not_retried(self):
+        error = OSError(errno.EADDRNOTAVAIL, "address unavailable")
+        with patch.object(socket.socket, "bind", side_effect=error) as bind:
+            with self.assertRaises(OSError) as failure:
+                await self.server.serve_http(self.workspace, self.store, self.settings, self.registry)
+        self.assertIs(failure.exception, error)
+        bind.assert_called_once_with(("127.0.0.1", 8737))
 
     async def test_http_cancellation_gracefully_closes_listener_without_closing_sessions(self):
         import httpx
@@ -418,6 +440,7 @@ class HttpAdapterTest(unittest.IsolatedAsyncioTestCase):
 
                 await asyncio.wait_for(wait_started(), 5)
                 port = instances[0].servers[0].sockets[0].getsockname()[1]
+                self.assertEqual(instances[0].config.port, port)
                 response = await asyncio.to_thread(
                     httpx.get, f"http://127.0.0.1:{port}/api/sessions", trust_env=False,
                 )

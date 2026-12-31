@@ -19,7 +19,7 @@ nosis-server
 nosis-server --workspace ~/projects/my-project
 ```
 
-默认监听 <http://127.0.0.1:8737>。HTTP 适配器可通过 `--no-http` 关闭，宿主初始化与适配器生命周期见 [`interfaces/README.md`](../README.md)。
+默认监听 <http://127.0.0.1:8737>。若端口被占用，服务会自动切换到空闲端口，请打开启动时 `Nosis GUI` 显示的地址。HTTP 适配器可通过 `--no-http` 关闭，宿主初始化与适配器生命周期见 [`interfaces/README.md`](../README.md)。
 
 ## 服务端
 

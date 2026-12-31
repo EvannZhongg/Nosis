@@ -67,7 +67,7 @@ nosis
 nosis-server
 ```
 
-GUI 默认监听 <http://127.0.0.1:8737>。
+GUI 默认监听 <http://127.0.0.1:8737>。若端口被占用，服务会自动切换到空闲端口，请打开启动时 `Nosis GUI` 显示的地址。
 
 飞书接入的配置与启动见 [移动端接入](interfaces/mobile/README.md)。`nosis-server` 统一管理并列运行的 HTTP 与 IM 适配器，共享活动 Session 和 Bridge；`--no-http`、单实例与进程锁规则见 [`interfaces/README.md`](interfaces/README.md)。
 
