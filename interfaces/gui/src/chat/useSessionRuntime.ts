@@ -3,7 +3,7 @@ import { useExternalStoreRuntime, type AppendMessage, type ExternalStoreAdapter,
 import { initialRuntimeState, runtimeIsActive, type CacheUsage, type ContextWindow, type PermissionPreset, type PlanSnapshot, type RuntimePhase, type UserQuestion, type UserQuestionAnswer } from "@nosis/protocol";
 import { createScratchWorkspace, releaseActiveSession, selectWorkspace, uploadAttachments, type ModelOption, type Session, type UserAttachment, type WorkspaceOption } from "../api";
 import { SessionSocket } from "../session";
-import { applyMessage, isTurnActivity, toMessages, type Feedback, type TranscriptItem } from "../transcript";
+import { applyMessage, toMessages, type Feedback, type TranscriptItem } from "../transcript";
 import { composerConnectionGate } from "./composerState";
 import { jobKindLabel, shouldShowPlan, updateBackgroundJobs, userMessagePreview, type Approval, type BackgroundJob } from "./runtimeState";
 
@@ -21,8 +21,6 @@ export type SessionRuntimeOptions = {
   onModelChange: (model_ref: string) => void;
   onBusyChange: (busy: boolean) => void;
   onContextWindowChange: (window: ContextWindow | null) => void;
-  onSessionAvailable: () => void;
-  onTitleChange?: (sessionId: string, title: string) => void;
   onTurnEnd: () => void;
   onWorkspaceChange?: (workspace: string) => void;
   initialPrompt?: string;
@@ -41,8 +39,6 @@ export function useSessionRuntime({
   onModelChange,
   onBusyChange,
   onContextWindowChange,
-  onSessionAvailable,
-  onTitleChange,
   onTurnEnd,
   onWorkspaceChange,
   initialPrompt,
@@ -91,7 +87,6 @@ export function useSessionRuntime({
   const jobsRef = useRef(jobs);
   const attachmentReplacedRef = useRef(false);
   const attachmentSubmitRef = useRef(false);
-  const awaitingSessionActivityRef = useRef(false);
   const initialPromptSubmittedRef = useRef(false);
   const initialPromptFailedRef = useRef(false);
 
@@ -228,7 +223,6 @@ export function useSessionRuntime({
 
   const endTurn = useCallback(() => {
     activeTurnIdRef.current = null;
-    awaitingSessionActivityRef.current = false;
     setPendingSteers(0);
     setReconnecting(false);
     onTurnEnd();
@@ -362,9 +356,6 @@ export function useSessionRuntime({
           return;
         }
         if (message.type !== "session_open_failed" && typeof message.event_sequence === "number") eventCounterRef.current = message.event_sequence;
-        if (message.type === "session_title_updated") {
-          onTitleChange?.(message.session_id, message.title);
-        }
         if (message.type === "runtime_refreshed" || message.type === "runtime_refresh_failed") {
           setRefreshing(false);
           if (message.replayed) return;
@@ -415,10 +406,6 @@ export function useSessionRuntime({
           setWorkspaceDraft(message.workspace);
           onWorkspaceChange?.(message.workspace);
           if (!message.replayed) setPendingWorkspace(null);
-        }
-        if (awaitingSessionActivityRef.current && isTurnActivity(message)) {
-          awaitingSessionActivityRef.current = false;
-          onSessionAvailable();
         }
         const applied = applyMessage(itemsRef.current, message);
         showItems(applied.items);
@@ -490,10 +477,6 @@ export function useSessionRuntime({
       setPendingSteers((count) => count + 1);
       return;
     }
-    const startsSession = !itemsRef.current.some(
-      (item) => item.role === "user"
-        && (item.origin === undefined || item.origin === "conversation"),
-    );
     let attachments: UserAttachment[] = [];
     if (pendingFiles.length) {
       attachmentSubmitRef.current = true;
@@ -520,13 +503,11 @@ export function useSessionRuntime({
     setReconnecting(false);
     activeTurnIdRef.current = crypto.randomUUID();
     const socket = socketRef.current ?? connect();
-    awaitingSessionActivityRef.current = startsSession;
     try {
       await socket.sendUserTurn({ type: "user_turn", turn_id: activeTurnIdRef.current, text, ...(attachments.length ? { attachments } : {}) });
     } catch (error) {
       showPendingUserItem(null);
       activeTurnIdRef.current = null;
-      awaitingSessionActivityRef.current = false;
       applyRuntimePhase("inactive");
       if (reconnectTimeoutRef.current) clearTimeout(reconnectTimeoutRef.current);
       setReconnecting(false);

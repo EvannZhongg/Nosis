@@ -39,17 +39,6 @@ type ToolOutcome = { ok: boolean; error?: { type: string; message: string } };
 
 export const TURN_PROCESS_GROUP = "group-turn-process";
 
-/** Messages that prove the model has started handling the persisted turn. */
-export function isTurnActivity(message: Incoming): boolean {
-  return message.type === "assistant_delta"
-    || message.type === "reasoning_delta"
-    || message.type === "tool_batch_started"
-    || message.type === "tool_media"
-    || message.type === "assistant_message"
-    || message.type === "model_completed"
-    || message.type === "compression_completed";
-}
-
 /**
  * Folds a bridge message into the transcript.
  *

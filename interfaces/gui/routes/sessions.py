@@ -8,7 +8,7 @@ from uuid import uuid4
 
 from fastapi import APIRouter, HTTPException, Query, Request, WebSocket, WebSocketDisconnect
 from fastapi.encoders import jsonable_encoder
-from fastapi.responses import JSONResponse
+from fastapi.responses import JSONResponse, StreamingResponse
 
 from agent_core import JsonlSessionStore, message_to_dict, plan_snapshot_to_dict
 from agent_core.usage import cache_usage_to_dict
@@ -88,6 +88,29 @@ def create_sessions_router(
             }
             for group in store.list_sessions()
         ]
+
+    @router.get("/api/session-list/stream")
+    async def stream_sessions(request: Request) -> StreamingResponse:
+        async def snapshots():
+            previous = None
+            while not request.app.state.stopping:
+                changed = active_sessions.session_list_changed
+                groups = await asyncio.to_thread(list_sessions)
+                running = [
+                    session.session_id for session in await active_sessions.list_attachable()
+                    if session.running and session.turn_id is not None
+                ]
+                if changed.is_set():
+                    continue
+                snapshot = {"groups": groups, "running": running}
+                if snapshot != previous:
+                    yield f"data: {json.dumps(snapshot, ensure_ascii=False)}\n\n"
+                    previous = snapshot
+                await changed.wait()
+
+        return StreamingResponse(
+            snapshots(), media_type="text/event-stream", headers={"Cache-Control": "no-store"},
+        )
 
     @router.get("/api/sessions/search")
     async def search_sessions(
@@ -232,9 +255,11 @@ def create_sessions_router(
             ))
 
         try:
-            return await asyncio.to_thread(fork_response)
+            response = await asyncio.to_thread(fork_response)
         except ValueError as error:
             raise HTTPException(status_code=400, detail=str(error)) from error
+        active_sessions.notify_session_list_changed()
+        return response
 
     @router.delete("/api/active-sessions/{session_id}")
     async def release_active_session(
@@ -285,6 +310,7 @@ def create_sessions_router(
             ) from error
         if not deleted:
             raise HTTPException(status_code=404, detail="会话不存在。")
+        active_sessions.notify_session_list_changed()
         return {"deleted": True}
 
     @router.websocket("/api/session")

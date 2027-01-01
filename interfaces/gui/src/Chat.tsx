@@ -20,8 +20,6 @@ export const Chat = memo(function Chat({
   onModelChange,
   onBusyChange,
   onContextWindowChange,
-  onSessionAvailable,
-  onTitleChange,
   onTurnEnd,
   onWorkspaceChange,
   onEditMessage,
@@ -40,8 +38,6 @@ export const Chat = memo(function Chat({
   onModelChange: (sessionId: string, model_ref: string) => void;
   onBusyChange: (sessionId: string, busy: boolean) => void;
   onContextWindowChange: (sessionId: string, window: ContextWindow | null) => void;
-  onSessionAvailable: () => void;
-  onTitleChange?: (sessionId: string, title: string) => void;
   onTurnEnd: (sessionId: string) => void;
   onWorkspaceChange?: (sessionId: string, workspace: string) => void;
   onEditMessage: (session: Session, anchorId: string, content: string) => Promise<void>;
@@ -69,8 +65,6 @@ export const Chat = memo(function Chat({
     providers,
     model_ref,
     ...callbacks,
-    onSessionAvailable,
-    onTitleChange,
     initialPrompt,
   });
   const editContext = useMemo(() => ({

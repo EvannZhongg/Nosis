@@ -1,10 +1,11 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { ChevronRight } from "lucide-react";
+import { useSessionList } from "./useSessionList";
 import { Chat } from "./Chat";
 import { Settings, type SettingsSection } from "./Settings";
 import { AppLayout } from "./AppLayout";
 import { initialRuntimeState, runtimeIsActive, type ContextWindow, type RuntimePhase } from "@nosis/protocol";
-import { deleteSession, forkSession, get, sessionUrl, type ModelOption, type ModelOptions, type Session, type SessionSearchMatch, type WorkspaceSessions } from "./api";
+import { deleteSession, forkSession, get, sessionUrl, type ModelOption, type ModelOptions, type Session, type SessionSearchMatch } from "./api";
 
 type ActiveSession = Session & { model_ref: string | null; phase: RuntimePhase };
 const SELECTED_SESSION_KEY = "nosis.selectedSessionId";
@@ -20,7 +21,7 @@ function newSession(workspace?: string | null): Session {
 
 export function App() {
   const [rememberedSessionId] = useState(() => localStorage.getItem(SELECTED_SESSION_KEY));
-  const [sessionGroups, setSessionGroups] = useState<WorkspaceSessions[]>([]);
+  const { snapshot, workspaceOptions, error: listError } = useSessionList();
   const [chatSessions, setChatSessions] = useState<Session[]>([]);
   const [selectedSessionId, setSelectedSessionId] = useState(rememberedSessionId ?? "");
   const selectedSessionIdRef = useRef(selectedSessionId);
@@ -37,26 +38,6 @@ export function App() {
   const [initialPrompts, setInitialPrompts] = useState<Record<string, string>>({});
   const [pendingFork, setPendingFork] = useState<{ sessionId: string; itemIndex: number; text: string } | null>(null);
   const [searchTarget, setSearchTarget] = useState<{ sessionId: string; itemIndex: number; requestId: string } | null>(null);
-  const updatedTitlesRef = useRef(new Map<string, string>());
-
-  const refreshSessions = useCallback(async () => {
-    try {
-      const titlesAtRequest = updatedTitlesRef.current;
-      const groups = await get<WorkspaceSessions[]>("/api/sessions");
-      setSessionGroups(groups.map((group) => ({
-        ...group,
-        sessions: group.sessions.map((item) => {
-          const title = updatedTitlesRef.current.get(item.session_id);
-          return title !== undefined && title !== titlesAtRequest.get(item.session_id)
-            ? { ...item, title } : item;
-        }),
-      })));
-    } catch (error) {
-      setError(String(error));
-    }
-  }, []);
-
-  useEffect(() => { void refreshSessions(); }, [refreshSessions]);
   useEffect(() => { selectedSessionIdRef.current = selectedSessionId; }, [selectedSessionId]);
   useEffect(() => {
     let cancelled = false;
@@ -167,7 +148,7 @@ export function App() {
   }
 
   async function removeSession(id: string) {
-    if (busyBySession[id] || !window.confirm("确定删除这个会话吗？此操作无法撤销。")) return;
+    if (sidebarBusy[id] || !window.confirm("确定删除这个会话吗？此操作无法撤销。")) return;
     setLoadingSessionId(id);
     setError("");
     try {
@@ -177,7 +158,6 @@ export function App() {
       setBusyBySession((all) => { const next = { ...all }; delete next[id]; return next; });
       setContextBySession((all) => { const next = { ...all }; delete next[id]; return next; });
       setModelBySession((all) => { const next = { ...all }; delete next[id]; return next; });
-      await refreshSessions();
     } catch (error) {
       setError(String(error));
     } finally {
@@ -201,18 +181,14 @@ export function App() {
       setSelectedSessionId(forked.session_id);
       setPendingFork(null);
       setSettingsSection(null);
-      // The new chat is already available locally. Refresh the sidebar in
-      // the background so it cannot delay the visible session transition.
-      if (forked.items.length > 0) void refreshSessions();
     } catch (error) {
       setPendingFork(null);
       setError(String(error));
       throw error;
     }
-  }, [refreshSessions]);
+  }, []);
 
   const handleTurnEnd = useCallback(async (sessionId: string) => {
-    void refreshSessions();
     setWorkspaceVersion((value) => value + 1);
     try {
       const loaded = await get<Session>(sessionUrl(sessionId));
@@ -220,7 +196,7 @@ export function App() {
     } catch (error) {
       setError(String(error));
     }
-  }, [refreshSessions]);
+  }, []);
 
   const handleModelChange = useCallback((sessionId: string, model_ref: string) => {
     setModelBySession((all) => all[sessionId] === model_ref ? all : { ...all, [sessionId]: model_ref });
@@ -231,13 +207,6 @@ export function App() {
   const handleContextWindowChange = useCallback((sessionId: string, window: ContextWindow | null) => {
     setContextBySession((all) => all[sessionId] === window ? all : { ...all, [sessionId]: window });
   }, []);
-  const handleTitleChange = useCallback((sessionId: string, title: string) => {
-    updatedTitlesRef.current = new Map(updatedTitlesRef.current).set(sessionId, title);
-    setSessionGroups((groups) => groups.map((group) => ({
-      ...group,
-      sessions: group.sessions.map((item) => item.session_id === sessionId ? { ...item, title } : item),
-    })));
-  }, []);
   const handleWorkspaceChange = useCallback((sessionId: string, workspace: string) => {
     setChatSessions((all) => all.map((item) => item.session_id === sessionId ? { ...item, workspace } : item));
     setWorkspaceVersion((value) => value + 1);
@@ -246,7 +215,9 @@ export function App() {
     setInitialPrompts((all) => { const next = { ...all }; delete next[sessionId]; return next; });
   }, []);
 
-  const sessions = sessionGroups.flatMap((group) => group.sessions);
+  const sidebarBusy = { ...busyBySession };
+  for (const id of snapshot?.running ?? []) sidebarBusy[id] = true;
+  const sessions = snapshot?.groups.flatMap((group) => group.sessions) ?? [];
   const selectedTitle = sessions.find((item) => item.session_id === selectedSessionId)?.title ?? "New chat";
   const busy = Boolean(busyBySession[selectedSessionId]);
   const contextWindow = contextBySession[selectedSessionId] ?? selectedSession?.context_window ?? null;
@@ -257,16 +228,16 @@ export function App() {
   }
 
   return (
-    <AppLayout sessionGroups={sessionGroups} selectedSession={selectedSession} selectedSessionId={selectedSessionId} busyBySession={busyBySession} loadingSessionId={loadingSessionId} settingsSection={settingsSection} workspaceVersion={workspaceVersion} onSettingsChange={setSettingsSection} onSelectSession={selectSession} onSearchSelect={selectSearchMatch} onCreateSession={createNewChat} onRemoveSession={removeSession}>
-      {settingsSection && <Settings section={settingsSection} onClose={() => { setSettingsSection(null); void refreshSessions(); }} onChanged={refreshModels} onOpenSession={(sessionId) => void selectSession(sessionId)} />}
+    <AppLayout sessionGroups={snapshot?.groups} selectedSession={selectedSession} selectedSessionId={selectedSessionId} busyBySession={sidebarBusy} loadingSessionId={loadingSessionId} settingsSection={settingsSection} workspaceVersion={workspaceVersion} onSettingsChange={setSettingsSection} onSelectSession={selectSession} onSearchSelect={selectSearchMatch} onCreateSession={createNewChat} onRemoveSession={removeSession}>
+      {settingsSection && <Settings section={settingsSection} onClose={() => setSettingsSection(null)} onChanged={refreshModels} onOpenSession={(sessionId) => void selectSession(sessionId)} />}
       <main className="chat-panel" style={{ display: settingsSection ? "none" : undefined }}>
         <header className="chat-header"><div className="breadcrumb">Chat <ChevronRight size={14} /><span>{restoringSession ? "…" : selectedTitle}</span></div><span className="status-label"><span className={`status-dot ${busy ? "working" : ""}`} />{busy ? "Working" : "Ready"}</span></header>
-        {error && <div className="error-banner" role="alert">{error}</div>}
+        {(error || listError) && <div className="error-banner" role="alert">{error || listError}</div>}
         {!restoringSession && chatSessions.map((current) => {
           const model_ref = modelBySession[current.session_id] ?? defaultModel;
           const forkPreview = pendingFork?.sessionId === current.session_id ? pendingFork : undefined;
-          return <div key={current.session_id} style={{ display: current.session_id === selectedSessionId ? "contents" : "none" }}><Chat session={current} selected={!pendingFork && current.session_id === selectedSessionId} searchTarget={searchTarget?.sessionId === current.session_id ? searchTarget : undefined} forkPreview={forkPreview} contextWindow={current.session_id === selectedSessionId ? contextWindow : contextBySession[current.session_id] ?? current.context_window ?? null} workspaceOptions={sessionGroups} backgroundActive={Boolean(busyBySession[current.session_id])}
-            providers={providers} model_ref={model_ref} onModelChange={handleModelChange} onBusyChange={handleBusyChange} onContextWindowChange={handleContextWindowChange} onTurnEnd={handleTurnEnd} onSessionAvailable={refreshSessions} onTitleChange={handleTitleChange} onWorkspaceChange={handleWorkspaceChange} onEditMessage={forkFromMessage} initialPrompt={initialPrompts[current.session_id]} onInitialPromptConsumed={handleInitialPromptConsumed} /></div>;
+          return <div key={current.session_id} style={{ display: current.session_id === selectedSessionId ? "contents" : "none" }}><Chat session={current} selected={!pendingFork && current.session_id === selectedSessionId} searchTarget={searchTarget?.sessionId === current.session_id ? searchTarget : undefined} forkPreview={forkPreview} contextWindow={current.session_id === selectedSessionId ? contextWindow : contextBySession[current.session_id] ?? current.context_window ?? null} workspaceOptions={workspaceOptions} backgroundActive={Boolean(busyBySession[current.session_id])}
+            providers={providers} model_ref={model_ref} onModelChange={handleModelChange} onBusyChange={handleBusyChange} onContextWindowChange={handleContextWindowChange} onTurnEnd={handleTurnEnd} onWorkspaceChange={handleWorkspaceChange} onEditMessage={forkFromMessage} initialPrompt={initialPrompts[current.session_id]} onInitialPromptConsumed={handleInitialPromptConsumed} /></div>;
         })}
       </main>
     </AppLayout>

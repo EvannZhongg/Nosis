@@ -44,6 +44,7 @@ def create_app(
         docs_url=None,
         redoc_url=None,
     )
+    app.state.stopping = False
 
     app.add_middleware(
         TrustedHostMiddleware,
@@ -121,6 +122,9 @@ async def serve_http(
             await asyncio.shield(task)
         finally:
             server.should_exit = True
+            # End open event streams before Uvicorn waits for HTTP responses.
+            app.state.stopping = True
+            active_sessions.notify_session_list_changed()
             await task
         if not server.started:
             raise RuntimeError("Nosis HTTP adapter failed to start; see the startup error above")

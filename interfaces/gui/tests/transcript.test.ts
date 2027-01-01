@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import type { Incoming } from "@nosis/protocol/internal";
-import { applyMessage, isTurnActivity, toMessages, turnProcessPartIndexes, type TranscriptItem } from "../src/transcript";
+import { applyMessage, toMessages, turnProcessPartIndexes, type TranscriptItem } from "../src/transcript";
 
 const TOOL_CALL = { id: "call-1", name: "shell", arguments: { command: "ls" } };
 
@@ -74,7 +74,6 @@ describe("process folding", () => {
       expect(applied.finished).toBeUndefined();
       expect(applied.approval).toBeUndefined();
       expect(applied.question).toBeUndefined();
-      expect(isTurnActivity(message)).toBe(true);
     }
   });
 
@@ -116,7 +115,6 @@ describe("process folding", () => {
     expect(applied.finished).toBeUndefined();
     expect(applied.approval).toBeUndefined();
     expect(applied.question).toBeUndefined();
-    expect(isTurnActivity(message)).toBe(true);
   });
 
   it.each([
@@ -221,29 +219,7 @@ it("shows workspace opening errors without reporting session occupancy", () => {
   expect(applied.feedback?.text).toBe("workspace must be an existing directory");
 });
 
-describe("isTurnActivity", () => {
-  it.each([
-    { type: "assistant_delta", turn_id: "t1", text: "hi", model_call_index: 1 },
-    { type: "reasoning_delta", turn_id: "t1", text: "thinking", model_call_index: 1 },
-    { type: "tool_batch_started", turn_id: "t1", model_call_index: 1, tool_calls: [] },
-    { type: "tool_media", turn_id: "t1", attachments: [], present_to_user: false },
-    { type: "assistant_message", turn_id: "t1", content: "hi", timestamp_utc: "2026-09-16T00:00:00Z", model_call_index: 1 },
-  ] satisfies Incoming[])("recognizes $type", (message) => {
-    expect(isTurnActivity(message)).toBe(true);
-  });
-
-  it("ignores lifecycle messages", () => {
-    expect(isTurnActivity({
-      type: "turn_completed",
-      turn_id: "t1",
-      usage: null,
-    })).toBe(false);
-  });
-
-  it("does not treat an earlier job notification as current turn activity", () => {
-    expect(isTurnActivity({ type: "job_status", turn_id: "earlier", job_id: "job", kind: "shell", status: "completed", details: {} })).toBe(false);
-  });
-
+describe("background job status", () => {
   it("keeps background job status out of global feedback", () => {
     const result = applyMessage([], {
       type: "job_status",

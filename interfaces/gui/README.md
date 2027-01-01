@@ -42,7 +42,7 @@ HTTP / WebSocket 路由按模块拆分：
 
 | 模块 | 路由范围 |
 | --- | --- |
-| `routes/sessions.py` | Session 查询与历史搜索、删除、fork、active session 与 `/api/session` WebSocket |
+| `routes/sessions.py` | Session 查询与历史搜索、列表订阅、删除、fork、active session 与 `/api/session` WebSocket |
 | `routes/workspace.py` | Workspace 选择、scratch 创建、文件树和打开文件夹 |
 | `routes/media.py` | 附件上传、签名图片和附件下载 |
 | `routes/settings.py` | 模型、设置、路由更新和长期记忆读取 |
@@ -65,6 +65,8 @@ HTTP / WebSocket 路由按模块拆分：
 
 React 应用提供可折叠的 Session 列表、对话区和 Workspace 文件树。多个 Session 会稳定挂载，因此可以并行执行并在页面内切换。编辑历史用户消息不会改写原会话：GUI 以该消息为锚点创建分支 Session，先在源会话中预览待提交的内容，创建成功后再切换过去。
 
+每个页面通过 `/api/session-list/stream` 订阅只读 SSE 列表。连接和重连时，服务端发送按工作区分组的会话摘要及运行中的会话 ID。每个回合首次携带 transcript 的 `context_window` 到达时，输入已写入 Journal，Automation 创建的会话此时即可显示。回合结束、标题或工作区变化、fork 和删除也会触发索引查询，只有快照变化时才推送。列表订阅不附着会话，新增会话会展开所属项目，保留当前选中的聊天。
+
 切换到其他会话时，只断开空闲会话的 WebSocket，保留其 Bridge、Provider 和 MCP；返回后附着已有 Runtime。离开浏览器页面时释放该页面持有的空闲会话，删除会话和关闭应用宿主也会释放资源。关闭会话通道不会结束常驻 Bridge；新会话复用已加载的 SDK、tokenizer 和 TLS 上下文，仍有独立执行面。应用宿主退出时才关闭进程及全部通道。
 
 对话层由 `useSessionRuntime` 统一管理：
@@ -82,6 +84,7 @@ React 应用提供可折叠的 Session 列表、对话区和 Workspace 文件树
 | 模块 | 职责 |
 | --- | --- |
 | `src/App.tsx` | 多 Session 状态、会话操作和设置入口 |
+| `src/useSessionList.ts` | 订阅会话列表并维护工作区选项 |
 | `src/AppLayout.tsx` | 三栏布局、折叠状态、会话列表和 Workspace 分组 |
 | `src/Chat.tsx` | 单 Session 对话容器 |
 | `src/chat/useSessionRuntime.ts` | 协议连接与 assistant-ui Runtime 适配 |

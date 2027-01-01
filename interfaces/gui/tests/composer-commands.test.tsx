@@ -11,8 +11,6 @@ import { useSessionRuntime } from "../src/chat/useSessionRuntime";
 const sent: Outgoing[] = [];
 let connection: SessionSocketOptions;
 const onTurnEnd = vi.fn();
-const onSessionAvailable = vi.fn();
-const onTitleChange = vi.fn();
 const noop = () => {};
 const session = { session_id: "commands", workspace: "/workspace", items: [], permission_preset: "full_access" as const };
 const providers = [{ id: "test", models: { main: { model: "test/model" }, fast: { model: "test/small" } } }];
@@ -30,7 +28,7 @@ function TestComposer() {
   const runtime = useSessionRuntime({
     session, selected: true, contextWindow: null, workspaceOptions: [], backgroundActive: false,
     providers, model_ref: "test/main", onModelChange: noop, onBusyChange: noop,
-    onContextWindowChange: noop, onSessionAvailable, onTitleChange, onTurnEnd, onInitialPromptConsumed: noop,
+    onContextWindowChange: noop, onTurnEnd, onInitialPromptConsumed: noop,
   });
   return <AssistantRuntimeProvider runtime={runtime.assistantRuntime}><ThreadPrimitive.Root className="thread">
     <Composer runtime={runtime} />
@@ -51,8 +49,6 @@ describe("composer commands", () => {
     vi.stubGlobal("ResizeObserver", class { observe() {} unobserve() {} disconnect() {} });
     sent.length = 0;
     onTurnEnd.mockClear();
-    onSessionAvailable.mockClear();
-    onTitleChange.mockClear();
     container = document.createElement("div");
     document.body.append(container);
     root = createRoot(container);
@@ -104,13 +100,12 @@ describe("composer commands", () => {
     expect(container.querySelector(".model-trigger")?.textContent).toBe("test/fast");
   });
 
-  it("applies title updates during a running turn without treating them as turn completion", async () => {
+  it("does not treat a title update as turn completion", async () => {
     await receive({ ...snapshot, phase: "running", turn_id: "active" });
     await receive({
       type: "session_title_updated", session_id: session.session_id,
       title: "分析会话加载", title_source: "generated",
     });
-    expect(onTitleChange).toHaveBeenCalledWith(session.session_id, "分析会话加载");
     expect(onTurnEnd).not.toHaveBeenCalled();
     expect(sent).toEqual([]);
   });
@@ -127,7 +122,6 @@ describe("composer commands", () => {
     await receive({ type: "runtime_refreshed", model_ref: "test/main", model: "test/model" });
     expect(container.textContent).toContain("运行环境已重新加载");
     expect(onTurnEnd).not.toHaveBeenCalled();
-    expect(onSessionAvailable).not.toHaveBeenCalled();
   });
 
   it("filters, completes with Tab, dismisses with Escape and submits the exact command", async () => {

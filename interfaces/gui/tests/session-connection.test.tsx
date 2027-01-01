@@ -52,7 +52,7 @@ function Harness({ selected = true }: { selected?: boolean }) {
   runtime = useSessionRuntime({
     session, selected, contextWindow: null, workspaceOptions: [], backgroundActive: false,
     providers, model_ref: "test/main", onModelChange: noop, onBusyChange: noop,
-    onContextWindowChange: noop, onSessionAvailable: noop, onTurnEnd: noop, onInitialPromptConsumed: noop,
+    onContextWindowChange: noop, onTurnEnd: noop, onInitialPromptConsumed: noop,
   });
   return null;
 }

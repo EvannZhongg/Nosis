@@ -7,7 +7,7 @@ import { Workspace } from "./Workspace";
 
 type AppLayoutProps = {
   children: ReactNode;
-  sessionGroups: WorkspaceSessions[];
+  sessionGroups?: WorkspaceSessions[];
   selectedSession?: Session;
   selectedSessionId: string;
   busyBySession: Record<string, boolean>;
@@ -27,9 +27,23 @@ export function AppLayout({ children, sessionGroups, selectedSession, selectedSe
   const [settingsMenuOpen, setSettingsMenuOpen] = useState(false);
   const [expandedWorkspaces, setExpandedWorkspaces] = useState<Set<string>>(new Set());
   const settingsMenuRef = useRef<HTMLDivElement>(null);
-  const projectGroups = sessionGroups.filter((group) => !group.scratch);
-  const scratchSessions = sessionGroups.filter((group) => group.scratch).flatMap((group) => group.sessions);
+  const previousSessions = useRef<Set<string> | null>(null);
+  const projectGroups = (sessionGroups ?? []).filter((group) => !group.scratch);
+  const scratchSessions = (sessionGroups ?? []).filter((group) => group.scratch).flatMap((group) => group.sessions);
   const selectedProjectWorkspace = projectGroups.find((group) => group.workspace === selectedSession?.workspace)?.workspace;
+
+  useEffect(() => {
+    if (!sessionGroups) return;
+    const previous = previousSessions.current;
+    previousSessions.current = new Set(sessionGroups.flatMap((group) => group.sessions.map((item) => item.session_id)));
+    if (!previous) return;
+    const added = sessionGroups.filter((group) =>
+      !group.scratch && group.sessions.some((item) => !previous.has(item.session_id))
+    );
+    if (added.length) {
+      setExpandedWorkspaces((current) => new Set([...current, ...added.map((group) => group.workspace)]));
+    }
+  }, [sessionGroups]);
 
   useEffect(() => {
     if (!selectedProjectWorkspace) return;

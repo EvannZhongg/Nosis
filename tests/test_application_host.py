@@ -1,6 +1,7 @@
 import asyncio
 import builtins
 import errno
+import json
 import os
 import signal
 import socket
@@ -16,7 +17,7 @@ try:
 except ModuleNotFoundError:  # pragma: no cover - exercised without [server]
     TestClient = None
 
-from agent_core import JsonlSessionStore, Workspace
+from agent_core import JsonlSessionStore, Session, Workspace
 from agent_runtime.settings import SettingsStore
 from interfaces import application_host
 from interfaces.application_host import ApplicationHost, application_lock
@@ -415,6 +416,8 @@ class HttpAdapterTest(unittest.IsolatedAsyncioTestCase):
     async def test_http_cancellation_gracefully_closes_listener_without_closing_sessions(self):
         import httpx
 
+        self.registry = application_host.ActiveSessionRegistry(self.workspace, self.root)
+        self.registry.close_all = AsyncMock()
         instances = []
         server_type = self.server.HostedServer
 
@@ -441,10 +444,13 @@ class HttpAdapterTest(unittest.IsolatedAsyncioTestCase):
                 await asyncio.wait_for(wait_started(), 5)
                 port = instances[0].servers[0].sockets[0].getsockname()[1]
                 self.assertEqual(instances[0].config.port, port)
-                response = await asyncio.to_thread(
-                    httpx.get, f"http://127.0.0.1:{port}/api/sessions", trust_env=False,
-                )
+                client = await self.enterAsyncContext(httpx.AsyncClient(
+                    base_url=f"http://127.0.0.1:{port}", trust_env=False,
+                ))
+                response = await self.enterAsyncContext(client.stream("GET", "/api/session-list/stream"))
                 self.assertEqual(response.status_code, 200)
+                line = await anext(response.aiter_lines())
+                self.assertEqual(json.loads(line.removeprefix("data: ")), {"groups": [], "running": []})
             finally:
                 task.cancel()
                 with self.assertRaises(asyncio.CancelledError):
@@ -452,6 +458,66 @@ class HttpAdapterTest(unittest.IsolatedAsyncioTestCase):
         self.registry.close_all.assert_not_awaited()
         with socket.socket() as listener:
             listener.bind(("127.0.0.1", port))
+
+    async def test_session_stream_follows_automation_without_a_chat_attachment(self):
+        from interfaces.bridge.event_stream import EventStream
+        from interfaces.bridge_process import BridgeChannel
+
+        registry = application_host.ActiveSessionRegistry(self.workspace, self.root)
+        self.addAsyncCleanup(registry.close_all)
+        app = self.server.create_app(self.workspace, self.store, self.settings, registry)
+        incoming, snapshots = asyncio.Queue(), asyncio.Queue()
+
+        async def send(message):
+            if message.get("body"):
+                snapshots.put_nowait(json.loads(message["body"].decode().removeprefix("data: ")))
+
+        async def read():
+            return await asyncio.wait_for(snapshots.get(), 2)
+
+        task = asyncio.create_task(app({
+            "type": "http", "method": "GET", "scheme": "http", "path": "/api/session-list/stream",
+            "query_string": b"", "headers": [(b"host", b"127.0.0.1")],
+        }, incoming.get, send))
+        self.addCleanup(task.cancel)
+        self.assertEqual(await read(), {"groups": [], "running": []})
+        channel = BridgeChannel(Mock(), "auto")
+        registry._adopt_session(channel)
+        self.addCleanup(channel.finish)
+        events = EventStream()
+        channel.deliver(events.publish({"type": "automation_turn_started", "turn_id": "t", "text": "Check"}))
+        session = Session("auto")
+        session.begin_turn("t", source="automation", interactive=False)
+        session.add_item("user", "Check", origin="automation")
+        self.store.bind_workspace("auto", self.root)
+        self.store.append_events("auto", session.journal, workspace=self.root)
+        channel.deliver(events.publish(
+            {"type": "context_window", "turn_id": "t"},
+            state={"phase": "running", "turn_id": "t"}, items=[{"role": "user", "content": "Check"}],
+        ))
+        current = await read()
+        self.assertEqual(current["groups"][0]["sessions"], [{"session_id": "auto", "title": "Check"}])
+        self.assertEqual(current["running"], ["auto"])
+        # A title can change while a previous notification is reading the index.
+        loop = asyncio.get_running_loop()
+        list_sessions = self.store.list_sessions
+
+        def read_during_rename():
+            groups = list_sessions()
+            if groups[0]["sessions"][0]["title"] == "Check":
+                self.store.set_title("auto", "Daily report", "generated")
+                loop.call_soon_threadsafe(channel.deliver, events.publish({
+                    "type": "session_title_updated", "session_id": "auto", "title": "Daily report",
+                }))
+            return groups
+
+        with patch.object(self.store, "list_sessions", side_effect=read_during_rename):
+            registry.notify_session_list_changed()
+            self.assertEqual((await read())["groups"][0]["sessions"][0]["title"], "Daily report")
+        channel.deliver(events.publish({"type": "turn_completed", "turn_id": "t"}, state={"phase": "idle", "turn_id": None}))
+        self.assertEqual((await read())["running"], [])
+        incoming.put_nowait({"type": "http.disconnect"})
+        await asyncio.wait_for(task, 2)
 
     def test_reports_missing_websocket_backend(self):
         with patch.object(self.server.importlib, "import_module", side_effect=ModuleNotFoundError):

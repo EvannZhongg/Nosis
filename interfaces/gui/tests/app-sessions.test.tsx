@@ -24,16 +24,32 @@ const storedSessions: Session[] = ["first", "second"].map((session_id) => ({
   session_id, workspace, permission_preset: "ask_for_approval", items: [],
 }));
 
-describe("session deletion navigation", () => {
+describe("session sidebar and navigation", () => {
   let container: HTMLDivElement;
   let root: Root;
   let groups: WorkspaceSessions[];
   const fetchMock = vi.fn();
   const confirmMock = vi.fn();
+  let stream: {
+    onmessage?: (event: { data: string }) => void;
+    onerror?: () => void;
+    close: () => void;
+  };
+
+  function publish(running: string[] = []) {
+    stream.onmessage?.({ data: JSON.stringify({ groups, running }) });
+  }
 
   beforeEach(() => {
     vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
     vi.stubGlobal("fetch", fetchMock);
+    vi.stubGlobal("EventSource", class {
+      close = vi.fn();
+      constructor(url: string) {
+        expect(url).toBe("/api/session-list/stream");
+        stream = this;
+      }
+    });
     vi.spyOn(window, "confirm").mockImplementation(confirmMock);
     confirmMock.mockReset().mockReturnValue(true);
     localStorage.clear();
@@ -44,10 +60,10 @@ describe("session deletion navigation", () => {
       if (options?.method === "DELETE") {
         const id = url.split("/").pop();
         groups = groups.map((group) => ({ ...group, sessions: group.sessions.filter((session) => session.session_id !== id) }));
+        publish();
         return { ok: true };
       }
-      const data = url === "/api/sessions" ? groups
-        : url === "/api/models" ? { default: "main/default", providers: [] }
+      const data = url === "/api/models" ? { default: "main/default", providers: [] }
         : url === "/api/active-sessions" ? storedSessions.map((session) => ({ ...session, phase: "idle", model_ref: null }))
         : storedSessions.find((session) => url === `/api/sessions/${session.session_id}`);
       if (data === undefined) throw new Error(`Unexpected request: ${url}`);
@@ -68,11 +84,61 @@ describe("session deletion navigation", () => {
 
   async function mount() {
     await act(async () => root.render(<App />));
+    await act(async () => publish());
   }
 
   async function remove(id: string) {
     await act(async () => container.querySelector<HTMLButtonElement>(`[aria-label="删除会话 ${id}"]`)!.click());
   }
+
+  it("shows a running automation and its final title without opening or rerendering chats", async () => {
+    await mount();
+    const selected = container.querySelector('[data-selected="true"]');
+    fetchMock.mockClear();
+    renderChat.mockClear();
+    groups[0].sessions.unshift({ session_id: "auto", title: "Scheduled check" });
+    await act(async () => publish(["auto"]));
+    expect(container.querySelector(".session-button")!.textContent).toBe("Scheduled check");
+    expect(container.querySelector('[title="Scheduled check"] [aria-label="正在执行任务"]')).not.toBeNull();
+    expect(container.querySelector<HTMLButtonElement>('[aria-label="删除会话 Scheduled check"]')!.disabled).toBe(true);
+
+    groups[0].sessions[0].title = "Daily report";
+    await act(async () => publish());
+    expect(container.querySelector('[title="Scheduled check"]')).toBeNull();
+    expect(container.querySelector<HTMLButtonElement>('[aria-label="删除会话 Daily report"]')!.disabled).toBe(false);
+    expect(container.querySelector('[data-selected="true"]')).toBe(selected);
+    expect(container.querySelector('[data-chat="auto"]')).toBeNull();
+    expect(renderChat).not.toHaveBeenCalled();
+    expect(fetchMock).not.toHaveBeenCalled();
+  });
+
+  it("reveals new sessions in another project without expanding historical groups on sync", async () => {
+    groups.push({ workspace: "Other", sessions: [{ session_id: "old", title: "Old" }] });
+    await mount();
+    expect(container.querySelector('[title="Old"]')).toBeNull();
+    groups[1].sessions.unshift({ session_id: "auto", title: "New automation" });
+    await act(async () => publish());
+    expect(container.querySelector('[title="New automation"]')).not.toBeNull();
+    expect(localStorage.getItem("nosis.selectedSessionId")).toBe("first");
+    await act(async () => container.querySelector<HTMLButtonElement>('[title="Other"]')!.click());
+    groups[1].sessions[0].title = "Renamed";
+    await act(async () => publish());
+    expect(container.querySelector('[title="Renamed"]')).toBeNull();
+  });
+
+  it("keeps the last list while disconnected and replaces it on reconnect", async () => {
+    await mount();
+    await act(async () => stream.onerror!());
+    expect(container.querySelector('[role="alert"]')).not.toBeNull();
+    expect(container.querySelector('[title="first"]')).not.toBeNull();
+    groups = [{ workspace: "scratch", scratch: true, sessions: [{ session_id: "auto", title: "Recovered" }] }];
+    await act(async () => publish());
+    expect(container.querySelector('[title="first"]')).toBeNull();
+    expect(container.querySelector('.chat-session-group [title="Recovered"]')).not.toBeNull();
+    expect(container.querySelector('[role="alert"]')).toBeNull();
+    await act(async () => root.render(null));
+    expect(stream.close).toHaveBeenCalledOnce();
+  });
 
   it("keeps every mounted chat out of sidebar collapse, menus and project expansion updates", async () => {
     await mount();

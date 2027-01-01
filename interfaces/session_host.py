@@ -31,9 +31,12 @@ class ActiveSession:
         model_ref: str | None,
         workspace: str,
         bridge: BridgeChannel,
+        *,
+        on_list_change: Callable[[], None] | None = None,
     ) -> None:
         self.session_id = session_id
         self.bridge = bridge
+        self._on_list_change = on_list_change
         self.state = inactive_runtime_state(model_ref=model_ref, workspace=workspace)
         self.ready: dict[str, object] | None = None
         self.transcript = {"items": [], "event_sequence": 0}
@@ -208,6 +211,16 @@ class ActiveSession:
                         self.ready = {**self.ready, "model": message["model"]}
                     if "transcript" in message:
                         self.transcript = message["transcript"]
+                    # The first context checkpoint follows journal persistence.
+                    # A channel opening or automation_turn_started can precede it.
+                    if self._on_list_change is not None and (
+                        message["type"] in {
+                            "session_title_updated", "workspace_changed",
+                            "turn_completed", "turn_cancelled", "turn_failed", "fatal",
+                        }
+                        or (message["type"] == "context_window" and "transcript" in message)
+                    ):
+                        self._on_list_change()
                     if message["type"] in {"turn_completed", "turn_cancelled", "turn_failed", "fatal", "session_open_failed"}:
                         if (
                             self._pending_turn is None
@@ -227,6 +240,8 @@ class ActiveSession:
                     break
         finally:
             unexpected_exit = not self._closed
+            if self.running and self._on_list_change is not None:
+                self._on_list_change()
             self.done = True
             self._snapshot_ready.set()
             if unexpected_exit:
@@ -251,6 +266,13 @@ class ActiveSessionRegistry:
         self._config_directory = config_directory
         self._bridge: BridgeProcess | None = None
         self._closing: dict[str, asyncio.Task[bool]] = {}
+        self.session_list_changed = asyncio.Event()
+
+    def notify_session_list_changed(self) -> None:
+        # Each reader captures the current event before reading the index.
+        # A change during that read wakes all readers without queuing updates.
+        self.session_list_changed.set()
+        self.session_list_changed = asyncio.Event()
 
     async def start(self) -> None:
         if self._bridge is not None and not self._bridge.available:
@@ -265,6 +287,7 @@ class ActiveSessionRegistry:
         session_id = channel.channel_id
         self._sessions[session_id] = ActiveSession(
             session_id, None, str(self._workspace.path), channel,
+            on_list_change=self.notify_session_list_changed,
         )
 
     async def open_or_attach(
@@ -302,6 +325,7 @@ class ActiveSessionRegistry:
                         selected_model,
                         selected_workspace,
                         bridge,
+                        on_list_change=self.notify_session_list_changed,
                     )
                     self._sessions[session_id] = runtime
                     bridge.send({**opening_message, "workspace": selected_workspace})
