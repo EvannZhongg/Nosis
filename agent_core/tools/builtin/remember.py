@@ -15,13 +15,11 @@ class RememberTool(Tool):
         return ToolDefinition(
             name=self.name,
             description=(
-                "Mark one durable user preference, stable fact, or workspace "
-                "decision as worth retaining across sessions. "
-                "Proactively correct outdated global or workspace memory "
-                "when verified new information supersedes it. Use global scope "
-                "for facts or preferences that apply "
-                "across workspaces, and workspace scope for decisions or facts "
-                "specific to the current workspace."
+                "Submit one durable preference, fact, or decision for future sessions. "
+                "When a user correction or verified evidence supersedes stored "
+                "memory, proactively submit the correction this turn. "
+                "Skip one-off exceptions, guesses, secrets, and temporary task "
+                "state. Candidates are reconciled after a successful turn."
             ),
             parameters={
                 "type": "object",
@@ -33,10 +31,19 @@ class RememberTool(Tool):
                     "scope": {
                         "type": "string",
                         "enum": ["global", "workspace"],
+                        "description": (
+                            "Use global for information that applies across workspaces "
+                            "and workspace for this project only. Submit corrections "
+                            "in the original entry's scope."
+                        ),
                     },
                     "content": {
                         "type": "string",
-                        "description": "A concise, self-contained memory candidate.",
+                        "description": (
+                            "One concise, self-contained statement. For a correction, "
+                            "name the subject and state what now applies. If the "
+                            "old claim is obsolete with no replacement, say so explicitly."
+                        ),
                     },
                 },
                 "required": ["kind", "scope", "content"],

@@ -280,6 +280,7 @@ class ConfigTest(unittest.TestCase):
                     config_directory / "prompts" / "WorkspaceMemory.md",
                     config_directory / "prompts" / "SessionTitle.md",
                     config_directory / "prompts" / "SessionSummary.md",
+                    config_directory / "skills" / "nosis-help",
                     config_directory / "skills" / "plugin-creator",
                     config_directory / "skills" / "skill-creator",
                     config_directory / "plugins" / "playwright",
@@ -363,7 +364,7 @@ class ConfigTest(unittest.TestCase):
                 SkillLoader().load(
                     (DirectorySkillSource(config_directory / "skills"),)
                 ).names,
-                ("plugin-creator", "skill-creator"),
+                ("nosis-help", "plugin-creator", "skill-creator"),
             )
             plugins = PluginManager.discover(config_directory / "plugins")
             self.assertEqual(plugins.warnings, ())
@@ -422,6 +423,7 @@ class ConfigTest(unittest.TestCase):
                     config_directory / "prompts" / "WorkspaceMemory.md",
                     config_directory / "prompts" / "SessionTitle.md",
                     config_directory / "prompts" / "SessionSummary.md",
+                    config_directory / "skills" / "nosis-help",
                     config_directory / "skills" / "plugin-creator",
                 ),
             )
