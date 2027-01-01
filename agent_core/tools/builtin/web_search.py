@@ -21,6 +21,9 @@ KEENABLE_SEARCH_URL = "https://api.keenable.ai/v1/search"
 KEENABLE_PUBLIC_SEARCH_URL = "https://api.keenable.ai/v1/search/public"
 KEENABLE_APP_TITLE = "Nosis"
 KEENABLE_MAX_OBJECTIVE_CHARACTERS = 1000
+# Firecrawl Search works without a key (rate-limited); a configured key is
+# sent as "Authorization: Bearer <key>".
+FIRECRAWL_SEARCH_URL = "https://api.firecrawl.dev/v2/search"
 # Model-facing description of the Keenable-only ``objective`` argument.
 KEENABLE_OBJECTIVE_DESCRIPTION = (
     "Strongly encouraged: always fill this in. Write 2-3 natural sentences, with no field labels and no line breaks, that cover: the facts, figures, dates or names a useful page would state (only ones you actually know; never guess); task context the query does not state (who, where, when, eligibility, date window); which kinds of sources count or must be excluded; what is already established from earlier steps; and what is still unknown. Do not paste the conversation. At most 1,000 characters."
@@ -167,6 +170,10 @@ class WebSearchTool(Tool):
                 elif provider == "keenable":
                     results = _search_keenable(
                         query, num_results, config.api_key, objective,
+                    )
+                elif provider == "firecrawl":
+                    results = _search_firecrawl(
+                        query, num_results, config.api_key,
                     )
                 else:
                     results = _search_duckduckgo(query, num_results)
@@ -319,6 +326,42 @@ def _search_keenable(
             "title": item.get("title"),
             "url": item.get("url"),
             "published_date": item.get("published_at"),
+            "highlights": [snippet] if snippet else None,
+        })
+    return results
+
+
+def _search_firecrawl(
+    query: str, num_results: int, api_key: str | None,
+) -> list[JSONValue]:
+    headers = {"Content-Type": "application/json"}
+    if api_key:
+        headers["Authorization"] = f"Bearer {api_key}"
+    with httpx.Client(timeout=20.0) as client:
+        response = client.post(
+            FIRECRAWL_SEARCH_URL,
+            headers=headers,
+            json={"query": query, "limit": num_results},
+        )
+        response.raise_for_status()
+        payload = response.json().get("data")
+
+    if isinstance(payload, dict):
+        items = payload.get("web") or []
+    elif isinstance(payload, list):
+        items = payload
+    else:
+        items = []
+
+    results: list[JSONValue] = []
+    for item in items[:num_results]:
+        if not isinstance(item, dict):
+            continue
+        snippet = (item.get("description") or "")[:MAX_HIGHLIGHT_CHARACTERS]
+        results.append({
+            "title": item.get("title"),
+            "url": item.get("url"),
+            "published_date": None,
             "highlights": [snippet] if snippet else None,
         })
     return results
